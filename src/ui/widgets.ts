@@ -4,6 +4,7 @@
  * the board context menu. Owner: ui-chrome agent.
  */
 import { formatKeys, h } from './dom';
+import { focusedByPointer } from './focusorigin';
 import { icon, type IconName } from './icons';
 import { ensureTooltips } from './tooltip';
 
@@ -52,7 +53,9 @@ export function setButtonIcon(btn: HTMLElement, name: IconName, size?: number): 
  * ARIA radio-group keyboard pattern for a role="radiogroup" of role="radio"
  * buttons: one tab stop (the checked radio, else the first), and arrow keys /
  * Home / End move focus AND select (they click the radio). Keys handled here
- * never reach the board shortcuts. Returns `sync`, to call after the checked
+ * never reach the board shortcuts. A radio that only holds focus because it
+ * was clicked (focusedByPointer) does not rove with the arrows: they go to the
+ * board (nudge) instead; Tab into the group to rove. Returns `sync`, to call after the checked
  * radio changes without a rebuild.
  */
 export function rovingRadios(group: HTMLElement): () => void {
@@ -67,6 +70,7 @@ export function rovingRadios(group: HTMLElement): () => void {
     const all = radios();
     const cur = all.indexOf(document.activeElement as HTMLButtonElement);
     if (cur < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.startsWith('Arrow') && focusedByPointer(all[cur])) return;
     let next: number;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % all.length;
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + all.length) % all.length;

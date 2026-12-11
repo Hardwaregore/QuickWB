@@ -5,7 +5,7 @@
  * Menu items: Open..., Save to file, Export image / PDF..., Insert file...,
  * Keep tool active (checkable; the only way to reach tool lock on phones,
  * where the toolbar has no room for its button), (separator) Select all,
- * Zoom to fit, Clear board, (separator) Theme (light/dark toggle), Keyboard
+ * Unlock all (disabled when nothing is locked), Zoom to fit, Clear board, (separator) Theme (light/dark toggle), Keyboard
  * shortcuts. Each row shows its shortcut on the
  * right. Proper menu semantics (role=menu/menuitem, arrow-key navigation,
  * Escape closes, click outside closes, focus returns to the button).
@@ -27,14 +27,16 @@ export function mountMenu(app: App, root: HTMLElement): void {
   const entries = (): MenuEntry[] => {
     const dark = store.theme === 'dark';
     const empty = store.elements.length === 0;
+    const anyLocked = store.elements.some((el) => el.locked);
     return [
       { label: 'Open…', icon: 'open', keys: 'Mod+O', onSelect: actions.openBoard },
       { label: 'Save to file', icon: 'download', keys: 'Mod+S', onSelect: actions.saveBoard },
       { label: 'Export PNG / PDF…', icon: 'export', keys: 'Mod+E', onSelect: actions.startExport },
       { label: 'Insert file…', icon: 'image', keys: 'I', onSelect: actions.insertFiles },
-      { label: 'Keep tool active', icon: 'lock', keys: 'Q', checked: store.toolLocked, onSelect: actions.toggleToolLock },
+      { label: 'Keep tool active', icon: 'pin', keys: 'Q', checked: store.toolLocked, onSelect: actions.toggleToolLock },
       'separator',
       { label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: empty, onSelect: actions.selectAll },
+      { label: 'Unlock all', icon: 'unlock', disabled: !anyLocked, onSelect: actions.unlockAll },
       { label: 'Zoom to fit', icon: 'fit', keys: 'Shift+1', disabled: empty, onSelect: actions.zoomToFit },
       { label: 'Clear board', icon: 'trash', danger: true, disabled: empty, onSelect: actions.clearBoard },
       'separator',

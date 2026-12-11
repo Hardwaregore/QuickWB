@@ -1,4 +1,5 @@
 /** Tiny DOM helpers shared by all UI modules. Owner: ui-chrome agent. */
+import { focusedByPointer } from './focusorigin';
 
 type Child = Node | string | null | undefined | false;
 
@@ -76,7 +77,10 @@ const CONTROL_KEYS: ReadonlySet<string> = new Set(['ArrowLeft', 'ArrowRight', 'A
  * arrows / Home / End / PageUp / PageDown / Space for any form control (input,
  * button, role=radio/switch/slider, or anything inside a radiogroup); and
  * Backspace / Delete for non-text inputs (slider, colour picker). Letter
- * shortcuts and Delete keep working on a focused button.
+ * shortcuts and Delete keep working on a focused button. Arrow keys on a
+ * button or radio that only holds focus because it was clicked
+ * (focusedByPointer) go to the board, so picking a colour with the mouse and
+ * then pressing an arrow nudges the selection instead of restyling it.
  */
 export function keyBelongsToControl(target: EventTarget | null, key: string): boolean {
   if (isEditableTarget(target)) return true;
@@ -86,9 +90,12 @@ export function keyBelongsToControl(target: EventTarget | null, key: string): bo
     target instanceof HTMLButtonElement ||
     target.closest('[role="radiogroup"], [role="radio"], [role="switch"], [role="slider"]') !== null;
   if (!control) return false;
+  if (ARROW_KEYS.has(key) && !(target instanceof HTMLInputElement) && focusedByPointer(target)) return false;
   if (CONTROL_KEYS.has(key)) return true;
   return target instanceof HTMLInputElement && (key === 'Backspace' || key === 'Delete');
 }
+
+const ARROW_KEYS: ReadonlySet<string> = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 
 const MAC_SYMBOLS: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃', Enter: '↩', Delete: '⌦', Backspace: '⌫' };
 

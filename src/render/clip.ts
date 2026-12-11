@@ -84,6 +84,9 @@ export function discCoversBox(x: number, y: number, r: number, b: Box): boolean 
  * stays outside the view and neither strokes nor fills change visibly.
  * `reach` > 0: the curve is the centre line of a stroke of that half-width;
  * refinement then follows the stroke edges instead (see `matters`).
+ * `lens` (optional) receives, per appended point, the TRUE arc length of the
+ * curve piece ending there (not its chord), so dash phases computed from it do
+ * not depend on how the view happened to subdivide the curve.
  */
 export function flattenQuad(
   out: number[],
@@ -96,8 +99,9 @@ export function flattenQuad(
   view: Box,
   tol: number = FLATTEN_TOLERANCE,
   reach = 0,
+  lens?: number[],
 ): void {
-  quadPiece(out, x0, y0, cx, cy, x1, y1, view, tol, reach, 0);
+  quadPiece(out, x0, y0, cx, cy, x1, y1, view, tol, reach, 0, lens);
 }
 
 function quadPiece(
@@ -112,12 +116,14 @@ function quadPiece(
   tol: number,
   reach: number,
   depth: number,
+  lens: number[] | undefined,
 ): void {
   const visible = matters(view, reach, min3(x0, cx, x1), min3(y0, cy, y1), max3(x0, cx, x1), max3(y0, cy, y1), x0, y0, x1, y1);
   // Max distance of the curve from its chord is |p0 - 2c + p1| / 4.
   const err = Math.hypot(x0 - 2 * cx + x1, y0 - 2 * cy + y1) / 4;
   if (!visible || !(err > tol) || depth >= MAX_DEPTH) {
     out.push(x1, y1);
+    lens?.push(quadLength(x0, y0, cx, cy, x1, y1));
     return;
   }
   const ax = (x0 + cx) / 2;
@@ -126,8 +132,69 @@ function quadPiece(
   const by = (cy + y1) / 2;
   const mx = (ax + bx) / 2;
   const my = (ay + by) / 2;
-  quadPiece(out, x0, y0, ax, ay, mx, my, view, tol, reach, depth + 1);
-  quadPiece(out, mx, my, bx, by, x1, y1, view, tol, reach, depth + 1);
+  quadPiece(out, x0, y0, ax, ay, mx, my, view, tol, reach, depth + 1, lens);
+  quadPiece(out, mx, my, bx, by, x1, y1, view, tol, reach, depth + 1, lens);
+}
+
+/** Gauss-Legendre nodes / weights on [-1, 1] (5 points). */
+const GL_X = [0, -0.5384693101056831, 0.5384693101056831, -0.906179845938664, 0.906179845938664];
+const GL_W = [0.5688888888888889, 0.47862867049936647, 0.47862867049936647, 0.23692688505618908, 0.23692688505618908];
+
+/** Integral of f over [t0, t1] with `n` equal Gauss-Legendre panels. */
+function integrate(f: (t: number) => number, t0: number, t1: number, n: number): number {
+  const hw = (t1 - t0) / (2 * n);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const mid = t0 + (2 * i + 1) * hw;
+    for (let k = 0; k < GL_X.length; k++) sum += GL_W[k] * f(mid + GL_X[k] * hw);
+  }
+  return sum * hw;
+}
+
+/** Arc length of the quadratic Bezier (closed form; numeric where that is ill-conditioned). */
+export function quadLength(x0: number, y0: number, cx: number, cy: number, x1: number, y1: number): number {
+  const ax = x0 - 2 * cx + x1;
+  const ay = y0 - 2 * cy + y1;
+  const bx = 2 * (cx - x0);
+  const by = 2 * (cy - y0);
+  const A = 4 * (ax * ax + ay * ay);
+  const B = 4 * (ax * bx + ay * by);
+  const C = bx * bx + by * by;
+  const chord = Math.hypot(x1 - x0, y1 - y0);
+  if (!(A > 1e-12 * C) || !(C > 0)) {
+    // (Nearly) straight, or starting at the control point.
+    if (!(A > 0)) return chord;
+  } else {
+    const sabc = 2 * Math.sqrt(A + B + C);
+    const a2 = Math.sqrt(A);
+    const a32 = 2 * A * a2;
+    const c2 = 2 * Math.sqrt(C);
+    const ba = B / a2;
+    const num = 2 * a2 + ba + sabc;
+    const den = ba + c2;
+    if (num > 0 && den > 0) {
+      const len = (a32 * sabc + a2 * B * (sabc - c2) + (4 * C * A - B * B) * Math.log(num / den)) / (4 * a32);
+      if (Number.isFinite(len) && len >= chord * (1 - 1e-9)) return len;
+    }
+  }
+  // Numeric, split where the speed is smallest (a cusp when the curve turns back on itself).
+  const speed = (t: number): number => Math.hypot(2 * ax * t + bx, 2 * ay * t + by);
+  const tm = A > 0 ? Math.min(1, Math.max(0, -B / (2 * A))) : 0;
+  const len = (tm > 0 ? integrate(speed, 0, tm, 16) : 0) + (tm < 1 ? integrate(speed, tm, 1, 16) : 0);
+  return Number.isFinite(len) ? Math.max(len, chord) : chord;
+}
+
+/** Arc length of p(t) = c + a cos t + b sin t over [t0, t1] (panels of at most pi / 32). */
+export function arcLength(ax: number, ay: number, bx: number, by: number, t0: number, t1: number): number {
+  const n = Math.max(1, Math.ceil(Math.abs(t1 - t0) / (Math.PI / 32)));
+  const len = Math.abs(
+    integrate((t) => {
+      const s = Math.sin(t);
+      const c = Math.cos(t);
+      return Math.hypot(bx * c - ax * s, by * c - ay * s);
+    }, t0, t1, n),
+  );
+  return Number.isFinite(len) ? len : Infinity;
 }
 
 /**
@@ -135,7 +202,7 @@ function quadPiece(
  * (a, b are the screen-space semi-axis vectors; any affine image of a circle
  * works). Appends points for t in (t0, t1] to `out`. Only pieces whose hull
  * intersects `view` are refined until the chord error is below `tol`
- * (`reach`: see flattenQuad).
+ * (`reach`, `lens`: see flattenQuad).
  */
 export function flattenArc(
   out: number[],
@@ -150,10 +217,12 @@ export function flattenArc(
   view: Box,
   tol: number = FLATTEN_TOLERANCE,
   reach = 0,
+  lens?: number[],
 ): void {
   const span = t1 - t0;
   if (!Number.isFinite(span) || span === 0) {
     out.push(cx + ax * Math.cos(t1) + bx * Math.sin(t1), cy + ay * Math.cos(t1) + by * Math.sin(t1));
+    lens?.push(0);
     return;
   }
   // Largest radius of the affine circle image (operator norm of [a b]).
@@ -164,7 +233,7 @@ export function flattenArc(
   // Hull reasoning needs pieces of at most a quarter turn.
   const n = Math.max(1, Math.ceil(Math.abs(span) / (Math.PI / 2) - 1e-9));
   for (let i = 0; i < n; i++) {
-    arcPiece(out, cx, cy, ax, ay, bx, by, t0 + (span * i) / n, t0 + (span * (i + 1)) / n, radius, view, tol, reach, 0);
+    arcPiece(out, cx, cy, ax, ay, bx, by, t0 + (span * i) / n, t0 + (span * (i + 1)) / n, radius, view, tol, reach, 0, lens);
   }
 }
 
@@ -183,6 +252,7 @@ function arcPiece(
   tol: number,
   reach: number,
   depth: number,
+  lens: number[] | undefined,
 ): void {
   const c1 = Math.cos(t1);
   const s1 = Math.sin(t1);
@@ -192,6 +262,7 @@ function arcPiece(
   const err = radius * (1 - Math.cos(h));
   if (!(err > tol) || depth >= MAX_DEPTH || !Number.isFinite(radius)) {
     out.push(x1, y1);
+    lens?.push(arcLength(ax, ay, bx, by, t0, t1));
     return;
   }
   const c0 = Math.cos(t0);
@@ -207,10 +278,11 @@ function arcPiece(
   const ty = cy + ay * cm + by * sm;
   if (!matters(view, reach, min3(x0, x1, tx), min3(y0, y1, ty), max3(x0, x1, tx), max3(y0, y1, ty), x0, y0, x1, y1)) {
     out.push(x1, y1);
+    lens?.push(arcLength(ax, ay, bx, by, t0, t1));
     return;
   }
-  arcPiece(out, cx, cy, ax, ay, bx, by, t0, m, radius, view, tol, reach, depth + 1);
-  arcPiece(out, cx, cy, ax, ay, bx, by, m, t1, radius, view, tol, reach, depth + 1);
+  arcPiece(out, cx, cy, ax, ay, bx, by, t0, m, radius, view, tol, reach, depth + 1, lens);
+  arcPiece(out, cx, cy, ax, ay, bx, by, m, t1, radius, view, tol, reach, depth + 1, lens);
 }
 
 /**
@@ -262,8 +334,10 @@ export interface PolylinePiece {
  * Clip an open (or closed) polyline against the box. Consecutive visible
  * segments are chained into one piece. `offset` is the arc length from the
  * original start to the piece start, so dash patterns stay in phase.
+ * `lens[i]` (optional) is the true length of segment i (the curve piece it
+ * flattens, see flattenQuad); the chord length is used where it is missing.
  */
-export function clipPolyline(pts: readonly number[], closed: boolean, box: Box): PolylinePiece[] {
+export function clipPolyline(pts: readonly number[], closed: boolean, box: Box, lens?: readonly number[]): PolylinePiece[] {
   const n = Math.floor(pts.length / 2);
   const pieces: PolylinePiece[] = [];
   if (n === 0) return pieces;
@@ -282,7 +356,7 @@ export function clipPolyline(pts: readonly number[], closed: boolean, box: Box):
     const ay = pts[2 * i + 1];
     const bx = pts[2 * j];
     const by = pts[2 * j + 1];
-    const len = Math.hypot(bx - ax, by - ay);
+    const len = segmentLength(lens, i, ax, ay, bx, by);
     const range = clipSegment(ax, ay, bx, by, box);
     if (range) {
       const [t0, t1] = range;
@@ -302,7 +376,18 @@ export function clipPolyline(pts: readonly number[], closed: boolean, box: Box):
     }
     if (Number.isFinite(len)) acc += len;
   }
+  // Closed: a piece running through the start point continues the last one (no cap pair at the seam).
+  if (closed && cur !== null && pieces.length >= 2 && pieces[0].offset === 0 && pieces[0].pts[0] === pts[0] && pieces[0].pts[1] === pts[1]) {
+    const first = pieces.shift();
+    if (first) cur.push(...first.pts.slice(2));
+  }
   return pieces;
+}
+
+/** True length of segment i: lens[i] when given and finite, else the chord. */
+function segmentLength(lens: readonly number[] | undefined, i: number, ax: number, ay: number, bx: number, by: number): number {
+  const l = lens?.[i];
+  return l !== undefined && Number.isFinite(l) && l > 0 ? l : Math.hypot(bx - ax, by - ay);
 }
 
 /** Sutherland-Hodgman: clip a closed polygon against the box. Returns [] when nothing remains. */
@@ -371,6 +456,8 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
 export interface Polyline {
   readonly pts: readonly number[];
   readonly closed: boolean;
+  /** True length per segment (see clipPolyline); chords where missing. */
+  readonly lens?: readonly number[];
 }
 
 /** Upper bound on dash intervals per segment (the visible part of a segment spans about one period). */
@@ -476,13 +563,15 @@ export function strokeOutline(
       }
       const range = clipSegment(ax, ay, bx, by, reachBox);
       const ranges: Array<[number, number]> = [];
+      // Dash positions run along the true length (view-independent phase), mapped linearly onto the chord.
+      const tl = segmentLength(line.lens, i, ax, ay, bx, by);
       if (range) {
         const [t0, t1] = range;
         if (!pattern) {
           ranges.push([t0, t1]);
         } else {
-          const s0 = acc + len * t0;
-          const s1 = acc + len * t1;
+          const s0 = acc + tl * t0;
+          const s1 = acc + tl * t1;
           let s = Math.floor(s0 / period) * period;
           let k = 0;
           for (let guard = 0; s < s1 && guard < MAX_DASHES; guard++) {
@@ -490,7 +579,7 @@ export function strokeOutline(
             if (k % 2 === 0) {
               const u0 = Math.max(s, s0);
               const u1 = Math.min(e, s1);
-              if (u1 >= u0) ranges.push([u0 <= s0 ? t0 : (u0 - acc) / len, u1 >= s1 ? t1 : (u1 - acc) / len]);
+              if (u1 >= u0) ranges.push([u0 <= s0 ? t0 : (u0 - acc) / tl, u1 >= s1 ? t1 : (u1 - acc) / tl]);
             }
             s = e;
             k = (k + 1) % pattern.length;
@@ -521,7 +610,7 @@ export function strokeOutline(
         if (u1 === 1) pending = { x: bx, y: by, dx: ux, dy: uy };
         else if (!(endClipped && range !== null && u1 === range[1])) disc(x1, y1);
       }
-      acc += len;
+      acc += tl;
     }
     if (pending) disc(pending.x, pending.y);
   }

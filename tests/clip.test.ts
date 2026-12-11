@@ -127,3 +127,83 @@ describe('flattening with reach', () => {
     expect(out.length / 2).toBeLessThan(5000);
   });
 });
+
+describe('view-independent dash phase on curves (F3)', async () => {
+  const C = await import('../src/render/clip');
+  it('arc: cumulative true length at every flattened point equals the real arc length, whatever the view', () => {
+    const r = 1000;
+    for (const vy of [-100, 0, 37, 400]) {
+      const view = { x0: -1100, y0: vy, x1: -900, y1: vy + 100 };
+      const out = [r, 0];
+      const lens: number[] = [];
+      C.flattenArc(out, 0, 0, r, 0, 0, r, 0, Math.PI * 2, view, 0.25, 0, lens);
+      expect(lens.length).toBe(out.length / 2 - 1);
+      let acc = 0;
+      for (let i = 1; i < out.length / 2; i++) {
+        acc += lens[i - 1];
+        let a = Math.atan2(out[2 * i + 1], out[2 * i]);
+        if (a < 0) a += Math.PI * 2;
+        if (i === out.length / 2 - 1) a = Math.PI * 2;
+        expect(Math.abs(acc - r * a)).toBeLessThan(1e-6);
+      }
+    }
+  });
+  it('ellipse arc length matches a fine numeric reference and adds up over any split', () => {
+    const [ax, ay, bx, by] = [400, 30, -10, 120];
+    const whole = C.arcLength(ax, ay, bx, by, 0.2, 1.7);
+    const parts = C.arcLength(ax, ay, bx, by, 0.2, 0.91) + C.arcLength(ax, ay, bx, by, 0.91, 1.7);
+    expect(Math.abs(whole - parts)).toBeLessThan(1e-9 * whole);
+    let ref = 0;
+    let px = ax * Math.cos(0.2) + bx * Math.sin(0.2);
+    let py = ay * Math.cos(0.2) + by * Math.sin(0.2);
+    for (let i = 1; i <= 200000; i++) {
+      const t = 0.2 + (1.5 * i) / 200000;
+      const x = ax * Math.cos(t) + bx * Math.sin(t);
+      const y = ay * Math.cos(t) + by * Math.sin(t);
+      ref += Math.hypot(x - px, y - py);
+      px = x;
+      py = y;
+    }
+    expect(Math.abs(whole - ref)).toBeLessThan(1e-6 * ref);
+  });
+  it('quadratic Bezier length: closed form, straight and cusp cases', () => {
+    const num = (x0: number, y0: number, cx: number, cy: number, x1: number, y1: number): number => {
+      let L = 0;
+      let px = x0;
+      let py = y0;
+      for (let i = 1; i <= 100000; i++) {
+        const t = i / 100000;
+        const x = (1 - t) * (1 - t) * x0 + 2 * t * (1 - t) * cx + t * t * x1;
+        const y = (1 - t) * (1 - t) * y0 + 2 * t * (1 - t) * cy + t * t * y1;
+        L += Math.hypot(x - px, y - py);
+        px = x;
+        py = y;
+      }
+      return L;
+    };
+    const cases: Array<[number, number, number, number, number, number]> = [
+      [0, 0, 50, 100, 100, 0],
+      [0, 0, 50, 0, 100, 0],
+      [0, 0, 300, 0, 100, 0],
+      [0, 0, 0, 0, 100, 50],
+      [1e9, 1e9, 1e9 + 3e5, 1e9 + 1e5, 1e9 + 6e5, 1e9],
+    ];
+    for (const q of cases) {
+      const L = C.quadLength(...q);
+      expect(Math.abs(L - num(...q))).toBeLessThan(1e-6 * L + 1e-6);
+    }
+  });
+  it('clipPolyline offsets use the true lengths', () => {
+    const pts = [0, 0, 10, 0, 20, 0, 30, 0];
+    const box = { x0: 15, y0: -1, x1: 100, y1: 1 };
+    expect(C.clipPolyline(pts, false, box)[0].offset).toBeCloseTo(15, 9);
+    expect(C.clipPolyline(pts, false, box, [12, 10, 10])[0].offset).toBeCloseTo(17, 9);
+  });
+  it('a closed polyline visible across its start point is one piece', () => {
+    const sq = [0, 0, 100, 0, 100, 100, 0, 100];
+    const pieces = C.clipPolyline(sq, true, { x0: -10, y0: -10, x1: 110, y1: 50 });
+    expect(pieces.length).toBe(1);
+    expect(pieces[0].pts).toEqual([0, 50, 0, 0, 100, 0, 100, 50]);
+    expect(pieces[0].offset).toBeCloseTo(350, 9);
+  });
+});

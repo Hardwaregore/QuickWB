@@ -8,7 +8,8 @@
  * is selected and the menu offers "Unlock" first, then Paste / Select all.
  * Items with a selection: Cut, Copy, Paste, Duplicate, Lock, Bring to front,
  * Bring forward, Send backward, Send to back, Select all, Delete. Always:
- * Paste, Select all.
+ * Paste, Select all; plus Unlock all whenever any element is locked (the
+ * keyboard-opened menu never lands on a locked element).
  * Suppresses the native menu on the canvas only. Closes on Escape, outside
  * click, scroll/zoom, or after running an item. Disabled in export mode and
  * while editing text. Positioned to stay inside the viewport.
@@ -97,6 +98,8 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
       entries.push('separator');
     }
     entries.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll });
+    // Also reachable from a keyboard-opened menu (Shift+F10), which never lands on a locked element.
+    if (store.elements.some((el) => el.locked)) entries.push({ label: 'Unlock all', icon: 'unlock', onSelect: actions.unlockAll });
     if (hasSel) entries.push({ label: 'Delete', icon: 'trash', keys: 'Delete', danger: true, onSelect: actions.deleteSelection });
     show(clientX, clientY, entries);
   };

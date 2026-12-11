@@ -807,6 +807,14 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
  * centre. Its edges are computed in float64 and clamped to the viewport's
  * extent in that frame, so every number handed to the canvas is small.
  * `pa` / `pb` = screen px per source px along the element's x / y axes.
+ *
+ * Neighbouring rectangles share exactly the same whole device-pixel edge
+ * (pixelEdges), so nothing is anti-aliased, nothing overlaps and every device
+ * pixel is painted once: the element's opacity and partly transparent source
+ * pixels composite once, with no seams. Unrotated, the rectangles go straight
+ * onto the canvas in device space; rotated, they are drawn axis-aligned into
+ * a scratch layer in the element's frame, which is then drawn rotated (and
+ * smoothed) in one drawImage at the element's opacity.
  */
 function drawSourcePixels(
   ctx: Ctx2D,
@@ -832,19 +840,91 @@ function drawSourcePixels(
   const i1 = Math.min(iw, Math.ceil((R - X0) / pa));
   const j0 = Math.max(0, Math.floor((-R - Y0) / pb));
   const j1 = Math.min(ih, Math.ceil((R - Y0) / pb));
+  if (!(i1 > i0) || !(j1 > j0)) return;
+  const clampR = (v: number): number => Math.min(R, Math.max(-R, v));
+  if (f.sin === 0 && f.cos > 0) {
+    // Frame axes = screen axes: device x = pr * (frame x + ox).
+    const xs = pixelEdges(X0, pa, i0, i1, -R, R, pr, ox);
+    const ys = pixelEdges(Y0, pb, j0, j1, -R, R, pr, oy);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    fillSourcePixels(ctx, source, xs, ys, i0, j0);
+    return;
+  }
+  // Rotated: an axis-aligned layer over the visible rectangles, in layer px.
+  const xa = clampR(X0 + pa * i0);
+  const ya = clampR(Y0 + pb * j0);
+  const spanX = clampR(X0 + pa * i1) - xa;
+  const spanY = clampR(Y0 + pb * j1) - ya;
+  if (!(spanX > 0) || !(spanY > 0)) return;
+  // Layer px per screen px: the device ratio, lowered for a huge layer.
+  const k = Math.min(pr, Math.sqrt(MAX_PIXEL_LAYER_AREA / (spanX * spanY)));
+  const xs = pixelEdges(X0, pa, i0, i1, -R, R, k, -xa);
+  const ys = pixelEdges(Y0, pb, j0, j1, -R, R, k, -ya);
+  const lw = Math.max(1, xs[xs.length - 1]);
+  const lh = Math.max(1, ys[ys.length - 1]);
+  const layer = pixelLayer(lw, lh);
+  if (!layer) return;
+  layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  layer.ctx.globalAlpha = 1;
+  layer.ctx.globalCompositeOperation = 'source-over';
+  layer.ctx.clearRect(0, 0, lw, lh);
+  layer.ctx.imageSmoothingEnabled = false;
+  fillSourcePixels(layer.ctx, source, xs, ys, i0, j0);
   ctx.setTransform(pr * f.cos, pr * f.sin, -pr * f.sin, pr * f.cos, pr * ox, pr * oy);
-  // Each rect overlaps its right / lower neighbour by one device px (drawn later, on top) so anti-aliased shared edges leave no seams.
-  const overlap = 1 / pr;
-  for (let j = j0; j < j1; j++) {
-    const y0 = Math.max(-R, Y0 + pb * j);
-    const y1 = Math.min(R, Y0 + pb * (j + 1) + (j + 1 < ih ? overlap : 0));
-    if (!(y1 > y0)) continue;
-    for (let i = i0; i < i1; i++) {
-      const x0 = Math.max(-R, X0 + pa * i);
-      const x1 = Math.min(R, X0 + pa * (i + 1) + (i + 1 < iw ? overlap : 0));
-      if (x1 > x0) ctx.drawImage(source, i, j, 1, 1, x0, y0, x1 - x0, y1 - y0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(layer.canvas, 0, 0, lw, lh, xa, ya, lw / k, lh / k);
+}
+
+/** Largest scratch layer (in px) for rotated per-pixel drawing; bigger layers drop resolution. */
+const MAX_PIXEL_LAYER_AREA = 16e6;
+
+/**
+ * Whole-pixel edges of source columns (or rows) i0..i1: entry n is
+ * round(scale * (clamp(start + step * (i0 + n), lo, hi) + shift)). Pure and
+ * computed in float64, so neighbours share one edge exactly at any zoom.
+ */
+export function pixelEdges(start: number, step: number, i0: number, i1: number, lo: number, hi: number, scale: number, shift: number): number[] {
+  const out: number[] = [];
+  for (let i = i0; i <= i1; i++) out.push(Math.round(scale * (Math.min(hi, Math.max(lo, start + step * i)) + shift)));
+  return out;
+}
+
+/** One drawImage per source pixel between the given whole-pixel edges (current transform = identity in those px). */
+function fillSourcePixels(ctx: Ctx2D, source: CanvasImageSource, xs: readonly number[], ys: readonly number[], i0: number, j0: number): void {
+  for (let r = 0; r + 1 < ys.length; r++) {
+    const h = ys[r + 1] - ys[r];
+    if (!(h > 0)) continue;
+    for (let q = 0; q + 1 < xs.length; q++) {
+      const w = xs[q + 1] - xs[q];
+      if (w > 0) ctx.drawImage(source, i0 + q, j0 + r, 1, 1, xs[q], ys[r], w, h);
     }
   }
+}
+
+let scratchLayer: { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: Ctx2D } | null = null;
+
+/** Shared scratch canvas of at least w x h px (null where no canvas is available). */
+function pixelLayer(w: number, h: number): { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: Ctx2D } | null {
+  if (!scratchLayer) {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(1, 1);
+      const ctx = canvas.getContext('2d');
+      if (ctx) scratchLayer = { canvas, ctx };
+    } else if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (ctx) scratchLayer = { canvas, ctx };
+    }
+    if (!scratchLayer) return null;
+  }
+  const { canvas } = scratchLayer;
+  // Grow to fit; shrink back when far bigger than needed so a deep zoom does not pin memory.
+  if (canvas.width < w || canvas.height < h || canvas.width * canvas.height > 4 * w * h + 4e6) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  return scratchLayer;
 }
 
 export function formatBytes(bytes: number): string {

@@ -127,3 +127,49 @@ describe('layout helpers', () => {
     }
   });
 });
+
+describe('FocusOrigin (r2-int-1, r2-int-2)', async () => {
+  const { FocusOrigin } = await import('../src/ui/focusorigin');
+  it('marks focus that follows a click as pointer-focused, even after pointerup', () => {
+    const o = new FocusOrigin();
+    const swatch = {};
+    o.pointerDown();
+    o.focusIn(swatch, false);
+    expect(o.isPointerFocused(swatch)).toBe(true);
+    // Rebuild refocus / menu returnFocus run after pointerup: still pointer modality.
+    const rebuilt = {};
+    o.focusIn(rebuilt, true);
+    expect(o.isPointerFocused(rebuilt)).toBe(true);
+  });
+  it('Space and modifiers keep the modality; Tab and other keys switch to keyboard', () => {
+    const o = new FocusOrigin();
+    o.pointerDown();
+    o.keyDown(' ');
+    o.keyDown('Shift');
+    const a = {};
+    o.focusIn(a, false);
+    expect(o.isPointerFocused(a)).toBe(true);
+    o.keyDown('Tab');
+    const b = {};
+    o.focusIn(b, false);
+    expect(o.isPointerFocused(b)).toBe(false);
+    expect(o.isPointerFocused(a)).toBe(false);
+  });
+  it('a rebuild caused by a key keeps the clicked control pointer-focused; keyboard focus never inherits', () => {
+    const o = new FocusOrigin();
+    o.pointerDown();
+    const swatch = {};
+    o.focusIn(swatch, false);
+    o.keyDown('r'); // tool shortcut rebuilds the panel
+    const again = {};
+    o.focusIn(again, true);
+    expect(o.isPointerFocused(again)).toBe(true);
+    // Focus moved elsewhere by keyboard while the old element still exists: keyboard focus.
+    const other = {};
+    o.focusIn(other, false);
+    expect(o.isPointerFocused(other)).toBe(false);
+    const next = {};
+    o.focusIn(next, true);
+    expect(o.isPointerFocused(next)).toBe(false);
+  });
+});

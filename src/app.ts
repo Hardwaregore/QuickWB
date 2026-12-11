@@ -23,6 +23,8 @@ export interface Actions {
   lockSelection(): void;
   /** Unlock a locked element (context menu). */
   unlockElement(id: string): void;
+  /** Unlock every locked element and select them (main menu / context menu). */
+  unlockAll(): void;
   /** Programmatic clipboard commands (menus / context menu). Keyboard copy/paste is handled natively by io/clipboard.ts. */
   copy(): void;
   cut(): void;

@@ -11,7 +11,7 @@ import {
   rotateElements,
   translateElement,
 } from '../core/elements';
-import { frameCorners, frameHandles, hitHandle, isSmallFrame, lineHandles, selectionFrame } from '../core/handles';
+import { HANDLE_HIT_RADIUS, frameCorners, frameHandles, hitHandle, isSmallFrame, lineHandleRadius, lineHandles, selectionFrame } from '../core/handles';
 import { pointInPolygon, rectFromPoints, snapAngle } from '../core/geometry';
 import type { Store } from '../core/store';
 import type { Handle, LineElement, Point, SelectionFrame, WBElement } from '../core/types';
@@ -53,10 +53,14 @@ type PressTarget =
  * Handles win, except on a selection that is small on screen (isSmallFrame):
  * there the resize handles cover much of it, so a press inside the frame, or
  * on a selected element under an edge handle, moves the selection instead.
- * Corner handles stay grabbable from outside the frame.
+ * Corner handles stay grabbable from outside the frame. A single line short
+ * on screen has no bend handle and smaller end handles (lineHandles /
+ * lineHandleRadius), so pressing its middle drags it.
  */
 function pressTarget(store: Store, screen: Point, world: Point): PressTarget {
-  const handle = hitHandle(selectionHandles(store), screen);
+  const sel = store.selection.size === 1 ? store.selectedElements()[0] : undefined;
+  const radius = sel?.type === 'line' ? lineHandleRadius(sel, store.camera) : HANDLE_HIT_RADIUS;
+  const handle = hitHandle(selectionHandles(store), screen, radius);
   const hit = hitElement(store, world);
   const frame = draggableFrame(store);
   const inFrame = frame !== null && pointInPolygon(world, frameCorners(frame));

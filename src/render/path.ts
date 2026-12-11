@@ -18,6 +18,8 @@ export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
 export interface SubPath {
   readonly pts: number[];
+  /** True length of each segment (lens[i]: point i -> i + 1): curve arc length for flattened curves, for dash phases. */
+  readonly lens: number[];
   closed: boolean;
 }
 
@@ -37,21 +39,23 @@ export class PathBuilder {
   ) {}
 
   moveTo(x: number, y: number): this {
-    this.cur = { pts: [x, y], closed: false };
+    this.cur = { pts: [x, y], lens: [], closed: false };
     this.subs.push(this.cur);
     return this;
   }
 
   lineTo(x: number, y: number): this {
     if (!this.cur) return this.moveTo(x, y);
-    this.cur.pts.push(x, y);
+    const p = this.cur.pts;
+    this.cur.lens.push(Math.hypot(x - p[p.length - 2], y - p[p.length - 1]));
+    p.push(x, y);
     return this;
   }
 
   quadTo(cx: number, cy: number, x: number, y: number): this {
     if (!this.cur) return this.moveTo(x, y);
     const p = this.cur.pts;
-    flattenQuad(p, p[p.length - 2], p[p.length - 1], cx, cy, x, y, this.view, undefined, this.reach);
+    flattenQuad(p, p[p.length - 2], p[p.length - 1], cx, cy, x, y, this.view, undefined, this.reach, this.cur.lens);
     return this;
   }
 
@@ -60,7 +64,7 @@ export class PathBuilder {
     const sx = cx + ax * Math.cos(t0) + bx * Math.sin(t0);
     const sy = cy + ay * Math.cos(t0) + by * Math.sin(t0);
     this.lineTo(sx, sy);
-    if (this.cur) flattenArc(this.cur.pts, cx, cy, ax, ay, bx, by, t0, t1, this.view, undefined, this.reach);
+    if (this.cur) flattenArc(this.cur.pts, cx, cy, ax, ay, bx, by, t0, t1, this.view, undefined, this.reach, this.cur.lens);
     return this;
   }
 
@@ -105,16 +109,23 @@ export function fillPath(ctx: Ctx2D, path: PathBuilder): void {
  * Stroke all subpaths with the context's current stroke settings. Clipped
  * pieces of dashed strokes are stroked one by one with a dash offset that
  * keeps the pattern in phase with the unclipped path.
+ *
+ * Dashed subpaths that leave the view are always clipped to it: off-view
+ * curve pieces are flattened to single chords (shorter than the curve, and
+ * which pieces those are depends on the view), so letting the canvas measure
+ * the dash pattern along them would make dashes slide along curves while
+ * panning. The offset of each visible piece comes from the TRUE lengths
+ * (SubPath.lens) instead.
  */
 export function strokePath(ctx: Ctx2D, path: PathBuilder, dashed: boolean): void {
   ctx.beginPath();
   const separate: Array<{ pts: number[]; offset: number }> = [];
   for (const sub of path.subs) {
-    if (!exceedsLimit(sub.pts)) {
+    if (dashed ? insideBox(sub.pts, path.view) : !exceedsLimit(sub.pts)) {
       addPolyline(ctx, sub.pts, sub.closed);
       continue;
     }
-    for (const piece of clipPolyline(sub.pts, sub.closed, path.view)) {
+    for (const piece of clipPolyline(sub.pts, sub.closed, path.view, sub.lens)) {
       if (dashed) separate.push(piece);
       else addPolyline(ctx, piece.pts, false);
     }
@@ -144,6 +155,15 @@ export function fillStrokeOutline(ctx: Ctx2D, path: PathBuilder, lw: number, das
   ctx.beginPath();
   for (const poly of polys) addPolyline(ctx, poly, true);
   ctx.fill('nonzero');
+}
+
+function insideBox(pts: readonly number[], b: Box): boolean {
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    const x = pts[i];
+    const y = pts[i + 1];
+    if (!(x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) return false;
+  }
+  return true;
 }
 
 /** Viewport box grown by `margin` px on every side. */

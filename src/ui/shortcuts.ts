@@ -19,6 +19,7 @@
 import type { App } from '../app';
 import type { ToolId } from '../core/types';
 import { isMac, keyBelongsToControl } from './dom';
+import { trackFocusOrigin } from './focusorigin';
 import { TOOL_KEYS } from './shortcutlist';
 
 const TOOL_BY_KEY = new Map<string, ToolId>(
@@ -36,6 +37,7 @@ const ARROWS: Record<string, readonly [number, number]> = {
 
 export function initShortcuts(app: App): void {
   const { store, actions } = app;
+  trackFocusOrigin();
 
   const onEscape = (): void => {
     if (app.tools.cancelGesture()) return;

@@ -13,7 +13,8 @@ everything stays on your machine.
 - Free text, shape labels and sticky notes
 - Select, move, resize, rotate, duplicate, copy / paste, z-order, undo / redo
 - Lock elements (context menu, style panel or Mod+Shift+L) so they stay put: to annotate an uploaded
-  image or PDF page, lock it, then draw on top. Right-click (or long-press) a locked element to unlock it
+  image or PDF page, lock it, then draw on top. Right-click (or long-press) a locked element to unlock it,
+  or use "Unlock all" in the main menu (also in the context menu, e.g. opened with Shift+F10)
 - Style panel: stroke and fill colours, stroke width, font size / family / alignment, opacity
 - Insert images (PNG, JPEG, GIF, WebP, SVG, ...), PDFs (pages become images), text files and any other file
   (kept as a downloadable attachment card), through the toolbar, drag and drop, or paste. Text files
@@ -61,7 +62,7 @@ Press `?` in the app (or open the menu, Keyboard shortcuts) for the full list. T
 | Q | Keep the current tool active (also in the toolbar and menu) |
 | Mod+Z / Mod+Shift+Z | Undo / redo |
 | Mod+C / Mod+X / Mod+V / Mod+D | Copy, cut, paste, duplicate |
-| Mod+Shift+L | Lock the selection (right-click or long-press a locked element, then Unlock) |
+| Mod+Shift+L | Lock the selection (right-click or long-press a locked element, then Unlock; or Menu > Unlock all) |
 | Delete / Backspace | Delete the selection |
 | Arrow keys | Nudge the selection (10 px with Shift) |
 | Enter / Esc | Edit the selected text / finish editing |
@@ -102,3 +103,7 @@ every tab saves.
   detail may be lost.
 - Exports are capped at 16384 px per side and 64 megapixels; larger ones are scaled down to fit
   (the export bar then shows "max size").
+- A selected line shorter than about 48 screen pixels has no bend handle (pressing its middle moves
+  it); zoom in to bend it.
+- SVG images are drawn without their `<foreignObject>` content (HTML inside SVG, also in SVGs nested
+  as data: URLs), which browsers would otherwise refuse to export.

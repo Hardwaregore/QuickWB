@@ -6,7 +6,8 @@
  * available. SVG and every other image type are decoded through an
  * HTMLImageElement / createImageBitmap from a blob: URL -- never inlined into
  * the DOM -- so scripts inside SVGs can not run. SVGs are decoded from a
- * SANITISED copy (no <foreignObject>, <script> or on* attributes): browsers
+ * SANITISED copy (no <foreignObject>, <script> or on* attributes, also inside
+ * SVGs nested as data: URLs; see sanitizeSvgDocument): browsers
  * taint a canvas that draws an SVG image with foreignObject, which would make
  * every export fail. The stored asset keeps the original bytes.
  *
@@ -137,7 +138,7 @@ async function svgIntrinsicSize(blob: Blob): Promise<{ width: number; height: nu
   try {
     const doc = new DOMParser().parseFromString(await blob.text(), 'image/svg+xml');
     const root = doc.documentElement;
-    if (root.nodeName.toLowerCase() !== 'svg') return fallback;
+    if (!isSvgRoot(root)) return fallback;
     // Only plain/px lengths are intrinsic ("100%", "10em" are not).
     const length = (name: string): number => {
       const v = root.getAttribute(name);
@@ -161,29 +162,69 @@ async function svgIntrinsicSize(blob: Blob): Promise<{ width: number; height: nu
 
 /** Elements removed from SVGs before decoding (foreignObject taints canvases; scripts never run in images anyway). */
 const SVG_STRIP = new Set(['foreignobject', 'script']);
+/** How deep data: SVGs nested inside SVGs are sanitised; deeper ones are removed. */
+const MAX_SVG_NESTING = 4;
+const SVG_DATA_URL = /^\s*data:\s*image\/svg\+xml\s*([;,])/i;
+
+/** The root of an SVG document, also with a namespace prefix (`<s:svg xmlns:s=...>`). */
+function isSvgRoot(root: Element | null): root is Element {
+  return root !== null && root.localName.toLowerCase() === 'svg';
+}
 
 /**
  * Remove <foreignObject>, <script> and event-handler attributes from a
- * parsed SVG document in place. Returns false when the document is a parse
- * error (the caller then keeps the original bytes).
+ * parsed SVG document in place, whatever namespace prefix they use. SVGs
+ * embedded as data: URLs (href / xlink:href of <image>, <feImage>, <use>, ...)
+ * are sanitised the same way and re-embedded: a foreignObject inside them
+ * taints the canvas just as well. A nested SVG that does not parse, or nests
+ * deeper than MAX_SVG_NESTING, is removed. Returns false when the document
+ * is a parse error (the caller then keeps the original bytes).
  */
-export function sanitizeSvgDocument(doc: Document): boolean {
+export function sanitizeSvgDocument(doc: Document, depth = 0): boolean {
   if (doc.getElementsByTagName('parsererror').length > 0) return false;
   const root = doc.documentElement;
-  if (!root || root.nodeName.toLowerCase() !== 'svg') return false;
-  for (const el of Array.from(root.getElementsByTagName('*'))) {
-    if (SVG_STRIP.has(el.localName.toLowerCase())) {
+  if (!isSvgRoot(root)) return false;
+  for (const el of [root, ...Array.from(root.getElementsByTagName('*'))]) {
+    if (el !== root && SVG_STRIP.has(el.localName.toLowerCase())) {
       el.remove();
       continue;
     }
     for (const attr of Array.from(el.attributes)) {
-      if (attr.localName.toLowerCase().startsWith('on')) el.removeAttributeNode(attr);
+      const name = attr.localName.toLowerCase();
+      if (name.startsWith('on')) el.removeAttributeNode(attr);
+      else if (name === 'href' && SVG_DATA_URL.test(attr.value)) {
+        const clean = depth + 1 < MAX_SVG_NESTING ? sanitizeSvgDataUrl(attr.value, depth + 1) : null;
+        if (clean === null) el.removeAttributeNode(attr);
+        else attr.value = clean;
+      }
     }
   }
-  for (const attr of Array.from(root.attributes)) {
-    if (attr.localName.toLowerCase().startsWith('on')) root.removeAttributeNode(attr);
-  }
   return true;
+}
+
+/** Sanitised copy of a data:image/svg+xml URL (as base64), or null when it can not be decoded or parsed. */
+function sanitizeSvgDataUrl(url: string, depth: number): string | null {
+  try {
+    const comma = url.indexOf(',');
+    if (comma < 0) return null;
+    const meta = url.slice(0, comma);
+    const payload = url.slice(comma + 1);
+    let text: string;
+    if (/;\s*base64\s*$/i.test(meta)) {
+      const bin = atob(payload.replace(/\s+/g, ''));
+      text = new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
+    } else {
+      text = decodeURIComponent(payload);
+    }
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    if (!sanitizeSvgDocument(doc, depth)) return null;
+    const bytes = new TextEncoder().encode(new XMLSerializer().serializeToString(doc));
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return `data:image/svg+xml;base64,${btoa(bin)}`;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -4,11 +4,12 @@
  *
  * Buttons, in order: select, hand | pen, highlighter, eraser | rect, ellipse,
  * diamond, arrow, line | text, note, image (calls actions.insertFiles) |
- * tool-lock toggle. To stay minimal, rect/ellipse/diamond collapse into ONE
- * "shapes" button with a small flyout (shows the last used shape); same for
- * arrow/line. The active tool is highlighted; reflects store.tool and
- * store.toolLocked live. Each button has a tooltip with its shortcut and an
- * aria-label; the toolbar has role="toolbar". Hidden in export mode.
+ * tool-lock toggle (a pin icon: padlocks mean element locking). To stay
+ * minimal, rect/ellipse/diamond collapse into ONE "shapes" button with a
+ * small flyout (shows the last used shape); same for arrow/line. The
+ * active tool is highlighted; reflects store.tool and store.toolLocked live.
+ * Each button has a tooltip with its shortcut and an aria-label; the
+ * toolbar has role="toolbar". Hidden in export mode.
  * Also mounts the empty-board hint (emptyhint.ts), which points at it.
  */
 import type { App } from '../app';
@@ -89,7 +90,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     onClick: () => actions.insertFiles(),
   });
   const lockBtn = iconButton({
-    icon: 'unlock',
+    icon: 'pin',
     label: 'Keep tool active',
     keys: 'Q',
     tipPos: tipPos(),
@@ -237,7 +238,6 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     }
     lockBtn.setAttribute('aria-pressed', String(store.toolLocked));
     lockBtn.classList.toggle('on', store.toolLocked);
-    setButtonIcon(lockBtn, store.toolLocked ? 'lock' : 'unlock');
     setTip(lockBtn, store.toolLocked ? 'Tool stays active' : 'Keep tool active', 'Q');
     bar.hidden = store.mode === 'export';
     if (bar.hidden) flyout?.close(false);

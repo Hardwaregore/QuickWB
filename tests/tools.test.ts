@@ -112,3 +112,36 @@ describe('finishCreation', () => {
     expect(s.selection.size).toBe(0);
   });
 });
+
+describe('short selected line (r2-int-3)', async () => {
+  const { createLine, defaultPrefs } = await import('../src/core/elements');
+  const { lineHandles, lineHandleRadius, SMALL_LINE_PX, HANDLE_HIT_RADIUS } = await import('../src/core/handles');
+  const { selectCursor } = await import('../src/tools/select');
+  const setup = (len: number, z: number) => {
+    const s = new Store();
+    const l = createLine({ x: 0, y: 0 }, { x: len, y: 0 }, defaultPrefs());
+    s.addElements([l]);
+    s.setTool('select');
+    s.setSelection([l.id]);
+    s.setCamera({ x: 0, y: -10 / z, z });
+    return { s, l };
+  };
+  it('has no bend handle and small end handles when short on screen, at any zoom', () => {
+    for (const z of [1e-9, 1, 1e9]) {
+      const { l, s } = setup(18 / z, z);
+      expect(lineHandles(l, s.camera).map((h) => h.id)).toEqual(['start', 'end']);
+      expect(lineHandleRadius(l, s.camera)).toBeCloseTo(4.5, 6);
+      // Middle of the line drags it; the end points still grab their handle.
+      expect(selectCursor(s, { x: 7, y: 10 }, { x: 7 / z, y: 0 }).cursor).toBe('move');
+      expect(selectCursor(s, { x: 9, y: 10 }, { x: 9 / z, y: 0 }).cursor).toBe('move');
+      expect(selectCursor(s, { x: 0, y: 10 }, { x: 0, y: 0 }).cursor).toBe('crosshair');
+      expect(selectCursor(s, { x: 18, y: 10 }, { x: 18 / z, y: 0 }).cursor).toBe('crosshair');
+    }
+  });
+  it('a long line keeps all three handles at the full radius', () => {
+    const { l, s } = setup(SMALL_LINE_PX + 2, 1);
+    expect(lineHandles(l, s.camera).map((h) => h.id)).toEqual(['start', 'end', 'mid']);
+    expect(lineHandleRadius(l, s.camera)).toBe(HANDLE_HIT_RADIUS);
+    expect(selectCursor(s, { x: (SMALL_LINE_PX + 2) / 2, y: 10 }, { x: (SMALL_LINE_PX + 2) / 2, y: 0 }).cursor).toBe('pointer');
+  });
+});

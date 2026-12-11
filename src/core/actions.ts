@@ -159,6 +159,20 @@ export function unlockElement(store: Store, id: string): void {
   store.commit();
 }
 
+/**
+ * Unlock every locked element and select them (switching to the select tool),
+ * one commit: the keyboard path back from Mod+Shift+L (main menu and context
+ * menu "Unlock all"). No-op when nothing is locked.
+ */
+export function unlockAll(store: Store): void {
+  const locked = store.elements.filter((el) => el.locked);
+  if (locked.length === 0) return;
+  store.setTool('select');
+  store.updateElements(locked.map(withoutLock));
+  store.setSelection(locked.map((el) => el.id));
+  store.commit();
+}
+
 /** Remove everything (undoable). */
 export function clearBoard(store: Store): void {
   if (store.elements.length === 0) return;

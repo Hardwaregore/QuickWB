@@ -106,6 +106,7 @@ import type { App, ToolsApi } from '../app';
 import { clampZoom, panBy, screenToWorld, zoomAt } from '../core/camera';
 import type { Point, ToolId } from '../core/types';
 import { isEditableTarget } from '../ui/dom';
+import { focusedByPointer, trackFocusOrigin } from '../ui/focusorigin';
 import { cropCursor, cropGesture, panGesture } from './crop';
 import { creationGesture } from './draw';
 import type { Gesture, PointerSample, ToolContext } from './gesture';
@@ -162,15 +163,17 @@ const SPACE_MODAL_SELECTOR = ['dialog', '[role="menu"]', '[role="dialog"]', '[ar
  * True when Space on this target belongs to the target (typing, pressing a
  * button, opening the colour picker), not to panning: editable fields, open
  * menus / dialogs, and controls that got focus from the keyboard. A chrome
- * button that only holds focus because it was clicked (`pointerFocused`) does
- * not keep Space, so Space+drag still pans after clicking a tool. (:focus-visible
+ * button that only holds focus because it was clicked (focusedByPointer, which
+ * also covers the style panel's refocus after a rebuild and a menu returning
+ * focus to its opener) does not keep Space, so Space+drag still pans after
+ * clicking a tool, a swatch or a menu item. (:focus-visible
  * cannot tell: pressing Space itself makes the focus "visible".)
  */
-function spaceIsNative(target: EventTarget | null, pointerFocused: Element | null): boolean {
+function spaceIsNative(target: EventTarget | null): boolean {
   if (isEditable(target)) return true;
   if (!(target instanceof Element)) return false;
   if (target.closest(SPACE_MODAL_SELECTOR) !== null) return true;
-  return target.closest(SPACE_NATIVE_SELECTOR) !== null && target !== pointerFocused;
+  return target.closest(SPACE_NATIVE_SELECTOR) !== null && !focusedByPointer(target);
 }
 
 function isEditable(target: EventTarget | null): boolean {
@@ -201,10 +204,6 @@ export class ToolController implements ToolsApi {
   private pinch: Pinch | null = null;
   private safariZoom: number | null = null;
   private spaceDown = false;
-  /** A pointer button is down somewhere in the page (focus changes now come from a click / tap). */
-  private pointerPressing = false;
-  /** The element that last got focus from a click / tap (see spaceIsNative). */
-  private pointerFocused: Element | null = null;
   private lastPress: { t: number; screen: Point } | null = null;
   private cursor = '';
   private lastTool: ToolId;
@@ -232,13 +231,8 @@ export class ToolController implements ToolsApi {
     this.listen(canvas, 'gestureend', (e) => this.onSafariGesture(e, 'end'));
     this.listen(window, 'keydown', (e) => this.onKey(e as KeyboardEvent, true));
     this.listen(window, 'keyup', (e) => this.onKey(e as KeyboardEvent, false));
-    // Remember whether focus came from a pointer press, for Space (see spaceIsNative).
-    this.listen(window, 'pointerdown', () => (this.pointerPressing = true), { capture: true });
-    this.listen(window, 'pointerup', () => (this.pointerPressing = false), { capture: true });
-    this.listen(window, 'pointercancel', () => (this.pointerPressing = false), { capture: true });
-    this.listen(window, 'focusin', (e) => {
-      this.pointerFocused = this.pointerPressing && e.target instanceof Element ? e.target : null;
-    }, { capture: true });
+    // Remember whether focus came from a click / tap, for Space (see spaceIsNative).
+    trackFocusOrigin();
     this.listen(window, 'blur', () => {
       this.spaceDown = false;
       this.refreshCursor();
@@ -509,7 +503,7 @@ export class ToolController implements ToolsApi {
 
   private onKey(e: KeyboardEvent, down: boolean): void {
     if (e.code === 'Space' || e.key === ' ') {
-      const native = spaceIsNative(e.target, this.pointerFocused);
+      const native = spaceIsNative(e.target);
       // A release always ends panning (even if focus moved onto a control meanwhile).
       if (native && down) return;
       if (!native) e.preventDefault();

@@ -1304,6 +1304,41 @@ test('export: an SVG with foreignObject exports to PNG and PDF', async ({ page }
   assert.equal(await page.locator('.toast.error').count(), 0, 'no error toast');
 });
 
+test('export: SVGs with foreignObject in a nested data: SVG or under a prefixed root still export', async ({ page }) => {
+  const inner = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#ff8800"/>' +
+    '<foreignObject width="80" height="40"><div xmlns="http://www.w3.org/1999/xhtml">label</div></foreignObject></svg>';
+  const b64 = Buffer.from(inner).toString('base64');
+  const nested = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100">' +
+      '<rect width="200" height="100" fill="#ccffee"/>' +
+      `<image x="0" y="0" width="80" height="40" href="data:image/svg+xml;base64,${b64}"/>` +
+      `<image x="100" y="0" width="80" height="40" xlink:href="data:image/svg+xml;utf8,${encodeURIComponent(inner)}"/>` +
+      `<filter id="f"><feImage href="data:image/svg+xml;base64,${b64}"/></filter><rect x="0" y="60" width="10" height="10" filter="url(#f)"/></svg>`,
+  );
+  const prefixed = Buffer.from(
+    '<s:svg xmlns:s="http://www.w3.org/2000/svg" width="200" height="50"><s:rect width="200" height="50" fill="#ccffee"/>' +
+      '<s:foreignObject width="100" height="50"><div xmlns="http://www.w3.org/1999/xhtml">HTML</div></s:foreignObject></s:svg>',
+  );
+  await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [
+    { name: 'nested.svg', mimeType: 'image/svg+xml', buffer: nested },
+    { name: 'prefixed.svg', mimeType: 'image/svg+xml', buffer: prefixed },
+  ]);
+  await waitCount(page, 2);
+  const [a, b] = await els(page);
+  approx(b.w / b.h, 4, 0.01, 'prefixed root keeps its declared 200x50 size (not the 300x150 fallback)');
+  approx(a.w / a.h, 2, 0.01, 'nested svg keeps its 200x100 aspect');
+  await key(page, 'Escape');
+  await startExport(page);
+  const png = await exportNow(page);
+  assert.ok(isPng(png.bytes), 'a PNG was downloaded');
+  const img = await decodePng(page, png.bytes);
+  // The nested SVG icon itself still shows (orange), only its HTML label is gone.
+  let orange = 0;
+  for (let y = 0; y < img.height; y += 2) for (let x = 0; x < img.width; x += 2) if (nearColor(img.px(x, y), [0xff, 0x88, 0x00], 16)) orange++;
+  assert.ok(orange > 50, `nested svg icon drawn: ${orange}`);
+  assert.equal(await page.locator('.toast.error').count(), 0, 'no error toast');
+});
+
 test('lock / unlock via the context menu; draw on a locked image; the eraser keeps images', async ({ page }) => {
   await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [
     { name: 'photo.png', mimeType: 'image/png', buffer: await makePng(page, 300, 200) },
@@ -1351,6 +1386,36 @@ test('lock / unlock via the context menu; draw on a locked image; the eraser kee
   await until(async () => (await savedBoard(page))?.document.elements[0]?.locked === true);
   await reload(page);
   assert.equal((await els(page))[0].locked, true, 'lock persisted');
+});
+
+test('keyboard only: lock with Mod+Shift+L, then Unlock all from Shift+F10 and from the main menu', async ({ page }) => {
+  const r = await drawRect(page, 500, 300, 700, 420);
+  await key(page, 'Control+Shift+L');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
+  const focusedItem = () => page.evaluate(() => (document.activeElement?.matches('[role^="menuitem"]') ? document.activeElement.textContent : ''));
+  const pick = async (label) => {
+    for (let i = 0; i < 20; i++) {
+      if ((await focusedItem()).includes(label)) break;
+      await key(page, 'ArrowDown');
+    }
+    assert.ok((await focusedItem()).includes(label), `${label} focused`);
+    await key(page, 'Enter');
+  };
+  await key(page, 'Shift+F10');
+  await page.getByRole('menu').waitFor();
+  await pick('Unlock all');
+  await page.waitForFunction(() => !window.__quickwb.store.elements[0].locked);
+  assert.deepEqual(await selection(page), [r.id], 'unlocked element is selected');
+  assert.equal(await tool(page), 'select');
+  // Lock again; the main menu (reached with Tab) offers Unlock all too.
+  await key(page, 'Control+Shift+L');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
+  await page.locator('.menu-btn').focus();
+  await key(page, 'ArrowDown');
+  await page.getByRole('menu').waitFor();
+  await pick('Unlock all');
+  await page.waitForFunction(() => !window.__quickwb.store.elements[0].locked);
+  assert.deepEqual(await selection(page), [r.id]);
 });
 
 test('arrow keys on the opacity slider change opacity, not the position', async ({ page }) => {
@@ -1410,6 +1475,20 @@ test('two tabs: the second tab does not overwrite the first tab\'s autosave', as
   await ready(b);
   await b.locator('.qwb-tab-notice').waitFor({ state: 'visible' });
   assert.equal(await count(b), 2, 'second tab loads the saved board');
+  // The notice covers no control: the shapes flyout above it works on the first click.
+  const [ell] = TOOLS.filter((t) => t[0] === 'ellipse');
+  await b.locator(`.toolbar button[aria-label^="${ell[3]}"]`).click();
+  await b.locator(`.flyout button[aria-label="${ell[2]}"]`).click();
+  assert.equal(await tool(b), 'ellipse', 'flyout item picked through the notice area');
+  assert.equal(await b.locator('.qwb-tab-notice').count(), 1, 'notice still shown');
+  const covered = await b.evaluate(() =>
+    [...document.querySelectorAll('button, input')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (!r.width || el.closest('.qwb-tab-notice')) return false;
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.qwb-tab-notice') != null;
+    }).map((el) => el.getAttribute('aria-label')),
+  );
+  assert.deepEqual(covered, [], 'no control under the notice');
   await drawRect(b, 300, 500, 450, 600, 'o', 'ellipse');
   await b.waitForTimeout(800);
   const saved = await savedBoard(b);
@@ -1427,6 +1506,46 @@ test('two tabs: the second tab does not overwrite the first tab\'s autosave', as
   await drawRect(b, 500, 500, 650, 600);
   await reload(b);
   assert.equal(await count(b), 4, 'edit made just before reload survives');
+});
+
+test('two tabs: the other-tab notice is dismissed from the keyboard', async ({ page, ctx, errors }) => {
+  const b = await ctx.newPage();
+  watchErrors(b, errors);
+  await b.goto(baseUrl);
+  await ready(b);
+  const notice = b.locator('.qwb-tab-notice');
+  await notice.waitFor({ state: 'visible' });
+  let reached = false;
+  for (let i = 0; i < 60 && !reached; i++) {
+    await key(b, 'Tab');
+    reached = await b.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Dismiss');
+  }
+  assert.ok(reached, 'Tab reaches the Dismiss button');
+  await key(b, 'Enter');
+  await notice.waitFor({ state: 'detached' });
+});
+
+test('phone: the round style button shows the colour the panel edits (note fill, not ink)', async ({ page }) => {
+  const dotColor = () => page.evaluate(() => getComputedStyle(document.querySelector('.style-toggle-dot')).backgroundColor);
+  await useTool(page, 'n', 'note');
+  const toggle = page.locator('.style-toggle-btn');
+  await toggle.tap();
+  await page.locator('.style-panel .swatches[aria-label="Fill colour"] button[aria-label="Light blue"]').tap();
+  await toggle.tap();
+  assert.equal(await dotColor(), 'rgb(165, 216, 255)', 'note tool: the dot shows the note fill');
+  await useTool(page, 'p', 'pen');
+  assert.notEqual(await dotColor(), 'rgb(165, 216, 255)', 'pen: the dot shows the stroke again');
+}, { mobile: true });
+
+test('the keep-tool-active button does not use the element-lock padlock', async ({ page }) => {
+  await drawRect(page, 500, 300, 700, 420);
+  const svg = (sel) => page.evaluate((s) => new XMLSerializer().serializeToString(document.querySelector(s).querySelector('svg')), sel);
+  const toolPin = await svg('.toolbar .lock-btn');
+  const elementLock = await svg('.style-panel button[aria-label^="Lock"]');
+  assert.notEqual(toolPin, elementLock, 'different glyphs');
+  await page.locator('.toolbar .lock-btn').click();
+  assert.equal(await svg('.toolbar .lock-btn'), toolPin, 'same glyph when on');
+  assert.equal(await page.evaluate(() => window.__quickwb.store.toolLocked), true);
 });
 
 test('phone 320x568: every export-bar control is inside the viewport', async ({ page }) => {
@@ -1457,6 +1576,22 @@ test('phone 320x568: every export-bar control is inside the viewport', async ({ 
 test('empty-board hint appears and disappears', async ({ page }) => {
   const hint = page.locator('.empty-hint');
   await hint.waitFor({ state: 'visible' });
+  // WCAG AA contrast for 14 px text against the board background, in both themes.
+  const contrast = () => page.evaluate(() => {
+    const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const lum = (c) => {
+      const [r, g, b] = c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const fg = lum(rgb(getComputedStyle(document.querySelector('.empty-hint')).color));
+    const bg = lum(rgb(getComputedStyle(document.body).backgroundColor));
+    return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+  });
+  assert.ok((await contrast()) >= 4.5, `light contrast ${await contrast()}`);
+  await menu(page, 'Dark theme');
+  await page.waitForTimeout(250);
+  assert.ok((await contrast()) >= 4.5, `dark contrast ${await contrast()}`);
+  await menu(page, 'Light theme');
   await drawRect(page, 500, 300, 700, 400);
   await hint.waitFor({ state: 'hidden' });
   await key(page, 'Control+z');
@@ -1487,6 +1622,169 @@ test('space-drag pans after clicking a toolbar or zoom button with the mouse', a
   await page.locator('.toolbar button[aria-label="Pen"]').focus();
   await key(page, 'Space');
   await page.waitForFunction(() => window.__quickwb.store.tool === 'pen');
+});
+
+test('space-drag pans and arrows nudge after clicking a style swatch or a menu item', async ({ page }) => {
+  const spacePan = async (label) => {
+    const c = await cam(page);
+    const n = await count(page);
+    await page.mouse.move(600, 500);
+    await page.keyboard.down('Space');
+    await drag(page, 600, 500, 700, 550);
+    await page.keyboard.up('Space');
+    const c2 = await cam(page);
+    approx((c.x - c2.x) * c.z, 100, 1, `${label}: space pan x`);
+    approx((c.y - c2.y) * c.z, 50, 1, `${label}: space pan y`);
+    assert.equal(await count(page), n, `${label}: nothing drawn`);
+  };
+  // Pen + a swatch click (the panel rebuilds and refocuses the new swatch).
+  await useTool(page, 'p', 'pen');
+  await page.locator('.style-panel [role="radio"][aria-label="Red"]').first().click();
+  await spacePan('swatch');
+  // A menu item click returns focus to the Menu button.
+  await menu(page, /theme/i);
+  await spacePan('menu item');
+  // A selected rect: clicking a swatch / width then arrows nudge, without restyling.
+  const r = await drawRect(page, 500, 300, 650, 420);
+  await page.locator('.style-panel [role="radio"][aria-label="Blue"]').first().click();
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.stroke === '#1971c2');
+  await key(page, 'ArrowRight');
+  await key(page, 'ArrowRight');
+  await page.locator('.style-panel [role="radio"][aria-label="Bold"]').first().click();
+  const sw = (await els(page))[0].style.strokeWidth;
+  await key(page, 'ArrowDown');
+  const [r2] = await els(page);
+  assert.equal(r2.x, r.x + 2, 'arrows nudged after a swatch click');
+  assert.equal(r2.y, r.y + 1, 'arrows nudged after a width click');
+  assert.equal(r2.style.stroke, '#1971c2', 'stroke unchanged by the arrows');
+  assert.equal(r2.style.strokeWidth, sw, 'width unchanged by the arrows');
+  await spacePan('selected rect + width click');
+  assert.deepEqual(await selection(page), [r.id], 'space-drag kept the selection');
+  // Reached with the keyboard, the group still roves with the arrows.
+  const bold = page.locator('.style-panel [role="radio"][aria-label="Bold"]').first();
+  await bold.click();
+  await key(page, 'Shift+Tab');
+  await key(page, 'Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Bold');
+  await key(page, 'ArrowRight');
+  await page.waitForFunction((w) => window.__quickwb.store.elements[0].style.strokeWidth > w, sw);
+  assert.equal((await els(page))[0].x, r.x + 2, 'roving does not nudge');
+});
+
+test('a short selected line drags from its middle; its ends still move the end points', async ({ page }) => {
+  await useTool(page, 'l', 'line');
+  await drag(page, 500, 300, 518, 300);
+  await waitCount(page, 1);
+  const [l] = await els(page);
+  assert.equal(await tool(page), 'select');
+  await drag(page, 509, 300, 509, 400);
+  const [l2] = await els(page);
+  assert.deepEqual(l2.points, l.points, 'not bent');
+  approx(l2.y - l.y, 100 / (await cam(page)).z, 0.5, 'moved down');
+  // Pressing exactly on the end point still moves that end.
+  await drag(page, 518, 400, 560, 400);
+  const [l3] = await els(page);
+  assert.ok(l3.w > l2.w + 30, `end point dragged: ${l3.w}`);
+});
+
+test('a magnified half-transparent raster has no seams between its pixels (screen and export)', async ({ page }) => {
+  const b64 = await page.evaluate(async () => {
+    const c = new OffscreenCanvas(32, 32);
+    const g = c.getContext('2d');
+    g.fillStyle = '#2050c0';
+    g.fillRect(0, 0, 32, 32);
+    const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    let s = '';
+    for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s);
+  });
+  await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [{ name: 'flat.png', mimeType: 'image/png', buffer: Buffer.from(b64, 'base64') }]);
+  await waitCount(page, 1);
+  // Opacity 50 % from the slider with the keyboard.
+  await page.locator('.style-panel input[type=range]').focus();
+  for (let i = 0; i < 10; i++) await key(page, 'ArrowLeft');
+  await page.waitForFunction(() => Math.abs(window.__quickwb.store.elements[0].style.opacity - 0.5) < 1e-9);
+  await page.locator('canvas').first().focus();
+  await key(page, 'Escape');
+  const [img] = await els(page);
+  const distinct = async (label) => {
+    const c = await toScreen(page, img.x + img.w / 2, img.y + img.h / 2);
+    await page.mouse.move(1400, 880);
+    await page.waitForTimeout(100);
+    const shot = await decodePng(page, await page.screenshot({ clip: { x: Math.round(c.x) - 150, y: Math.round(c.y) - 150, width: 300, height: 300 } }));
+    const px = [];
+    for (let y = 0; y < 300; y += 1) for (let x = 0; x < 300; x += 1) px.push(shot.px(x, y));
+    assertFlat(px, label);
+  };
+  // A seam (pixel edge painted twice at 50 %) is ~55 levels darker; the board's grid dots behind the image are ~16.
+  const assertFlat = (px, label) => {
+    const ref = px[Math.floor(px.length / 2)];
+    const bad = px.filter((p) => p.slice(0, 3).some((v, i) => Math.abs(v - ref[i]) > 30));
+    assert.equal(bad.length, 0, `${label}: ${bad.length} seam pixels, e.g. ${bad.slice(0, 3).map((p) => p.join()).join(' | ')} vs ${ref.join()}`);
+  };
+  // Zoom in on the image centre to >= 20x (each source pixel is drawn as its own rectangle).
+  for (let i = 0; i < 80 && (await cam(page)).z < 20; i++) {
+    const c = await toScreen(page, img.x + img.w / 2, img.y + img.h / 2);
+    await page.mouse.move(c.x, c.y);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -300);
+    await page.keyboard.up('Control');
+  }
+  assert.ok((await cam(page)).z >= 20);
+  await distinct('unrotated');
+  await page.evaluate(() => {
+    const s = window.__quickwb.store;
+    s.updateElements([{ ...s.elements[0], rotation: 0.3 }]);
+    s.commit();
+  });
+  await distinct('rotated');
+  // The export of that view (crop = the visible part of the image) is flat too.
+  await page.evaluate(() => {
+    const s = window.__quickwb.store;
+    s.updateElements([{ ...s.elements[0], rotation: 0 }]);
+    s.commit();
+  });
+  await startExport(page);
+  const png = await exportNow(page);
+  const out = await decodePng(page, png.bytes);
+  const px = [];
+  for (let y = out.height * 0.3; y < out.height * 0.7; y += 1) for (let x = out.width * 0.3; x < out.width * 0.7; x += 1) px.push(out.px(x, y));
+  assertFlat(px, 'export');
+});
+
+test('dashes on a zoomed-in ellipse move exactly with the pan (no sliding along the curve)', async ({ page }) => {
+  const r = await drawRect(page, 300, 200, 700, 500, 'o', 'ellipse');
+  await page.locator('.style-panel [role="radio"][aria-label="Dashed"]').click();
+  await page.locator('.style-panel [role="radio"][aria-label="Thin"]').click();
+  await key(page, 'Escape');
+  const z = 8;
+  await page.evaluate(({ r, z }) => window.__quickwb.store.setCamera({ x: r.x + r.w * 0.25 - 720 / z, y: r.y - 50, z }), { r, z });
+  const clip = { x: 200, y: 150, width: 1000, height: 600 };
+  let worst = 0;
+  for (let step = 0; step < 5; step++) {
+    await page.mouse.move(1400, 880);
+    await page.waitForTimeout(80);
+    const a = await decodePng(page, await page.screenshot({ clip }));
+    const x0 = (await cam(page)).x;
+    await page.mouse.move(700, 450);
+    await page.mouse.wheel(100, 0);
+    await page.waitForFunction((x) => window.__quickwb.store.camera.x !== x, x0);
+    await page.mouse.move(1400, 880);
+    await page.waitForTimeout(80);
+    const b = await decodePng(page, await page.screenshot({ clip }));
+    let ink = 0;
+    let diff = 0;
+    for (let y = 0; y < clip.height; y += 1) {
+      for (let x = 0; x + 100 < clip.width; x += 1) {
+        const pa = a.px(x + 100, y);
+        if (pa[0] < 128) ink++;
+        if (Math.abs(pa[0] - b.px(x, y)[0]) > 80) diff++;
+      }
+    }
+    assert.ok(ink > 200, `dashes in view: ${ink}`);
+    worst = Math.max(worst, diff);
+  }
+  assert.ok(worst < 20, `dashes moved with the pan; ${worst} pixels differ`);
 });
 
 test('import frames the group clear of the toolbar and the style panel', async ({ page }) => {

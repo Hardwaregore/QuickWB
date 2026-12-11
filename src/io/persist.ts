@@ -23,6 +23,7 @@ import { referencedAssetIds, sanitizeDocument, sanitizeStyle } from '../core/ser
 import type { Store } from '../core/store';
 import type { Asset, ChangeKind, ThemeName } from '../core/types';
 import { h } from '../ui/dom';
+import { icon } from '../ui/icons';
 
 export interface Persistence {
   /** Write any pending changes right now (the transaction starts synchronously). */
@@ -408,13 +409,16 @@ export const OTHER_TAB_NOTICE = 'This board is open in another tab. Changes here
 
 /**
  * Persistent, unobtrusive notice for a tab that does not own the saved board
- * (PersistenceInit.otherTabOpen). Removed once the tab starts autosaving, or
- * when clicked.
+ * (PersistenceInit.otherTabOpen): a small pill at the bottom centre, above
+ * the bottom bars and BELOW every other piece of chrome (io.css), so it never
+ * covers a control or a flyout. Its close button ("Dismiss", reachable with
+ * Tab) removes it; it is also removed once the tab starts autosaving.
  */
 export function mountOtherTabNotice(root: HTMLElement, autosaving: Promise<void>): void {
-  const el = h('div', { class: 'qwb-tab-notice', role: 'status', title: 'Click to hide', text: OTHER_TAB_NOTICE });
+  const close = h('button', { type: 'button', class: 'qwb-tab-notice-close', 'aria-label': 'Dismiss', title: 'Dismiss' }, icon('close', 14));
+  const el = h('div', { class: 'qwb-tab-notice', role: 'status' }, h('span', { text: OTHER_TAB_NOTICE }), close);
   const remove = (): void => el.remove();
-  el.addEventListener('click', remove);
+  close.addEventListener('click', remove);
   root.append(el);
   void autosaving.then(remove);
 }

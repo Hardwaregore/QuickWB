@@ -112,18 +112,51 @@ export function isSmallFrame(frame: SelectionFrame, camera: Camera): boolean {
   return Math.min(frame.w * camera.z, frame.h * camera.z) < SMALL_FRAME_PX;
 }
 
-/** Handles for a single selected line: 'start', 'end' and 'mid' (bend). */
+/**
+ * Below this many screen px of length (start -> bend point -> end), the grab
+ * circles of a line's three handles would cover the whole line (two radii per
+ * gap, plus a margin), so a press anywhere on it would bend it or move an end.
+ */
+export const SMALL_LINE_PX = 4 * HANDLE_HIT_RADIUS + 8;
+
+/** On-screen length of a line through its bend point (screen px). */
+function lineScreenLength(line: LineElement, camera: Camera): number {
+  const { start, end, mid } = lineEnds(line);
+  const m = mid ?? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  return (Math.hypot(m.x - start.x, m.y - start.y) + Math.hypot(end.x - m.x, end.y - m.y)) * camera.z;
+}
+
+/**
+ * Handles of a single selected line: start, end and the bend point ('mid',
+ * on the curve or the midpoint of a straight line). End points show a
+ * crosshair cursor and the bend point a pointer, so hover tells them apart
+ * from the move cursor of the line body. A line shorter than SMALL_LINE_PX on
+ * screen has no bend handle (zoom in to bend it), and its end handles are
+ * grabbed within lineHandleRadius only, so the middle of the line drags it.
+ */
 export function lineHandles(line: LineElement, camera: Camera): Handle[] {
   const { start, end, mid } = lineEnds(line);
   const m = mid ?? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
   const s = worldToScreen(camera, start);
   const e = worldToScreen(camera, end);
-  const ms = worldToScreen(camera, m);
-  return [
-    { id: 'start', x: s.x, y: s.y, cursor: 'move' },
-    { id: 'end', x: e.x, y: e.y, cursor: 'move' },
-    { id: 'mid', x: ms.x, y: ms.y, cursor: 'move' },
+  const handles: Handle[] = [
+    { id: 'start', x: s.x, y: s.y, cursor: 'crosshair' },
+    { id: 'end', x: e.x, y: e.y, cursor: 'crosshair' },
   ];
+  if (lineScreenLength(line, camera) >= SMALL_LINE_PX) {
+    const ms = worldToScreen(camera, m);
+    handles.push({ id: 'mid', x: ms.x, y: ms.y, cursor: 'pointer' });
+  }
+  return handles;
+}
+
+/**
+ * Grab radius (screen px) of a line's handles: HANDLE_HIT_RADIUS, or a
+ * quarter of the on-screen length for a line shorter than SMALL_LINE_PX.
+ */
+export function lineHandleRadius(line: LineElement, camera: Camera): number {
+  const len = lineScreenLength(line, camera);
+  return len >= SMALL_LINE_PX || !Number.isFinite(len) ? HANDLE_HIT_RADIUS : Math.min(HANDLE_HIT_RADIUS, len / 4);
 }
 
 /** Closest handle within `radius` screen px of the screen point, or null. */

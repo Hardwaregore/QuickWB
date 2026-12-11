@@ -962,7 +962,7 @@ kbd {
   right: calc(2 * var(--gap));
   top: 50%;
   transform: translateY(-50%);
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 14px;
   text-align: center;
   pointer-events: none;
@@ -992,11 +992,34 @@ kbd {
   background: var(--surface-2);
 }
 .style-toggle-dot {
+  position: relative;
   width: 24px;
   height: 24px;
   border-radius: 50%;
   background: var(--swatch, var(--ink));
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+}
+/* No fill: an empty dot with a slash, like the "none" swatch. */
+.style-toggle-btn .style-toggle-dot.none {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.style-toggle-dot.none::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: var(--danger);
+  transform: rotate(45deg);
+}
+/* Nothing colourable (images, files): a neutral ring. */
+.style-toggle-btn .style-toggle-dot.neutral {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--ink-2);
 }
 :root[data-theme='dark'] .style-toggle-dot {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
@@ -1166,7 +1189,9 @@ kbd {
   .swatch.ink {
     background: CanvasText;
   }
-  .swatch.none {
+  .swatch.none,
+  .style-toggle-dot.none,
+  .style-toggle-dot.neutral {
     background: Canvas;
   }
   .width-sample {

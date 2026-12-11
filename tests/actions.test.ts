@@ -406,3 +406,28 @@ describe('lockSelection / unlockElement', () => {
     expect(s.tool).toBe('select');
   });
 });
+
+describe('unlockAll (r2-ui-3)', async () => {
+  const { unlockAll } = await import('../src/core/actions');
+  it('unlocks every locked element, selects them in the select tool, one undo step', () => {
+    const s = storeWith(rect('a'), { ...rect('b'), locked: true }, { ...rect('c'), locked: true });
+    s.setTool('pen');
+    unlockAll(s);
+    expect(s.elements.some((e) => e.locked)).toBe(false);
+    expect(s.tool).toBe('select');
+    expect([...s.selection].sort()).toEqual(['b', 'c']);
+    expect(s.hasUncommitted).toBe(false);
+    s.undo();
+    expect(s.getElement('b')?.locked).toBe(true);
+    expect(s.getElement('c')?.locked).toBe(true);
+    expect(s.selection.size).toBe(0);
+  });
+  it('no-op when nothing is locked', () => {
+    const s = storeWith(rect('a'));
+    const before = s.elements;
+    unlockAll(s);
+    expect(s.elements).toBe(before);
+    expect(s.hasUncommitted).toBe(false);
+    expect(s.selection.size).toBe(0);
+  });
+});

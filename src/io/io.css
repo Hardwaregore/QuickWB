@@ -40,22 +40,61 @@
   font-weight: 500;
 }
 
-/* "Open in another tab" notice (io/persist.ts). */
+/* "Open in another tab" notice (io/persist.ts): bottom centre above the bottom
+   bars, under all other chrome (z-index below --z-ui) so it never hides a control. */
 
 .qwb-tab-notice {
   position: fixed;
   left: 50%;
-  top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+  bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
   transform: translateX(-50%);
-  z-index: var(--z-toast);
+  z-index: calc(var(--z-ui) - 1);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
   max-width: min(640px, calc(100vw - 2 * var(--gap)));
-  padding: 6px 12px;
+  padding: 4px 4px 4px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 18px;
   background: var(--surface);
   color: var(--ink-2);
   box-shadow: var(--shadow);
   font-size: 12px;
-  text-align: center;
-  cursor: default;
+}
+
+.qwb-tab-notice-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.qwb-tab-notice-close:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.qwb-tab-notice-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Phones: the toolbar and the round style button sit at the bottom; stay above
+   the toolbar and left of the style button. */
+@media (max-width: 639.98px) {
+  .qwb-tab-notice {
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r) + var(--bar) + 8px);
+    transform: none;
+    width: auto;
+    max-width: none;
+  }
 }

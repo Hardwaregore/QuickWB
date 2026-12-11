@@ -157,3 +157,19 @@ describe('image level of detail', () => {
     expect(levelFor(5, 5, { width: 1, height: 1 })).toBe(0);
   });
 });
+
+describe('pixelEdges (F1: per-pixel raster drawing without seams)', async () => {
+  const { pixelEdges } = await import('../src/render/renderer');
+  it('gives neighbours one shared whole-pixel edge: no gaps, no overlaps', () => {
+    for (const [start, step, scale] of [[-123.37, 31.7, 1], [-5e3 + 0.3, 47.123, 1.25], [0.49, 6.01, 2], [-1e14, 3e12, 2]] as const) {
+      const e = pixelEdges(start, step, 0, 40, -900, 900, scale, 720);
+      for (const v of e) expect(Number.isInteger(v)).toBe(true);
+      for (let i = 1; i < e.length; i++) expect(e[i]).toBeGreaterThanOrEqual(e[i - 1]);
+      // Edges sit within half a pixel of the true (clamped) position.
+      for (let i = 0; i < e.length; i++) {
+        const exact = scale * (Math.min(900, Math.max(-900, start + step * i)) + 720);
+        expect(Math.abs(e[i] - exact)).toBeLessThanOrEqual(0.5);
+      }
+    }
+  });
+});

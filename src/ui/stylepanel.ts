@@ -194,9 +194,17 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       return;
     }
     const shown = currentStyle(store);
-    const dot = needs.highlighterOnly && shown.stroke === 'ink' ? HIGHLIGHTER_DEFAULT_COLOR : shown.stroke;
+    // The collapsed button shows the colour the panel edits: stroke, else fill (notes), else a neutral dot (images, files).
+    const dot: string | null = needs.stroke
+      ? needs.highlighterOnly && shown.stroke === 'ink' ? HIGHLIGHTER_DEFAULT_COLOR : shown.stroke
+      : needs.fill
+        ? shown.fill
+        : null;
     toggleDot.classList.toggle('ink', dot === 'ink');
-    toggleDot.style.setProperty('--swatch', dot === 'ink' ? 'var(--ink)' : dot);
+    toggleDot.classList.toggle('none', dot === 'transparent');
+    toggleDot.classList.toggle('neutral', dot === null);
+    if (dot === null || dot === 'ink' || dot === 'transparent') toggleDot.style.removeProperty('--swatch');
+    else toggleDot.style.setProperty('--swatch', dot);
     // Skip rebuilding when nothing visible changed (drags and pans fire many updates).
     const key = JSON.stringify([
       needs,

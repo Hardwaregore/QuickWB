@@ -9,7 +9,7 @@ export type IconName =
   // tools
   | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
-  | 'lock' | 'unlock'
+  | 'lock' | 'unlock' | 'pin'
   // actions
   | 'menu' | 'undo' | 'redo' | 'plus' | 'minus' | 'fit' | 'export' | 'download' | 'open'
   | 'trash' | 'copy' | 'duplicate' | 'paste' | 'cut'
@@ -59,6 +59,8 @@ const ICONS: Record<IconName, readonly Shape[]> = {
   ],
   lock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 8 0V11')],
   unlock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 7.7-1.5')],
+  // Keep tool active (tool persistence); the padlocks are for element locking only.
+  pin: [p('M8.5 4h7'), p('M10 4v5.5L6.5 14h11L14 9.5V4'), p('M12 14v6.5')],
 
   menu: [p('M4 7h16'), p('M4 12h16'), p('M4 17h16')],
   undo: [p('M9 14L4.5 9.5 9 5'), p('M4.5 9.5H14a5 5 0 0 1 0 10h-3')],
