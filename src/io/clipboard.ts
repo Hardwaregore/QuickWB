@@ -4,15 +4,21 @@
  * Native path (keyboard): listens to document 'copy' / 'cut' / 'paste'.
  * Ignored when the event target isEditableTarget() or the app is in export
  * mode.
- *  - copy/cut: writes 'application/x-quickwb' (JSON: { elements, sourceId })
- *    and 'text/plain' (the text of selected text-bearing elements) to
- *    e.clipboardData and preventDefault. Also keeps an in-memory copy.
+ *  - copy/cut: writes 'application/x-quickwb' (JSON: { elements, sourceId,
+ *    assets }) and 'text/plain' (the text of selected text-bearing elements)
+ *    to e.clipboardData and preventDefault. Also keeps an in-memory copy.
+ *    `assets` carries the selection's image/file data as base64 AssetRecords
+ *    when they total <= 5 MB, so a paste in another tab gets them too. The
+ *    copy event is synchronous, so they are encoded ahead of time whenever
+ *    the selection changes (see prepareAssets); an asset not ready yet is
+ *    simply left out.
  *  - paste, in priority order:
  *      1. 'application/x-quickwb' data -> sanitizeElements -> fresh ids ->
  *         insert centred on the pointer (app.tools.pointerWorld()) if it is
  *         over the board, else viewport centre; repeated pastes cascade by
- *         16 px. Image/file elements whose asset is not in store.assets are
- *         dropped.
+ *         16 px. Missing assets are restored from the payload's `assets`
+ *         (sanitizeAssetRecords); image/file elements whose asset is still
+ *         not available are dropped, with a toast.
  *      2. files in clipboardData (screenshots, copied images) -> importFiles.
  *      3. 'text/plain' -> a text element (current prefs), or a URL-only /
  *         long text likewise as text (cap 20000 chars).
@@ -25,7 +31,7 @@
 import type { App } from '../app';
 import { deleteSelection, insertElements, viewportCenter } from '../core/actions';
 import { cloneElement, createText, newId, styleForTool } from '../core/elements';
-import { sanitizeElements } from '../core/serialize';
+import { type AssetRecord, assetToRecord, referencedAssetIds, sanitizeAssetRecords, sanitizeElements } from '../core/serialize';
 import type { Point, WBElement } from '../core/types';
 import { isEditableTarget, isMac } from '../ui/dom';
 import { importFiles } from './files';
@@ -33,6 +39,10 @@ import { importFiles } from './files';
 export const CLIPBOARD_MIME = 'application/x-quickwb';
 const MAX_PASTE_CHARS = 20000;
 const CASCADE_PX = 16;
+/** Most asset bytes carried inside a clipboard payload. */
+const MAX_CLIP_ASSET_BYTES = 5 * 1024 * 1024;
+/** Wait for the selection to settle before encoding its assets. */
+const PREPARE_DELAY_MS = 120;
 
 interface Clip {
   readonly elements: readonly WBElement[];
@@ -44,6 +54,43 @@ interface Clip {
 let memory: Clip | null = null;
 let lastPasteSource: string | null = null;
 let pasteCount = 0;
+/** Base64 records of the selected elements' assets, encoded ahead of the (synchronous) copy event. */
+let prepared = new Map<string, AssetRecord>();
+let prepareTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Encode the selection's assets (if they total <= 5 MB) into `prepared`; drops records no longer selected. */
+function prepareAssets(app: App): void {
+  const { assets } = app.store;
+  const ids = referencedAssetIds(app.store.selectedElements());
+  let bytes = 0;
+  for (const id of ids) bytes += assets.get(id)?.blob.size ?? 0;
+  const keep = new Map<string, AssetRecord>();
+  if (bytes <= MAX_CLIP_ASSET_BYTES) {
+    for (const [id, rec] of prepared) if (ids.has(id)) keep.set(id, rec);
+  }
+  prepared = keep;
+  if (bytes > MAX_CLIP_ASSET_BYTES) return;
+  for (const id of ids) {
+    const asset = assets.get(id);
+    if (!asset || prepared.has(id)) continue;
+    const target = prepared;
+    void assetToRecord(asset)
+      .then((rec) => {
+        if (prepared === target) target.set(id, rec);
+      })
+      .catch(() => undefined);
+  }
+}
+
+/** Prepared records for the clip's assets (only those already encoded). */
+function clipAssets(els: readonly WBElement[]): AssetRecord[] {
+  const out: AssetRecord[] = [];
+  for (const id of referencedAssetIds(els)) {
+    const rec = prepared.get(id);
+    if (rec) out.push(rec);
+  }
+  return out;
+}
 
 function textOf(els: readonly WBElement[]): string {
   const parts: string[] = [];
@@ -62,7 +109,7 @@ function captureSelection(app: App): Clip | null {
 }
 
 function serializeClip(clip: Clip): string {
-  return JSON.stringify({ elements: clip.elements, sourceId: clip.sourceId });
+  return JSON.stringify({ elements: clip.elements, sourceId: clip.sourceId, assets: clipAssets(clip.elements) });
 }
 
 /** Pointer position if it is over the board, else undefined (= viewport centre). */
@@ -71,12 +118,20 @@ function pasteCenter(app: App): Point | undefined {
   return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : undefined;
 }
 
-/** Insert copies of already-sanitised elements; returns false when nothing could be pasted. */
+/**
+ * Insert copies of already-sanitised elements. Image/file elements whose
+ * asset is not available are dropped with a toast. Returns false when there
+ * was nothing to paste.
+ */
 function pasteElements(app: App, elements: readonly WBElement[], sourceId: string): boolean {
   const { store } = app;
-  // Assets are not part of the clipboard payload, so foreign images/files cannot be restored.
   const usable = elements.filter((el) => (el.type !== 'image' && el.type !== 'file') || store.assets.has(el.assetId));
-  if (usable.length === 0) return false;
+  const dropped = elements.length - usable.length;
+  if (dropped > 0) {
+    const what = dropped === 1 ? 'A copied image or file' : `${dropped} copied images or files`;
+    app.toast(`${what} could not be pasted: the data is not available here.`, 'error');
+  }
+  if (usable.length === 0) return dropped > 0;
   if (sourceId === lastPasteSource) pasteCount++;
   else {
     lastPasteSource = sourceId;
@@ -99,6 +154,11 @@ function pasteJson(app: App, json: string): boolean {
   if (typeof parsed !== 'object' || parsed === null) return false;
   const rec = parsed as Record<string, unknown>;
   const elements = sanitizeElements(rec.elements);
+  // Restore assets this tab does not have (e.g. copied in another tab) from the payload.
+  const missing = new Set([...referencedAssetIds(elements)].filter((id) => !app.store.assets.has(id)));
+  if (missing.size > 0) {
+    for (const asset of sanitizeAssetRecords(rec.assets, missing)) app.store.assets.put(asset);
+  }
   const sourceId = typeof rec.sourceId === 'string' ? rec.sourceId.slice(0, 64) : json.slice(0, 64);
   return pasteElements(app, elements, sourceId);
 }
@@ -149,6 +209,14 @@ function onPaste(app: App, e: ClipboardEvent): void {
 }
 
 export function initClipboard(app: App): void {
+  app.store.subscribe((changed) => {
+    if (!changed.has('selection') && !changed.has('assets')) return;
+    if (prepareTimer !== null) clearTimeout(prepareTimer);
+    prepareTimer = setTimeout(() => {
+      prepareTimer = null;
+      prepareAssets(app);
+    }, PREPARE_DELAY_MS);
+  });
   document.addEventListener('copy', (e) => onCopy(app, e, false));
   document.addEventListener('cut', (e) => onCopy(app, e, true));
   document.addEventListener('paste', (e) => onPaste(app, e));

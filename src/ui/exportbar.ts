@@ -1,19 +1,29 @@
 /**
  * Export controls shown while store.mode === 'export'. Owner: ui-editing agent.
  *
- * A floating bar (top-centre; docked at the bottom on narrow screens) -- the
- * board itself shows the crop frame (drawn by the Board, manipulated through
- * the crop tool). Format / scale / background are remembered for the session.
+ * A floating bar -- the board itself shows the crop frame (drawn by the Board,
+ * manipulated through the crop tool). Format / scale / background are
+ * remembered for the session. It always shows the short hint "Drag to crop,
+ * or use Auto crop" and never overflows the viewport (rows wrap): one row
+ * top-centre on wide screens, two rows top-centre below 1100 px, docked at
+ * the bottom on phones (< 640 px), and a compact column on the right in short
+ * landscape windows (height < 500 px).
+ * The bar must not hide the crop frame: on entering export mode (and for
+ * Auto crop) the crop is fitted into the largest part of the board the bar
+ * leaves free, when it would otherwise reach under the bar.
  */
 import type { App } from '../app';
-import { zoomToRect } from '../core/actions';
+import { worldRectToScreen } from '../core/camera';
 import { autoCrop, exportAndDownload, exportBaseScale, exportPixelSize, type ExportFormat } from '../io/export';
 import { h } from './dom';
+import { cameraFittingRect, largestFreeRect, rectsOverlap } from './layout';
 import { icon } from './icons';
-import { setTip } from './widgets';
+import { rovingRadios, setTip } from './widgets';
 
 const SCALES = [1, 2, 4] as const;
 const AUTO_CROP_PADDING_PX = 80;
+/** Room kept between the bar and the crop frame (the frame's handles stick out a little). */
+const BAR_CLEARANCE_PX = 16;
 
 export function mountExportBar(app: App, root: HTMLElement): void {
   const { store, actions } = app;
@@ -40,6 +50,8 @@ export function mountExportBar(app: App, root: HTMLElement): void {
   );
   const formatSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Format' }, ...formatBtns);
   const scaleSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Scale' }, ...scaleBtns);
+  const syncFormatRoving = rovingRadios(formatSeg);
+  const syncScaleRoving = rovingRadios(scaleSeg);
 
   const autoBtn = h(
     'button',
@@ -70,7 +82,7 @@ export function mountExportBar(app: App, root: HTMLElement): void {
   const bar = h(
     'div',
     { class: 'chrome export-bar card', role: 'toolbar', 'aria-label': 'Export', hidden: true },
-    h('span', { class: 'eb-hint', text: 'Drag to crop your export' }),
+    h('span', { class: 'eb-hint', text: 'Drag to crop, or use Auto crop' }),
     h('div', { class: 'eb-row' }, autoBtn, formatSeg, scaleSeg, bgSwitch),
     h('div', { class: 'eb-row eb-actions' }, size, cancelBtn, exportBtn),
   );
@@ -80,7 +92,32 @@ export function mountExportBar(app: App, root: HTMLElement): void {
     const crop = autoCrop(store.elements);
     if (!crop) return;
     store.setCrop(crop);
-    zoomToRect(store, crop, AUTO_CROP_PADDING_PX);
+    fitCropBesideBar(true);
+  }
+
+  /** Screen rect of the bar relative to the board (null while hidden). */
+  function barRect(): { x: number; y: number; w: number; h: number } | null {
+    if (bar.hidden) return null;
+    const b = bar.getBoundingClientRect();
+    const c = (document.getElementById('board') ?? document.body).getBoundingClientRect();
+    return { x: b.left - c.left, y: b.top - c.top, w: b.width, h: b.height };
+  }
+
+  /**
+   * Fit the crop into the largest board area the bar leaves free -- always
+   * (`force`, Auto crop) or only when the crop frame currently reaches under the bar.
+   */
+  function fitCropBesideBar(force: boolean): void {
+    const crop = store.crop;
+    const vp = store.viewport;
+    const b = barRect();
+    if (!crop || !(vp.w > 0 && vp.h > 0) || !b) return;
+    const s = worldRectToScreen(store.camera, crop);
+    const reach = { x: b.x - BAR_CLEARANCE_PX, y: b.y - BAR_CLEARANCE_PX, w: b.w + 2 * BAR_CLEARANCE_PX, h: b.h + 2 * BAR_CLEARANCE_PX };
+    if (!force && !rectsOverlap(s, reach)) return;
+    const area = largestFreeRect(vp, b, BAR_CLEARANCE_PX);
+    const pad = Math.max(BAR_CLEARANCE_PX, Math.min(AUTO_CROP_PADDING_PX, 0.12 * Math.min(area.w, area.h)));
+    store.setCamera(cameraFittingRect(crop, area, pad));
   }
 
   async function runExport(): Promise<void> {
@@ -103,6 +140,8 @@ export function mountExportBar(app: App, root: HTMLElement): void {
 
     formatBtns.forEach((b, i) => setOn(b, (['png', 'pdf'] as const)[i] === format, busy));
     scaleBtns.forEach((b, i) => setOn(b, SCALES[i] === multiplier, busy));
+    syncFormatRoving();
+    syncScaleRoving();
     const pdf = format === 'pdf';
     bgSwitch.setAttribute('aria-checked', String(pdf || background));
     bgSwitch.classList.toggle('on', pdf || background);
@@ -130,6 +169,8 @@ export function mountExportBar(app: App, root: HTMLElement): void {
 
   store.subscribe((changed) => {
     if (changed.has('mode') || changed.has('crop') || changed.has('elements')) sync();
+    // beginExport sets the crop and camera right after the mode: check once they are in place.
+    if (changed.has('mode') && store.mode === 'export') requestAnimationFrame(() => fitCropBesideBar(false));
   });
 
   // Enter exports unless focus is in another control (action buttons handle Enter themselves;

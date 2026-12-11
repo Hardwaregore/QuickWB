@@ -7,6 +7,7 @@ import {
   frameCorners,
   frameHandles,
   hitHandle,
+  isSmallFrame,
   lineHandles,
   resizeCrop,
   ROTATE_HANDLE_OFFSET,
@@ -87,9 +88,40 @@ describe('frameHandles', () => {
       expect(se.y).toBeCloseTo(50, 6);
       const flat: SelectionFrame = { cx: 0, cy: 0, w: 100 / z, h: 0, rotation: 0 };
       const fids = frameHandles(flat, camZ).map((h) => h.id);
-      expect(fids).toContain('n');
+      // 'n' / 's' would only resize the zero height: omitted.
+      expect(fids).toContain('nw');
+      expect(fids).not.toContain('n');
       expect(fids).not.toContain('e');
     }
+  });
+  it('a frame under HANDLE_HIT_RADIUS px (pen dot) has no resize handles, only rotate', () => {
+    for (const z of [1e-10, 1, 1e10]) {
+      const camZ = { x: 0, y: 0, z };
+      expect(frameHandles({ cx: 5, cy: 5, w: 0, h: 0, rotation: 0 }, camZ).map((h) => h.id)).toEqual(['rotate']);
+      expect(frameHandles({ cx: 5, cy: 5, w: 6 / z, h: 3 / z, rotation: 0 }, camZ).map((h) => h.id)).toEqual(['rotate']);
+      expect(frameHandles({ cx: 5, cy: 5, w: 12 / z, h: 12 / z, rotation: 0 }, camZ)).toHaveLength(5);
+    }
+  });
+  it('omits edge handles that would only resize a zero extent', () => {
+    const flat = frameHandles({ cx: 0, cy: 0, w: 200, h: 0, rotation: 0 }, cam).map((h) => h.id);
+    expect(flat.sort()).toEqual(['ne', 'nw', 'rotate', 'se', 'sw']);
+    const tall = frameHandles({ cx: 0, cy: 0, w: 0, h: 200, rotation: 0 }, cam).map((h) => h.id);
+    expect(tall.sort()).toEqual(['ne', 'nw', 'rotate', 'se', 'sw']);
+  });
+});
+
+describe('isSmallFrame', () => {
+  it('compares the shorter screen side with SMALL_FRAME_PX at any zoom', () => {
+    for (const z of [1e-10, 1, 1e10]) {
+      const camZ = { x: 0, y: 0, z };
+      const f = (w: number, h: number): SelectionFrame => ({ cx: 0, cy: 0, w: w / z, h: h / z, rotation: 0 });
+      expect(isSmallFrame(f(12, 12), camZ)).toBe(true);
+      expect(isSmallFrame(f(0, 0), camZ)).toBe(true);
+      expect(isSmallFrame(f(200, 5), camZ)).toBe(true);
+      expect(isSmallFrame(f(200, 100), camZ)).toBe(false);
+    }
+    // A big element zoomed far out is small on screen.
+    expect(isSmallFrame({ cx: 0, cy: 0, w: 1000, h: 1000, rotation: 0 }, { x: 0, y: 0, z: 0.01 })).toBe(true);
   });
 });
 

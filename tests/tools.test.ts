@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { Store } from '../src/core/store';
+import { finishCreation } from '../src/tools/gesture';
 import { constrainAxis, dragRect, snapToAngle, wheelPixels, wheelZoomFactor } from '../src/tools/math';
+import { rect } from './helpers';
 
 describe('dragRect', () => {
   it('normalises any drag direction', () => {
@@ -54,7 +57,58 @@ describe('wheel', () => {
   });
   it('small pinch deltas are continuous and absurd deltas are clamped', () => {
     expect(wheelZoomFactor(-2)).toBeCloseTo(Math.exp(0.02));
-    expect(wheelZoomFactor(-1e9)).toBe(wheelZoomFactor(-120));
+    expect(wheelZoomFactor(-1e9)).toBeCloseTo(wheelZoomFactor(-120), 4);
+    expect(wheelZoomFactor(-1e9)).toBeLessThan(1.2);
     expect(wheelZoomFactor(NaN)).toBe(1);
+  });
+  it('is monotonic: a bigger delta never zooms less', () => {
+    let prev = Infinity;
+    for (let d = -200; d <= 200; d += 0.5) {
+      const f = wheelZoomFactor(d);
+      expect(f).toBeLessThanOrEqual(prev);
+      prev = f;
+    }
+    // e.g. 29 px vs 31 px used to jump from 25 % to 5 %.
+    expect(wheelZoomFactor(31)).toBeLessThanOrEqual(wheelZoomFactor(29));
+    // A Firefox 3-line notch (48 px) is a full-size step.
+    expect(1 - wheelZoomFactor(48)).toBeGreaterThan(0.14);
+  });
+});
+
+describe('finishCreation', () => {
+  it('records the new element as selected in its history step', () => {
+    const s = new Store();
+    s.setTool('rect');
+    finishCreation(s, rect('a'));
+    expect(s.tool).toBe('select');
+    expect([...s.selection]).toEqual(['a']);
+    // Undoing a later edit restores the selection; redoing the creation selects it.
+    s.updateElements([rect('a', 50)]);
+    s.commit();
+    s.undo();
+    expect([...s.selection]).toEqual(['a']);
+    s.undo();
+    expect(s.elements).toHaveLength(0);
+    s.redo();
+    expect([...s.selection]).toEqual(['a']);
+  });
+  it('with a locked tool: stays in the tool and selects nothing', () => {
+    const s = new Store();
+    s.setTool('rect');
+    s.setToolLocked(true);
+    finishCreation(s, rect('a'));
+    expect(s.tool).toBe('rect');
+    expect(s.selection.size).toBe(0);
+    expect(s.hasUncommitted).toBe(false);
+  });
+  it('edit: enters text editing (the edited element is selected even in a locked tool)', () => {
+    const s = new Store();
+    s.setTool('note');
+    s.setToolLocked(true);
+    finishCreation(s, rect('n'), true);
+    expect(s.editingId).toBe('n');
+    expect([...s.selection]).toEqual(['n']);
+    s.setEditing(null);
+    expect(s.selection.size).toBe(0);
   });
 });

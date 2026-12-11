@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_EXPORT_DIMENSION, MAX_EXPORT_PIXELS } from '../src/core/constants';
 import { contentBounds } from '../src/core/elements';
-import { autoCrop, exportPixelSize, pdfPageSize } from '../src/io/export';
+import { Store } from '../src/core/store';
+import { autoCrop, beginExport, endExport, exportBaseScale, exportPixelSize, pdfPageSize } from '../src/io/export';
 import { rect } from './helpers';
 
 describe('autoCrop', () => {
@@ -103,5 +104,45 @@ describe('pdfPageSize', () => {
     const small = pdfPageSize({ x: 0, y: 0, w: 2e-9, h: 1e-9 }, 1);
     expect(small.heightPt).toBeCloseTo(3, 9);
     expect(small.widthPt).toBeCloseTo(6, 9);
+  });
+});
+
+describe('export session camera', () => {
+  function board(camera: { x: number; y: number; z: number }): Store {
+    const s = new Store();
+    s.setViewport({ w: 1280, h: 800 });
+    s.addElements([rect('a', 0, 0, 120, 80), rect('b', 40, 100, 60, 20)]);
+    s.commit();
+    s.setCamera(camera);
+    return s;
+  }
+
+  it('restores the camera exactly on cancel and keeps 1x stable across sessions', () => {
+    const s = board({ x: -500, y: -300, z: 1 });
+    const before = { ...s.camera };
+    beginExport(s);
+    expect(s.mode).toBe('export');
+    expect(s.camera.z).not.toBe(1); // small content: export mode zooms in to frame it
+    const firstBase = exportBaseScale();
+    const firstSize = exportPixelSize(s.crop ?? { x: 0, y: 0, w: 1, h: 1 }, firstBase);
+    endExport(s);
+    expect(s.mode).toBe('board');
+    expect(s.camera).toEqual(before);
+    beginExport(s);
+    expect(exportBaseScale()).toBe(firstBase);
+    expect(exportPixelSize(s.crop ?? { x: 0, y: 0, w: 1, h: 1 }, exportBaseScale())).toEqual(firstSize);
+    endExport(s);
+    expect(s.camera).toEqual(before);
+  });
+
+  it('restores a deep-zoom camera', () => {
+    const deep = { x: 3.123456789, y: 4.987654321, z: 652530 };
+    const s = board(deep);
+    const before = { ...s.camera };
+    beginExport(s);
+    expect(s.camera.z).toBeLessThan(100);
+    expect(exportBaseScale()).toBe(before.z);
+    endExport(s);
+    expect(s.camera).toEqual(before);
   });
 });

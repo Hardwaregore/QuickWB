@@ -149,7 +149,7 @@
   white-space: nowrap;
 }
 .eb-max {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 11px;
 }
 .eb-actions {
@@ -164,7 +164,7 @@
   opacity: 0.5;
 }
 
-/* Narrower: two rows, never wider than the viewport. Phones dock it at the bottom. */
+/* Narrower: hint line + rows that wrap, never wider than the viewport. */
 @media (max-width: 1099.98px) {
   .export-bar {
     flex-direction: column;
@@ -174,9 +174,11 @@
     padding: 8px;
   }
   .eb-hint {
-    display: none;
+    padding: 0 4px;
+    white-space: normal;
   }
   .eb-row {
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .eb-size {
@@ -187,16 +189,42 @@
     justify-content: flex-end;
   }
 }
+/* Phones: docked at the bottom, full width. */
 @media (max-width: 639.98px) {
   .export-bar {
     top: auto;
     bottom: calc(var(--gap) + var(--safe-b));
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r));
+    transform: none;
+    width: auto;
+    max-width: none;
+  }
+}
+/* Short landscape windows (phones on their side): a compact column on the right, so the crop keeps the full height. */
+@media (max-height: 499.98px) and (min-width: 640px) {
+  .export-bar {
+    top: calc(var(--gap) + var(--safe-t));
+    right: calc(var(--gap) + var(--safe-r));
+    left: auto;
+    bottom: auto;
+    transform: none;
+    width: 236px;
+    max-height: calc(100vh - 2 * var(--gap) - var(--safe-t) - var(--safe-b));
+    overflow-y: auto;
+    gap: 6px;
+  }
+  .eb-row {
+    gap: 6px;
+  }
+  .eb-size {
+    flex-basis: 100%;
+  }
+  .eb-actions .btn {
+    flex: 1;
   }
 }
 @media (max-width: 479.98px) {
-  .eb-switch-label {
-    display: none;
-  }
   .eb-switch {
     padding: 0 4px;
   }
@@ -206,8 +234,5 @@
   .eb-seg-btn {
     min-width: 32px;
     padding: 0 6px;
-  }
-  .eb-max {
-    display: none;
   }
 }

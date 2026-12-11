@@ -9,6 +9,11 @@
  *   `rollback()` discards uncommitted edits (Escape during a drag).
  * - History stores snapshots of the (immutable) elements array + selection.
  *   Keep at most 200 undo steps.
+ * - Selection invariant: the selection is empty unless the tool is 'select',
+ *   except for the element being text-edited (editingId), which stays
+ *   selected while the editor is open. Every method below enforces it
+ *   (setSelection, addElements({select}), undo/redo, setEditing(null), setTool),
+ *   so creation tools never act on (style, delete) a hidden selection.
  */
 import { AssetStore } from './assets';
 import { clampZoom } from './camera';
@@ -228,7 +233,10 @@ export class Store {
       this._elements = this.states[this.index].elements;
     });
   }
-  /** Commits pending edits first, then steps back. Restores the selection of that step (existing ids only). Clears editingId. */
+  /**
+   * Commits pending edits first, then steps back. Restores the selection of
+   * that step (existing ids only; nothing outside the select tool). Clears editingId.
+   */
   undo(): void {
     this.pushState();
     if (this.index === 0) return;
@@ -240,8 +248,9 @@ export class Store {
   }
 
   // ---------------------------------------------------------- UI state
+  /** Outside the select tool only the element being edited can be selected (see the selection invariant). */
   setSelection(ids: Iterable<string>): void {
-    const next = new Set(ids);
+    const next = this.allowedSelection(new Set(ids));
     if (sameSet(next, this._selection)) return;
     this._selection = next;
     this.emit(['selection']);
@@ -302,7 +311,10 @@ export class Store {
     this._theme = theme;
     this.emit(['theme']);
   }
-  /** Start (id) or stop (null) text editing. Starting selects only that element. */
+  /**
+   * Start (id) or stop (null) text editing. Starting selects only that
+   * element; stopping outside the select tool clears the selection.
+   */
   setEditing(id: string | null): void {
     const kinds: ChangeKind[] = [];
     if (id !== null) {
@@ -316,6 +328,11 @@ export class Store {
     if (id !== this._editingId) {
       this._editingId = id;
       kinds.push('editing');
+    }
+    const allowed = this.allowedSelection(this._selection);
+    if (allowed !== this._selection) {
+      this._selection = allowed;
+      kinds.push('selection');
     }
     this.emit(kinds);
   }
@@ -416,16 +433,28 @@ export class Store {
 
   private reconcile(kinds: ChangeKind[], selectOverride?: ReadonlySet<string>): void {
     const ids = new Set(this._elements.map((e) => e.id));
-    const wanted = selectOverride ?? this._selection;
-    const pruned = new Set([...wanted].filter((id) => ids.has(id)));
-    if (!sameSet(pruned, this._selection)) {
-      this._selection = pruned;
-      kinds.push('selection');
-    }
     if (this._editingId !== null && !ids.has(this._editingId)) {
       this._editingId = null;
       kinds.push('editing');
     }
+    const wanted = selectOverride ?? this._selection;
+    const pruned = this.allowedSelection(new Set([...wanted].filter((id) => ids.has(id))));
+    if (!sameSet(pruned, this._selection)) {
+      this._selection = pruned;
+      kinds.push('selection');
+    }
+  }
+
+  /**
+   * `sel` restricted by the selection invariant: unchanged in the select
+   * tool; otherwise at most the element being edited. Returns `sel` itself
+   * when nothing has to be dropped.
+   */
+  private allowedSelection(sel: ReadonlySet<string>): ReadonlySet<string> {
+    if (this._tool === 'select' || sel.size === 0) return sel;
+    const id = this._editingId;
+    if (id !== null && sel.has(id)) return sel.size === 1 ? sel : new Set([id]);
+    return new Set();
   }
 
   private restore(target: number): void {
@@ -435,15 +464,15 @@ export class Store {
     const snap = this.states[target];
     this._elements = snap.elements;
     if (this._elements !== before) kinds.push('elements');
-    const ids = new Set(this._elements.map((e) => e.id));
-    const sel = new Set([...snap.selection].filter((id) => ids.has(id)));
-    if (!sameSet(sel, this._selection)) {
-      this._selection = sel;
-      kinds.push('selection');
-    }
     if (this._editingId !== null) {
       this._editingId = null;
       kinds.push('editing');
+    }
+    const ids = new Set(this._elements.map((e) => e.id));
+    const sel = this.allowedSelection(new Set([...snap.selection].filter((id) => ids.has(id))));
+    if (!sameSet(sel, this._selection)) {
+      this._selection = sel;
+      kinds.push('selection');
     }
     kinds.push('history');
     this.emit(kinds);

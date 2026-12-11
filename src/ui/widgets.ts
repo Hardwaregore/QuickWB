@@ -1,7 +1,7 @@
 /**
- * Shared chrome widgets: icon buttons with tooltips, and an accessible
- * popup menu used by the main menu and the board context menu.
- * Owner: ui-chrome agent.
+ * Shared chrome widgets: icon buttons with tooltips, radio groups with
+ * arrow-key roving, and an accessible popup menu used by the main menu and
+ * the board context menu. Owner: ui-chrome agent.
  */
 import { formatKeys, h } from './dom';
 import { icon, type IconName } from './icons';
@@ -48,6 +48,43 @@ export function setButtonIcon(btn: HTMLElement, name: IconName, size?: number): 
   else btn.prepend(next);
 }
 
+/**
+ * ARIA radio-group keyboard pattern for a role="radiogroup" of role="radio"
+ * buttons: one tab stop (the checked radio, else the first), and arrow keys /
+ * Home / End move focus AND select (they click the radio). Keys handled here
+ * never reach the board shortcuts. Returns `sync`, to call after the checked
+ * radio changes without a rebuild.
+ */
+export function rovingRadios(group: HTMLElement): () => void {
+  const radios = (): HTMLButtonElement[] =>
+    Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]')).filter((r) => !r.disabled);
+  const sync = (): void => {
+    const all = radios();
+    const stop = all.find((r) => r.getAttribute('aria-checked') === 'true') ?? all[0];
+    for (const r of group.querySelectorAll<HTMLElement>('[role="radio"]')) r.tabIndex = r === stop ? 0 : -1;
+  };
+  group.addEventListener('keydown', (e) => {
+    const all = radios();
+    const cur = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (cur < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+    let next: number;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % all.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + all.length) % all.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = all.length - 1;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = all[next];
+    // Selecting may rebuild the group (style panel); the owner restores focus by data-key.
+    target.focus({ preventScroll: true });
+    target.click();
+    sync();
+  });
+  sync();
+  return sync;
+}
+
 export type MenuEntry =
   | 'separator'
   | {
@@ -56,6 +93,8 @@ export type MenuEntry =
       readonly keys?: string;
       readonly disabled?: boolean;
       readonly danger?: boolean;
+      /** Present = a checkable item (role="menuitemcheckbox" with a check mark when true). */
+      readonly checked?: boolean;
       readonly onSelect: () => void;
     };
 
@@ -83,6 +122,9 @@ export interface OpenMenuOpts {
 /**
  * Open a role="menu" card. Arrow keys / Home / End move, Enter / Space run,
  * Escape and Tab close; outside pointerdown, resize and blur of the window close it.
+ * A press on the board canvas that closes the menu is swallowed (it only
+ * dismisses: no pen dot, no shape, no selection change); a right-click there
+ * still reopens the context menu at the new spot.
  */
 export function openMenu(opts: OpenMenuOpts): MenuHandle {
   const items: HTMLButtonElement[] = [];
@@ -116,14 +158,16 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
       {
         type: 'button',
         class: `menu-item${entry.danger ? ' danger' : ''}`,
-        role: 'menuitem',
+        role: entry.checked === undefined ? 'menuitem' : 'menuitemcheckbox',
         tabindex: '-1',
         disabled: entry.disabled === true,
         'aria-disabled': entry.disabled ? 'true' : undefined,
+        'aria-checked': entry.checked === undefined ? undefined : String(entry.checked),
       },
       entry.icon ? icon(entry.icon, 18) : h('span', { class: 'menu-icon-spacer' }),
       h('span', { class: 'menu-label', text: entry.label }),
       entry.keys ? h('span', { class: 'menu-kbd', text: formatKeys(entry.keys) }) : null,
+      entry.checked === undefined ? null : h('span', { class: 'menu-check', 'aria-hidden': 'true' }, entry.checked ? icon('check', 16) : null),
     );
     item.addEventListener('click', () => {
       if (entry.disabled) return;
@@ -190,6 +234,11 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
     if (menu.contains(t)) return;
     if (opts.ignoreOutside?.some((el) => el.contains(t))) return;
     close(false);
+    // Capture phase on document runs before the canvas listeners: keep this press from drawing.
+    if (t instanceof HTMLCanvasElement) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
   const onWindow = (): void => close(false);
 

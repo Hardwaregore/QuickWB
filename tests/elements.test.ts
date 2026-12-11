@@ -12,12 +12,14 @@ import {
   defaultPrefs,
   elementAABB,
   elementCenter,
+  elementContainsPoint,
   elementCorners,
   elementIntersectsRect,
   elementOutline,
   elementsAABB,
   hitTest,
   hitTestAll,
+  isErasable,
   lineEnds,
   moveLinePoint,
   newId,
@@ -561,5 +563,110 @@ describe('resizeElements: multiple elements', () => {
       expect(rel(out.elements[0].w, 20 * s, 20 * s)).toBeLessThan(1e-9);
       expect(rel(out.elements[0].style.strokeWidth, 2 * s, s)).toBeLessThan(1e-9);
     }
+  });
+});
+
+describe('ellipses are hit-tested exactly (not as a polygon)', () => {
+  // The case from the review: a large ellipse whose 64-gon chords strayed 2.4 world units
+  // from the drawn outline while the reach at z = 10 is only 0.6 + 1.
+  const big = (fill = 'transparent', rotation = 0): ShapeElement => ({
+    ...createShape('ellipse', { x: 0, y: 0, w: 4000, h: 2000 }, style({ fill })),
+    rotation,
+  });
+  const t = Math.PI / 64;
+  const onOutline = P(2000 + 2000 * Math.cos(t), 1000 + 1000 * Math.sin(t));
+  // Midpoint of the 64-gon chord between parameters 0 and pi/32: inside the outline by ~2.4.
+  const chordMid = P(2000 + 2000 * ((1 + Math.cos(2 * t)) / 2), 1000 + 1000 * (Math.sin(2 * t) / 2));
+  const tol = 6 / 10;
+
+  it('hits the true outline and misses the old chord', () => {
+    expect(hitTest(big(), onOutline, tol)).toBe(true);
+    expect(hitTest(big(), chordMid, tol)).toBe(false);
+    expect(hitTest(big(), P(2000, 1000), tol)).toBe(false);
+    // Just outside the reach (tolerance + half stroke) along the normal at (4000, 1000).
+    expect(hitTest(big(), P(4000 + tol + 1 + 0.05, 1000), tol)).toBe(false);
+    expect(hitTest(big(), P(4000 + tol + 1 - 0.05, 1000), tol)).toBe(true);
+  });
+  it('filled: the whole inside counts, exactly up to the outline', () => {
+    expect(hitTest(big('#ff0000'), P(2000, 1000), 0)).toBe(true);
+    expect(hitTest(big('#ff0000'), chordMid, 0)).toBe(true);
+  });
+  it('works when rotated and at extreme scales', () => {
+    const r = big('transparent', Math.PI / 2);
+    // Rotated 90 deg about (2000, 1000): the right end (4000, 1000) moves to (2000, 3000).
+    expect(hitTest(r, P(2000, 3000), tol)).toBe(true);
+    expect(hitTest(r, P(4000, 1000), tol)).toBe(false);
+    for (const k of [1e-9, 1e9]) {
+      const e = createShape('ellipse', { x: 0, y: 0, w: 4000 * k, h: 2000 * k }, style({ strokeWidth: 2 * k }));
+      expect(hitTest(e, P(onOutline.x * k, onOutline.y * k), tol * k)).toBe(true);
+      expect(hitTest(e, P(chordMid.x * k, chordMid.y * k), tol * k)).toBe(false);
+    }
+  });
+  it('eraser sweep: crossing, inside and outside segments', () => {
+    const e = big();
+    // Crosses the outline.
+    expect(segmentHitsElement(e, P(3990, 1000), P(4010, 1000), tol)).toBe(true);
+    // Entirely inside an unfilled ellipse, passing through the old chord gap.
+    expect(segmentHitsElement(e, chordMid, P(chordMid.x - 50, chordMid.y), tol)).toBe(false);
+    expect(segmentHitsElement(big('#00ff00'), chordMid, P(chordMid.x - 50, chordMid.y), tol)).toBe(true);
+    // Outside, passing within reach of the outline at its closest point.
+    expect(segmentHitsElement(e, P(4001.2, 900), P(4001.2, 1100), tol)).toBe(true);
+    expect(segmentHitsElement(e, P(4002, 900), P(4002, 1100), tol)).toBe(false);
+    // Both ends outside, the segment cuts through.
+    expect(segmentHitsElement(e, P(-10, 1000), P(4010, 1000), tol)).toBe(true);
+  });
+  it('marquee: touching the outline, enclosing, and inside', () => {
+    const e = big();
+    expect(elementIntersectsRect(e, { x: 3990, y: 990, w: 20, h: 20 })).toBe(true);
+    expect(elementIntersectsRect(e, { x: -10, y: -10, w: 4020, h: 2020 })).toBe(true);
+    // Fully inside an unfilled ellipse: does not touch it; a filled one does.
+    expect(elementIntersectsRect(e, { x: 1900, y: 900, w: 200, h: 200 })).toBe(false);
+    expect(elementIntersectsRect(big('#00ff00'), { x: 1900, y: 900, w: 200, h: 200 })).toBe(true);
+    // Inside the old chord gap, outside the true outline's reach: not touching.
+    expect(elementIntersectsRect(e, { x: chordMid.x - 1, y: chordMid.y - 0.5, w: 0.5, h: 0.5 })).toBe(false);
+    // Outside near the corner of the box.
+    expect(elementIntersectsRect(e, { x: 3900, y: 1900, w: 50, h: 50 })).toBe(false);
+  });
+  it('elementContainsPoint is exact for ellipses, ignores fill', () => {
+    expect(elementContainsPoint(big(), chordMid)).toBe(true);
+    expect(elementContainsPoint(big(), P(3999, 1950))).toBe(false);
+    expect(elementContainsPoint(createShape('rect', { x: 0, y: 0, w: 10, h: 10 }, style()), P(5, 5))).toBe(true);
+    expect(elementContainsPoint(createPath([P(0, 0), P(10, 10)], style(), false), P(5, 5))).toBe(false);
+  });
+  it('degenerate ellipses still hit as a segment', () => {
+    const flat = createShape('ellipse', { x: 0, y: 0, w: 100, h: 0 }, style());
+    expect(hitTest(flat, P(50, 0.5), 1)).toBe(true);
+    expect(hitTest(flat, P(50, 5), 1)).toBe(false);
+  });
+});
+
+describe('locked elements', () => {
+  const a = createShape('rect', { x: 0, y: 0, w: 10, h: 10 }, style({ fill: '#ff0000' }));
+  const b: ShapeElement = { ...createShape('rect', { x: 0, y: 0, w: 10, h: 10 }, style({ fill: '#ff0000' })), locked: true };
+
+  it('hitTestAll skips them unless includeLocked', () => {
+    expect(hitTestAll([a, b], P(5, 5), 1)).toBe(a);
+    expect(hitTestAll([b], P(5, 5), 1)).toBeNull();
+    expect(hitTestAll([a, b], P(5, 5), 1, { includeLocked: true })).toBe(b);
+    expect(hitTestAll([a, b], P(5, 5), 1, { includeLocked: false })).toBe(a);
+  });
+  it('cloneElement never produces a locked copy', () => {
+    const c = cloneElement(b, 1, 1);
+    expect('locked' in c).toBe(false);
+    expect(c.x).toBe(1);
+    expect(b.locked).toBe(true);
+  });
+});
+
+describe('isErasable', () => {
+  it('only drawn, unlocked content', () => {
+    const img = createImage('a', { x: 0, y: 0, w: 10, h: 10 }, style());
+    const file = createFile({ id: 'f', name: 'n', mime: 'x/y', size: 1 }, P(0, 0), 1, style());
+    const path = createPath([P(0, 0), P(10, 0)], style(), false);
+    expect(isErasable(img)).toBe(false);
+    expect(isErasable(file)).toBe(false);
+    expect(isErasable(path)).toBe(true);
+    expect(isErasable({ ...path, locked: true })).toBe(false);
+    expect(isErasable(createShape('note', { x: 0, y: 0, w: 10, h: 10 }, style()))).toBe(true);
   });
 });

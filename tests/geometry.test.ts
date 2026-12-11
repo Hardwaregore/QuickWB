@@ -5,7 +5,9 @@ import {
   curveControlPoint,
   curveThroughPoint,
   distance,
+  distanceToEllipse,
   distanceToSegment,
+  ellipseLevel,
   expandRect,
   flatToPoints,
   normalizeAngle,
@@ -17,6 +19,7 @@ import {
   rectFromPoints,
   rectsIntersect,
   rotatePoint,
+  segmentEllipseDistance,
   segmentIntersectsRect,
   segmentsIntersect,
   simplifyPoints,
@@ -139,5 +142,35 @@ describe('misc', () => {
   it('flat conversions', () => {
     expect(flatToPoints([1, 2, 3, 4, 5])).toEqual([P(1, 2), P(3, 4)]);
     expect(pointsToFlat([P(1, 2), P(3, 4)])).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe('ellipse distances', () => {
+  it('distanceToEllipse is exact on axes, at extreme scales, inside and outside', () => {
+    expect(distanceToEllipse(P(5, 0), 3, 2)).toBeCloseTo(2);
+    expect(distanceToEllipse(P(0, 0), 3, 2)).toBeCloseTo(2);
+    expect(distanceToEllipse(P(0, -1), 3, 2)).toBeCloseTo(1);
+    expect(distanceToEllipse(P(0, 7), 2, 3)).toBeCloseTo(4);
+    // Circle: |r - |p||.
+    expect(distanceToEllipse(P(3, 4), 1, 1)).toBeCloseTo(4);
+    expect(distanceToEllipse(P(0.3, 0.4), 1, 1)).toBeCloseTo(0.5);
+    for (const k of [1e-12, 1e12]) {
+      expect(distanceToEllipse(P(3 * k, 4 * k), k, k) / k).toBeCloseTo(4);
+    }
+    // A point on the outline.
+    const a = 0.7;
+    expect(distanceToEllipse(P(1000 * Math.cos(a), 10 * Math.sin(a)), 1000, 10)).toBeLessThan(1e-9);
+    expect(ellipseLevel(P(3, 0), 3, 2)).toBe(1);
+  });
+  it('segmentEllipseDistance', () => {
+    // Crossing.
+    expect(segmentEllipseDistance(P(0, 0), P(5, 0), 3, 2, false)).toBe(0);
+    // Inside: distance to the outline from the closer end; filled = 0.
+    expect(segmentEllipseDistance(P(-1, 0), P(1, 0), 3, 2, false)).toBeCloseTo(Math.hypot(0.8, 1.6));
+    expect(segmentEllipseDistance(P(-1, 0), P(1, 0), 3, 2, true)).toBe(0);
+    // Outside, the closest point is in the middle of the segment.
+    expect(segmentEllipseDistance(P(-5, 3), P(5, 3), 3, 2, false)).toBeCloseTo(1);
+    // Both ends outside, passing through.
+    expect(segmentEllipseDistance(P(-5, 0), P(5, 0), 3, 2, false)).toBe(0);
   });
 });

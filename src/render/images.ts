@@ -5,25 +5,95 @@
  * `onReady` (set by the Board to request a re-render) when it becomes
  * available. SVG and every other image type are decoded through an
  * HTMLImageElement / createImageBitmap from a blob: URL -- never inlined into
- * the DOM -- so scripts inside SVGs can not run.
+ * the DOM -- so scripts inside SVGs can not run. SVGs are decoded from a
+ * SANITISED copy (no <foreignObject>, <script> or on* attributes): browsers
+ * taint a canvas that draws an SVG image with foreignObject, which would make
+ * every export fail. The stored asset keeps the original bytes.
+ *
+ * Level of detail (rasters): each image keeps power-of-two downscaled
+ * ImageBitmaps ("levels", level k = natural size / 2^k) decoded on demand;
+ * `get(id, wanted)` returns the smallest level at least as large as the
+ * on-screen size, so zoomed-out boards never sample full-resolution photos.
+ * Total decoded bytes are bounded by an LRU budget; evicted bitmaps are
+ * closed. Levels drawn in the last couple of seconds are never evicted (the
+ * budget may be exceeded rather than re-decoding what is on screen).
  */
 import type { AssetStore } from '../core/assets';
 
 export interface DecodedImage {
   readonly source: CanvasImageSource;
-  /** Natural pixel size. */
+  /** Natural pixel size (source-rect math is done in natural px). */
   readonly width: number;
   readonly height: number;
+  /** Pixel size of `source` (smaller than the natural size for a downscaled level). */
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+}
+
+/** On-screen size of the whole image in DEVICE px (CSS px * pixelRatio). */
+export interface WantedSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+interface Level {
+  readonly bitmap: ImageBitmap;
+  readonly bytes: number;
+  /** performance.now() of the last draw / pin. */
+  used: number;
 }
 
 interface Entry {
   /** The blob this entry was decoded from (an asset replaced under the same id invalidates it). */
   readonly blob: Blob;
   state: 'loading' | 'ready' | 'error';
+  /** Single-source images (SVG, <img> fallback). */
   image: DecodedImage | null;
   url: string | null;
+  /** Raster levels by k (scale 2^-k); null for single-source images. */
+  levels: Map<number, Level> | null;
+  natural: { width: number; height: number } | null;
+  readonly pending: Map<number, Promise<void>>;
+  /** Largest on-screen size asked for while the first decode was running (null = full resolution, undefined = not asked). */
+  want: WantedSize | null | undefined;
+  /** The browser can not resize bitmaps: only level 0. */
+  noResize: boolean;
   disposed: boolean;
   readonly done: Promise<void>;
+}
+
+/** LRU budget for decoded raster levels, bytes of RGBA (~384 MB). */
+export const IMAGE_BUDGET_BYTES = 384 * 1024 * 1024;
+/** Levels drawn this recently are kept even over budget. */
+const RECENT_MS = 2000;
+/** Smallest level side worth making, px. */
+const MIN_LEVEL_PX = 8;
+
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/** Pixel size of level k of an image of natural size (w, h). */
+export function levelSize(w: number, h: number, k: number): { width: number; height: number } {
+  const f = Math.pow(2, k);
+  return { width: Math.max(1, Math.ceil(w / f)), height: Math.max(1, Math.ceil(h / f)) };
+}
+
+/**
+ * Level for an on-screen size: the largest k whose level is still at least
+ * `wanted` in both axes (0 = full resolution; also when `wanted` is absent).
+ */
+export function levelFor(w: number, h: number, wanted?: WantedSize | null): number {
+  if (!wanted) return 0;
+  const ratio = Math.min(w / wanted.width, h / wanted.height);
+  if (!(ratio >= 2)) return 0;
+  const maxK = Math.max(0, Math.floor(Math.log2(Math.min(w, h) / MIN_LEVEL_PX)));
+  let k = Math.min(maxK, Math.floor(Math.log2(ratio)));
+  // ceil() in levelSize can only make a level larger, so this is safe; guard float log2 edge cases.
+  while (k > 0) {
+    const l = levelSize(w, h, k);
+    if (l.width >= wanted.width && l.height >= wanted.height) break;
+    k--;
+  }
+  return Math.max(0, k);
 }
 
 const SVG_FALLBACK = { width: 300, height: 150 };
@@ -89,20 +159,53 @@ async function svgIntrinsicSize(blob: Blob): Promise<{ width: number; height: nu
   }
 }
 
-/** Decode an SVG through an <img>. SVGs without absolute width/height get them set so every browser draws them alike. */
+/** Elements removed from SVGs before decoding (foreignObject taints canvases; scripts never run in images anyway). */
+const SVG_STRIP = new Set(['foreignobject', 'script']);
+
+/**
+ * Remove <foreignObject>, <script> and event-handler attributes from a
+ * parsed SVG document in place. Returns false when the document is a parse
+ * error (the caller then keeps the original bytes).
+ */
+export function sanitizeSvgDocument(doc: Document): boolean {
+  if (doc.getElementsByTagName('parsererror').length > 0) return false;
+  const root = doc.documentElement;
+  if (!root || root.nodeName.toLowerCase() !== 'svg') return false;
+  for (const el of Array.from(root.getElementsByTagName('*'))) {
+    if (SVG_STRIP.has(el.localName.toLowerCase())) {
+      el.remove();
+      continue;
+    }
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.localName.toLowerCase().startsWith('on')) el.removeAttributeNode(attr);
+    }
+  }
+  for (const attr of Array.from(root.attributes)) {
+    if (attr.localName.toLowerCase().startsWith('on')) root.removeAttributeNode(attr);
+  }
+  return true;
+}
+
+/**
+ * Decode an SVG through an <img>, from a sanitised copy (see
+ * sanitizeSvgDocument). SVGs without absolute width/height get them set so
+ * every browser draws them alike.
+ */
 async function decodeSvg(blob: Blob): Promise<{ image: DecodedImage; url: string }> {
   const size = await svgIntrinsicSize(blob);
   let source: Blob = blob;
-  if (!size.explicit && size.doc) {
-    const root = size.doc.documentElement;
-    root.setAttribute('width', String(size.width));
-    root.setAttribute('height', String(size.height));
+  if (size.doc && sanitizeSvgDocument(size.doc)) {
+    if (!size.explicit) {
+      const root = size.doc.documentElement;
+      root.setAttribute('width', String(size.width));
+      root.setAttribute('height', String(size.height));
+    }
     source = new Blob([new XMLSerializer().serializeToString(size.doc)], { type: 'image/svg+xml' });
   }
   const url = URL.createObjectURL(source);
   try {
     const img = await loadImageElement(url);
-    return { image: { source: img, width: size.width, height: size.height }, url };
+    return { image: { source: img, width: size.width, height: size.height, sourceWidth: size.width, sourceHeight: size.height }, url };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;
@@ -113,7 +216,9 @@ async function decodeRaster(blob: Blob): Promise<{ image: DecodedImage; url: str
   if (typeof createImageBitmap === 'function') {
     try {
       const bmp = await createImageBitmap(blob);
-      if (positive(bmp.width) && positive(bmp.height)) return { image: { source: bmp, width: bmp.width, height: bmp.height }, url: null };
+      if (positive(bmp.width) && positive(bmp.height)) {
+        return { image: { source: bmp, width: bmp.width, height: bmp.height, sourceWidth: bmp.width, sourceHeight: bmp.height }, url: null };
+      }
       bmp.close();
     } catch {
       // Some formats only decode through <img>; fall through.
@@ -123,7 +228,9 @@ async function decodeRaster(blob: Blob): Promise<{ image: DecodedImage; url: str
   try {
     const img = await loadImageElement(url);
     if (!positive(img.naturalWidth) || !positive(img.naturalHeight)) throw new Error('empty image');
-    return { image: { source: img, width: img.naturalWidth, height: img.naturalHeight }, url };
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    return { image: { source: img, width: w, height: h, sourceWidth: w, sourceHeight: h }, url };
   } catch (err) {
     URL.revokeObjectURL(url);
     throw err;
@@ -131,12 +238,23 @@ async function decodeRaster(blob: Blob): Promise<{ image: DecodedImage; url: str
 }
 
 export class ImageCache {
-  /** Called whenever an image finishes decoding (successfully or not). */
+  /** Called whenever an image (or a level of it) finishes decoding (successfully or not). */
   onReady: (() => void) | null = null;
 
   private readonly entries = new Map<string, Entry>();
+  private bytes = 0;
+  private lastEvict = 0;
 
-  constructor(private readonly assets: AssetStore) {}
+  constructor(
+    private readonly assets: AssetStore,
+    /** Decoded-bytes budget for raster levels (see IMAGE_BUDGET_BYTES). */
+    private readonly budget: number = IMAGE_BUDGET_BYTES,
+  ) {}
+
+  /** Total bytes of decoded raster levels currently held. */
+  get decodedBytes(): number {
+    return this.bytes;
+  }
 
   private entry(assetId: string): Entry | null {
     const asset = this.assets.get(assetId);
@@ -153,6 +271,11 @@ export class ImageCache {
       state: 'loading',
       image: null,
       url: null,
+      levels: null,
+      natural: null,
+      pending: new Map(),
+      want: undefined,
+      noResize: false,
       disposed: false,
       done: Promise.resolve(),
     };
@@ -160,13 +283,28 @@ export class ImageCache {
       try {
         const svg = isSvg(mime) || (await looksLikeSvg(blob));
         const res = svg ? await decodeSvg(blob) : await decodeRaster(blob);
+        const src = res.image.source;
         if (entry.disposed) {
           if (res.url) URL.revokeObjectURL(res.url);
-          if (typeof ImageBitmap !== 'undefined' && res.image.source instanceof ImageBitmap) res.image.source.close();
+          if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) src.close();
           return;
         }
-        entry.image = res.image;
-        entry.url = res.url;
+        if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
+          entry.natural = { width: res.image.width, height: res.image.height };
+          entry.levels = new Map();
+          // Keep the full-resolution decode only if it is what was asked for; otherwise make the wanted level from it.
+          const k = levelFor(src.width, src.height, entry.want ?? null);
+          this.addLevel(entry, 0, src, now());
+          if (k > 0) {
+            await this.makeLevel(entry, k);
+            const full = entry.levels.get(0);
+            if (full && entry.levels.has(k) && entry.want !== null) this.dropLevel(entry, 0, full);
+          }
+          this.evict();
+        } else {
+          entry.image = res.image;
+          entry.url = res.url;
+        }
         entry.state = 'ready';
       } catch {
         entry.state = 'error';
@@ -178,36 +316,164 @@ export class ImageCache {
     return entry;
   }
 
+  private addLevel(entry: Entry, k: number, bitmap: ImageBitmap, used: number): void {
+    const old = entry.levels?.get(k);
+    if (old) this.dropLevel(entry, k, old);
+    const level: Level = { bitmap, bytes: bitmap.width * bitmap.height * 4, used };
+    entry.levels?.set(k, level);
+    this.bytes += level.bytes;
+  }
+
+  private dropLevel(entry: Entry, k: number, level: Level): void {
+    level.bitmap.close();
+    entry.levels?.delete(k);
+    this.bytes -= level.bytes;
+  }
+
+  /** Decode level k (from the closest larger level held, else from the blob). Never rejects. */
+  private async makeLevel(entry: Entry, k: number): Promise<void> {
+    const nat = entry.natural;
+    if (!nat || !entry.levels || entry.levels.has(k)) return;
+    let from: ImageBitmap | Blob = entry.blob;
+    for (let j = k - 1; j >= 0; j--) {
+      const l = entry.levels.get(j);
+      if (l) {
+        from = l.bitmap;
+        break;
+      }
+    }
+    try {
+      let bmp: ImageBitmap;
+      if (k === 0) {
+        bmp = await createImageBitmap(entry.blob);
+      } else {
+        const size = levelSize(nat.width, nat.height, k);
+        bmp = await createImageBitmap(from, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' });
+        if (bmp.width !== size.width || bmp.height !== size.height) {
+          // Resize options ignored by this browser: only use full resolution from now on.
+          bmp.close();
+          entry.noResize = true;
+          return;
+        }
+      }
+      if (entry.disposed || !entry.levels) {
+        bmp.close();
+        return;
+      }
+      this.addLevel(entry, k, bmp, now());
+    } catch {
+      if (k > 0) entry.noResize = true;
+    }
+  }
+
+  /** Start decoding level k unless it is held or already on its way. */
+  private request(entry: Entry, k: number): Promise<void> {
+    const pending = entry.pending.get(k);
+    if (pending) return pending;
+    const p = this.makeLevel(entry, k).then(() => {
+      entry.pending.delete(k);
+      if (entry.disposed) return;
+      this.evict();
+      this.onReady?.();
+    });
+    entry.pending.set(k, p);
+    return p;
+  }
+
+  /** Close least recently used levels until under budget (recently drawn ones are kept). */
+  private evict(): void {
+    if (this.bytes <= this.budget) return;
+    this.lastEvict = now();
+    const all: Array<{ entry: Entry; k: number; level: Level }> = [];
+    for (const entry of this.entries.values()) {
+      for (const [k, level] of entry.levels ?? []) all.push({ entry, k, level });
+    }
+    all.sort((a, b) => a.level.used - b.level.used);
+    const cutoff = now() - RECENT_MS;
+    for (const { entry, k, level } of all) {
+      if (this.bytes <= this.budget || level.used > cutoff) break;
+      this.dropLevel(entry, k, level);
+    }
+  }
+
   private dispose(assetId: string, entry: Entry): void {
     entry.disposed = true;
     if (entry.url) URL.revokeObjectURL(entry.url);
     const src = entry.image?.source;
     if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) src.close();
+    for (const [k, level] of [...(entry.levels ?? [])]) this.dropLevel(entry, k, level);
     entry.image = null;
     entry.url = null;
     this.entries.delete(assetId);
   }
 
-  /** Ready image, or null while loading / when missing / when decoding failed. Starts loading on first call. */
-  get(assetId: string): DecodedImage | null {
+  /**
+   * Ready image, or null while loading / when missing / when decoding failed.
+   * Starts loading on first call. `wanted` = the image's on-screen size in
+   * device px: the result is then the smallest decoded level at least that
+   * large (decoding it in the background when needed and meanwhile
+   * returning the closest level held). Without `wanted`: full resolution.
+   * width / height are always the NATURAL size; sourceWidth / sourceHeight
+   * the size of the returned bitmap.
+   */
+  get(assetId: string, wanted?: WantedSize | null): DecodedImage | null {
     const e = this.entry(assetId);
-    return e && e.state === 'ready' ? e.image : null;
+    if (!e) return null;
+    if (e.state === 'loading') {
+      if (!wanted) e.want = null;
+      else if (e.want === undefined) e.want = wanted;
+      else if (e.want) e.want = { width: Math.max(e.want.width, wanted.width), height: Math.max(e.want.height, wanted.height) };
+    }
+    if (e.state !== 'ready') return null;
+    // Levels that stopped being drawn (e.g. full resolution pinned for an export) are released over time.
+    if (this.bytes > this.budget && now() - this.lastEvict > RECENT_MS / 4) this.evict();
+    const nat = e.natural;
+    const k = nat && !e.noResize ? levelFor(nat.width, nat.height, wanted) : 0;
+    if (!e.levels || !nat) return e.image;
+    let level = e.levels.get(k);
+    if (!level) {
+      void this.request(e, k);
+      for (let j = k - 1; j >= 0 && !level; j--) level = e.levels.get(j);
+      for (let j = k + 1; j <= k + 16 && !level; j++) level = e.levels.get(j);
+      if (!level) return null;
+    }
+    level.used = now();
+    return {
+      source: level.bitmap,
+      width: nat.width,
+      height: nat.height,
+      sourceWidth: level.bitmap.width,
+      sourceHeight: level.bitmap.height,
+    };
   }
   /** 'missing' = no such asset; 'error' = could not decode. */
   status(assetId: string): 'ready' | 'loading' | 'error' | 'missing' {
     const e = this.entry(assetId);
     return e ? e.state : 'missing';
   }
-  /** Resolves when all the given assets have finished decoding (ready or failed). Used before export. */
+  /**
+   * Resolves when all the given assets have finished decoding (ready or
+   * failed) with their FULL resolution held, so a following synchronous
+   * render (export) can draw every image at any scale. Used before export.
+   */
   ensure(assetIds: Iterable<string>): Promise<void> {
     const waits: Promise<void>[] = [];
     for (const id of new Set(assetIds)) {
       const e = this.entry(id);
-      if (e) waits.push(e.done);
+      if (!e) continue;
+      if (e.state === 'loading') e.want = null;
+      waits.push(
+        e.done.then(async () => {
+          if (e.disposed || !e.levels) return;
+          if (!e.levels.has(0)) await this.request(e, 0);
+          const full = e.levels.get(0);
+          if (full) full.used = now();
+        }),
+      );
     }
     return Promise.all(waits).then(() => undefined);
   }
-  /** Drop cache entries (and revoke blob URLs) for assets that no longer exist. */
+  /** Drop cache entries (and revoke blob URLs, close bitmaps) for assets that no longer exist. */
   prune(): void {
     for (const [id, entry] of [...this.entries]) {
       const asset = this.assets.get(id);

@@ -281,7 +281,8 @@ button {
   font-weight: 400;
 }
 :root[data-theme='dark'] .tooltip-kbd {
-  color: var(--ink-2);
+  /* The dark theme's tooltip is a light bubble (var(--ink)): needs a dark grey for 4.5:1. */
+  color: #5c5f66;
 }
 @media (hover: none) {
   .tooltip {
@@ -329,6 +330,12 @@ button {
   display: flex;
   align-items: center;
   gap: 2px;
+  /* Safety net: never spill past the card (scrolls instead). */
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.toolbar-scroll::-webkit-scrollbar {
+  display: none;
 }
 .toolbar-sep {
   flex: none;
@@ -422,7 +429,7 @@ button {
 }
 .menu-kbd {
   flex: none;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 12px;
 }
 .menu-item:focus,
@@ -444,6 +451,12 @@ button {
 }
 .menu-item:disabled .icon {
   color: var(--ink-3);
+}
+.menu-check {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  color: var(--ink);
 }
 .menu-sep {
   height: 1px;
@@ -763,9 +776,10 @@ button {
 
 .toasts {
   position: fixed;
-  left: 50%;
+  /* Full-width centring box: a left:50% box would cap toasts at half the viewport. */
+  left: calc(var(--gap) + var(--safe-l));
+  right: calc(var(--gap) + var(--safe-r));
   bottom: calc(var(--gap) + var(--safe-b) + 4px);
-  transform: translateX(-50%);
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
@@ -777,9 +791,10 @@ button {
   pointer-events: none;
 }
 .toast {
-  max-width: min(420px, calc(100vw - 2 * var(--gap)));
+  max-width: min(420px, 100%);
   padding: 8px 14px;
-  border-radius: 999px;
+  /* A pill on one line, a rounded card when a long message wraps. */
+  border-radius: 18px;
   background: var(--ink);
   color: var(--surface);
   font-size: 13px;
@@ -922,7 +937,7 @@ button {
   gap: 4px;
 }
 .help-or {
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 11px;
 }
 kbd {
@@ -937,6 +952,72 @@ kbd {
   font: 500 11px/16px var(--font);
   text-align: center;
   white-space: nowrap;
+}
+
+/* ---------- empty-board hint ---------- */
+
+#ui > .empty-hint {
+  position: fixed;
+  left: calc(2 * var(--gap));
+  right: calc(2 * var(--gap));
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-3);
+  font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* ---------- style toggle (narrow screens only) ---------- */
+
+.style-toggle {
+  display: none;
+  padding: var(--pad);
+  border-radius: 999px;
+}
+.style-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--btn);
+  height: var(--btn);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+.style-toggle-btn:hover,
+.style-toggle-btn.open {
+  background: var(--surface-2);
+}
+.style-toggle-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--swatch, var(--ink));
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+:root[data-theme='dark'] .style-toggle-dot {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+.style-toggle-btn.open .style-toggle-dot {
+  box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--ink);
+}
+
+/* ---------- windows just above the phone breakpoint ---------- */
+
+/* 44 px touch buttons + separators do not fit between the menu and Export: drop the separators and share the width. */
+@media (min-width: 640px) and (max-width: 759.98px) {
+  .toolbar-sep {
+    display: none;
+  }
+  .toolbar-scroll {
+    gap: 0;
+  }
+  .toolbar-scroll > .icon-btn {
+    width: min(var(--btn), calc((100vw - 2 * var(--gap) - 2 * (var(--bar) + 8px) - 2 * var(--pad) - 2px) / 11));
+  }
 }
 
 /* ---------- narrow screens ---------- */
@@ -994,14 +1075,23 @@ kbd {
     min-width: 52px;
   }
 
+  /* Collapsed into the round colour button above the toolbar until tapped. */
+  .style-toggle {
+    display: flex;
+    right: calc(var(--gap) + var(--safe-r));
+    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
+  }
+  .style-panel:not(.expanded) {
+    display: none;
+  }
   .style-panel {
     top: auto;
     left: calc(var(--gap) + var(--safe-l));
     right: calc(var(--gap) + var(--safe-r));
-    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
+    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 16px);
     width: auto;
-    max-height: min(34vh, 320px);
-    transform-origin: bottom center;
+    max-height: min(40vh, 320px);
+    transform-origin: bottom right;
   }
   .style-body {
     display: grid;
@@ -1014,7 +1104,8 @@ kbd {
   }
 
   .toasts {
-    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 12px);
+    /* Above the toolbar and the style button. */
+    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 20px);
   }
 
   .help-body {
@@ -1051,4 +1142,69 @@ kbd {
 .seg-btn .icon {
   width: 20px;
   height: 20px;
+}
+
+/* ---------- Windows high contrast / forced colours ---------- */
+
+@media (forced-colors: active) {
+  /* Colour samples ARE the information: keep their real colours. */
+  .swatch,
+  .style-toggle-dot,
+  .eb-track,
+  .eb-thumb {
+    forced-color-adjust: none;
+  }
+  .swatch,
+  .style-toggle-dot {
+    border: 1px solid CanvasText;
+  }
+  .swatch[aria-checked='true'],
+  .swatch.custom.set {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .swatch.ink {
+    background: CanvasText;
+  }
+  .swatch.none {
+    background: Canvas;
+  }
+  .width-sample {
+    background: ButtonText;
+    forced-color-adjust: none;
+  }
+  /* Selected / active states are background fills elsewhere: draw a border instead. */
+  .icon-btn.active,
+  .icon-btn[aria-pressed='true'],
+  .icon-btn[aria-checked='true'],
+  .seg-btn.on,
+  .lock-btn.on,
+  .menu-btn.open,
+  .style-toggle-btn.open {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .range::-webkit-slider-runnable-track {
+    background: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .range::-moz-range-track {
+    background: CanvasText;
+  }
+  .eb-track {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .eb-switch.on .eb-track {
+    background: Highlight;
+  }
+  .eb-thumb {
+    background: CanvasText;
+  }
+  .card,
+  .menu,
+  .toast,
+  .tooltip {
+    border: 1px solid CanvasText;
+  }
 }

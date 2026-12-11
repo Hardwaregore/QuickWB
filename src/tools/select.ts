@@ -3,6 +3,7 @@ import { screenToWorld } from '../core/camera';
 import {
   cloneElement,
   elementIntersectsRect,
+  handleDirection,
   hitTestAll,
   lineEnds,
   moveLinePoint,
@@ -10,10 +11,10 @@ import {
   rotateElements,
   translateElement,
 } from '../core/elements';
-import { frameCorners, frameHandles, hitHandle, lineHandles, selectionFrame } from '../core/handles';
+import { frameCorners, frameHandles, hitHandle, isSmallFrame, lineHandles, selectionFrame } from '../core/handles';
 import { pointInPolygon, rectFromPoints, snapAngle } from '../core/geometry';
 import type { Store } from '../core/store';
-import type { Handle, LineElement, Point, WBElement } from '../core/types';
+import type { Handle, LineElement, Point, SelectionFrame, WBElement } from '../core/types';
 import { isTextEditable, labelTargetAt, startNewText } from './draw';
 import { CLICK_PX, HIT_PX, screenDist, tapGesture } from './gesture';
 import type { Gesture, PointerSample, ToolContext } from './gesture';
@@ -30,13 +31,46 @@ export function selectionHandles(store: Store): Handle[] {
   return frame ? frameHandles(frame, store.camera) : [];
 }
 
-/** Handle under a screen point, or null. */
-export function handleAt(store: Store, screen: Point): Handle | null {
-  return hitHandle(selectionHandles(store), screen);
-}
-
+/** Topmost unlocked element under a world point (HIT_PX tolerance), or null. */
 export function hitElement(store: Store, world: Point): WBElement | null {
   return hitTestAll(store.elements, world, HIT_PX / store.camera.z);
+}
+
+/** Frame of the selection when pressing inside it drags it (any selection except a single line, whose box is mostly empty). */
+function draggableFrame(store: Store): SelectionFrame | null {
+  const sel = store.selectedElements();
+  return sel.length > 1 || (sel.length === 1 && sel[0].type !== 'line') ? selectionFrame(sel) : null;
+}
+
+/** What a press at this point acts on. Shared by the gesture and the hover cursor so both always agree. */
+type PressTarget =
+  | { readonly kind: 'handle'; readonly handle: Handle }
+  | { readonly kind: 'element'; readonly el: WBElement }
+  | { readonly kind: 'frame' }
+  | { readonly kind: 'none' };
+
+/**
+ * Handles win, except on a selection that is small on screen (isSmallFrame):
+ * there the resize handles cover much of it, so a press inside the frame, or
+ * on a selected element under an edge handle, moves the selection instead.
+ * Corner handles stay grabbable from outside the frame.
+ */
+function pressTarget(store: Store, screen: Point, world: Point): PressTarget {
+  const handle = hitHandle(selectionHandles(store), screen);
+  const hit = hitElement(store, world);
+  const frame = draggableFrame(store);
+  const inFrame = frame !== null && pointInPolygon(world, frameCorners(frame));
+  if (handle) {
+    const dir = handleDirection(handle.id);
+    const bodyWins =
+      dir !== null &&
+      frame !== null &&
+      isSmallFrame(frame, store.camera) &&
+      (inFrame || ((dir[0] === 0 || dir[1] === 0) && hit !== null && store.selection.has(hit.id)));
+    if (!bodyWins) return { kind: 'handle', handle };
+  }
+  if (hit) return { kind: 'element', el: hit };
+  return inFrame ? { kind: 'frame' } : { kind: 'none' };
 }
 
 /** Pointer offset so a grabbed handle does not jump to the pointer. */
@@ -165,7 +199,7 @@ function marqueeGesture(ctx: ToolContext, p: PointerSample): Gesture {
       active = true;
       const rect = rectFromPoints(p.world, s.world);
       store.setOverlay({ marquee: rect });
-      const hits = store.elements.filter((el) => elementIntersectsRect(el, rect)).map((el) => el.id);
+      const hits = store.elements.filter((el) => !el.locked && elementIntersectsRect(el, rect)).map((el) => el.id);
       store.setSelection(new Set([...base, ...hits]));
     },
     up() {
@@ -192,8 +226,9 @@ export function selectGesture(ctx: ToolContext, p: PointerSample, isDouble: bool
   const { store } = ctx;
   if (isDouble) return doubleClickGesture(ctx);
 
-  const handle = handleAt(store, p.screen);
-  if (handle) {
+  const target = pressTarget(store, p.screen, p.world);
+  if (target.kind === 'handle') {
+    const { handle } = target;
     const sel = store.selectedElements();
     if (handle.id === 'rotate') return rotateGesture(ctx, p);
     if (handle.id === 'start' || handle.id === 'end' || handle.id === 'mid') {
@@ -203,8 +238,8 @@ export function selectGesture(ctx: ToolContext, p: PointerSample, isDouble: bool
     return resizeGesture(ctx, p, handle);
   }
 
-  const hit = hitElement(store, p.world);
-  if (hit) {
+  if (target.kind === 'element') {
+    const hit = target.el;
     const selected = store.selection.has(hit.id);
     if (p.shift) {
       const next = new Set(store.selection);
@@ -218,22 +253,22 @@ export function selectGesture(ctx: ToolContext, p: PointerSample, isDouble: bool
     return moveGesture(ctx, p, selected && store.selection.size > 1 ? hit.id : null);
   }
 
-  const sel = store.selectedElements();
   // Inside the frame of the selection (also a single hollow shape or stroke): drag it.
-  const frame = sel.length > 1 || (sel.length === 1 && sel[0].type !== 'line') ? selectionFrame(sel) : null;
-  if (frame && pointInPolygon(p.world, frameCorners(frame))) return moveGesture(ctx, p, null);
-
+  if (target.kind === 'frame') return moveGesture(ctx, p, null);
   return marqueeGesture(ctx, p);
 }
 
 /** Hover cursor for the select tool. */
 export function selectCursor(store: Store, screen: Point, world: Point): { cursor: string; hoverId: string | null } {
-  const handle = handleAt(store, screen);
-  if (handle) return { cursor: handle.cursor, hoverId: null };
-  const hit = hitElement(store, world);
-  if (hit) return { cursor: 'move', hoverId: hit.id };
-  const sel = store.selectedElements();
-  const frame = sel.length > 1 || (sel.length === 1 && sel[0].type !== 'line') ? selectionFrame(sel) : null;
-  if (frame && pointInPolygon(world, frameCorners(frame))) return { cursor: 'move', hoverId: null };
-  return { cursor: 'default', hoverId: null };
+  const target = pressTarget(store, screen, world);
+  switch (target.kind) {
+    case 'handle':
+      return { cursor: target.handle.cursor, hoverId: null };
+    case 'element':
+      return { cursor: 'move', hoverId: target.el.id };
+    case 'frame':
+      return { cursor: 'move', hoverId: null };
+    default:
+      return { cursor: 'default', hoverId: null };
+  }
 }

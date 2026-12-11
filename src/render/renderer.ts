@@ -15,12 +15,16 @@
  *    strokes, Sutherland-Hodgman for filled polygons). Ellipses/curves: adapt
  *    the flattening so the visible part stays smooth (subdivide only segments
  *    whose bounds intersect the viewport until the chord error is < 0.25 px).
- *  - Cap screen line widths at 1e5 px.
+ *  - Never stroke a clamped width: the canvas strokes widths up to 1e5 px;
+ *    wider strokes are filled as their TRUE outline (quads + round cap/join
+ *    discs, clipped in JS: path.fillStrokeOutline), dashes from the true width.
  *  - Text and images: use ctx.setTransform with the element's screen-space
  *    matrix (scale = fontSize * z / REF_FONT_PX for text, drawn at
  *    REF_FONT_PX). Skip text smaller than ~1.5 screen px tall (draw nothing or
  *    a faint bar per line). For images zoomed far in, draw only the visible
- *    source sub-rectangle when the element is unrotated.
+ *    source sub-rectangle, or the visible source pixels as float64 rects
+ *    (see drawImageElement). Known limitation: a single text glyph or SVG
+ *    image magnified beyond ~1e7x is positioned with float32 precision.
  */
 import { visibleWorldRect } from '../core/camera';
 import { NOTE_TEXT_COLOR, REF_FONT_PX, THEMES } from '../core/constants';
@@ -45,7 +49,7 @@ import type {
 } from '../core/types';
 import { type Box, CLIP_LIMIT, boxIntersects } from './clip';
 import type { ImageCache } from './images';
-import { PathBuilder, fillPath, strokePath, viewBox } from './path';
+import { PathBuilder, fillPath, fillStrokeOutline, strokePath, viewBox } from './path';
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -66,6 +70,7 @@ const CARD = {
   dark: { surface: '#232328', border: '#36363d', ink2: '#a3a6af', tint: '#2e2e35', placeholder: '#26262b', icon: '#6b6e77' },
 } as const;
 
+/** Widest line the canvas strokes natively; wider strokes are outlined in JS. */
 const MAX_LINE_WIDTH = 1e5;
 /** Text below this many screen px (font size) is drawn as faint bars. */
 const MIN_TEXT_PX = 1.5;
@@ -158,31 +163,64 @@ function frameOf(el: WBElement, cam: Camera): Frame {
 const sx = (f: Frame, lx: number, ly: number): number => f.cx + f.ux * (lx - f.hw) + f.vx * (ly - f.hh);
 const sy = (f: Frame, lx: number, ly: number): number => f.cy + f.uy * (lx - f.hw) + f.vy * (ly - f.hh);
 
+/** TRUE screen line width (never clamped); 0 when there is no stroke or it is not finite. */
 function lineWidthPx(el: WBElement, z: number): number {
   const sw = finite(el.style.strokeWidth);
-  return sw > 0 ? Math.min(sw * z, MAX_LINE_WIDTH) : 0;
+  const lw = sw * z;
+  return sw > 0 && Number.isFinite(lw) ? lw : 0;
 }
 
-function setStroke(ctx: Ctx2D, color: string, lw: number, dash: WBElement['style']['dash']): boolean {
+type Dash = WBElement['style']['dash'];
+
+/** Dash pattern for a screen line width, or null for solid. Sub-pixel patterns are invisible and very slow: solid. */
+function dashPattern(dash: Dash, lw: number): number[] | null {
+  if (!(lw >= 0.25)) return null;
+  if (dash === 'dashed') return [4 * lw, 3 * lw];
+  if (dash === 'dotted') return [0.1 * lw, 2.2 * lw];
+  return null;
+}
+
+function setStroke(ctx: Ctx2D, color: string, lw: number, dash: Dash): boolean {
   ctx.strokeStyle = color;
   ctx.lineWidth = lw;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  // Sub-pixel dash patterns are invisible and very slow to rasterise.
-  if (dash === 'dashed' && lw >= 0.25) {
-    ctx.setLineDash([4 * lw, 3 * lw]);
-    return true;
+  const pattern = dashPattern(dash, lw);
+  ctx.setLineDash(pattern ?? []);
+  return pattern !== null;
+}
+
+/** True when a stroke of this screen width is too wide for the canvas and is outlined in JS. */
+const outlined = (lw: number): boolean => lw > MAX_LINE_WIDTH;
+
+/**
+ * Builder for the centre line of a stroke of screen width `lw`: the viewport
+ * grown by the stroke margin (+ `extra`), or, for outlined strokes, the
+ * viewport with reach = lw / 2 (see PathBuilder).
+ */
+function strokeBuilder(vp: Viewport, lw: number, extra = 0): PathBuilder {
+  return outlined(lw) ? new PathBuilder(viewBox(vp.w, vp.h, 8), lw / 2) : new PathBuilder(viewBox(vp.w, vp.h, lw * 2 + extra + 8));
+}
+
+/**
+ * Stroke `path` at its TRUE screen width: a canvas stroke up to
+ * MAX_LINE_WIDTH, beyond that a filled outline (the path must then come
+ * from strokeBuilder with the same width). Round caps and joins.
+ */
+function strokeAt(ctx: Ctx2D, path: PathBuilder, color: string, lw: number, dash: Dash): void {
+  if (!(lw > 0) || !Number.isFinite(lw)) return;
+  if (!outlined(lw)) {
+    const dashed = setStroke(ctx, color, lw, dash);
+    strokePath(ctx, path, dashed);
+    ctx.setLineDash([]);
+    return;
   }
-  if (dash === 'dotted' && lw >= 0.25) {
-    ctx.setLineDash([0.1 * lw, 2.2 * lw]);
-    return true;
-  }
-  ctx.setLineDash([]);
-  return false;
+  ctx.fillStyle = color;
+  fillStrokeOutline(ctx, path, lw, dashPattern(dash, lw));
 }
 
 /** Rounded rectangle in element-local coordinates (box x0..x1, y0..y1) with corner radius r. */
-function roundRect(p: PathBuilder, f: Frame, x0: number, y0: number, x1: number, y1: number, r: number): void {
+function roundRect(p: PathBuilder, f: Frame, x0: number, y0: number, x1: number, y1: number, r: number): PathBuilder {
   const rr = Math.max(0, Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2));
   const ax = f.ux * rr;
   const ay = f.uy * rr;
@@ -196,12 +234,12 @@ function roundRect(p: PathBuilder, f: Frame, x0: number, y0: number, x1: number,
   corner(x1 - rr, y1 - rr, 0);
   corner(x0 + rr, y1 - rr, Math.PI / 2);
   corner(x0 + rr, y0 + rr, Math.PI);
-  p.close();
+  return p.close();
 }
 
-/** Outline geometry of a closed shape in screen space. */
-function shapePath(el: ShapeElement, f: Frame, view: Box): PathBuilder {
-  const p = new PathBuilder(view);
+/** Outline geometry of a closed shape in screen space (`reach`: see PathBuilder). */
+function shapePath(el: ShapeElement, f: Frame, view: Box, reach = 0): PathBuilder {
+  const p = new PathBuilder(view, reach);
   const w = finite(el.w);
   const h = finite(el.h);
   const m = Math.min(w, h);
@@ -286,6 +324,30 @@ interface TextBlock {
   readonly color: string;
 }
 
+/**
+ * REF widths of a (cached, immutable) lines array, measured lazily once per
+ * line (NaN = not measured yet), so drawing never re-enters the shared FIFO
+ * measure cache per frame (which thrashes past its size limit).
+ */
+const lineWidthCache = new WeakMap<readonly string[], Float64Array>();
+
+/**
+ * Range of line indices [first, last] whose line boxes can intersect `view`:
+ * the view's corners mapped into element-local space bound the visible local y.
+ */
+function visibleLines(f: Frame, view: Box, top: number, lh: number, n: number): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const [px, py] of [[view.x0, view.y0], [view.x1, view.y0], [view.x1, view.y1], [view.x0, view.y1]]) {
+    const ly = f.hh + (-(px - f.cx) * f.sin + (py - f.cy) * f.cos) / f.z;
+    lo = Math.min(lo, ly);
+    hi = Math.max(hi, ly);
+  }
+  const first = Math.max(0, Math.floor((lo - top) / lh) - 1);
+  const last = Math.min(n - 1, Math.floor((hi - top) / lh) + 1);
+  return Number.isFinite(first) && Number.isFinite(last) ? [first, last] : [0, n - 1];
+}
+
 function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr: number): void {
   if (block.color === 'transparent' || !(block.fontSize > 0)) return;
   const k = block.fontSize / REF_FONT_PX;
@@ -293,12 +355,23 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   if (!Number.isFinite(screenPx)) return;
   const font = block.font ?? fontCss(block.family, REF_FONT_PX);
   const lh = block.lineHeight;
+  if (!(lh > 0) || block.lines.length === 0) return;
   const view = viewBox(vp.w, vp.h, 2);
-  const measure = (line: string): number => {
-    if (!block.font) return refWidth(line, block.family);
+  let widths = block.font ? undefined : lineWidthCache.get(block.lines);
+  if (!block.font && !widths) {
+    widths = new Float64Array(block.lines.length).fill(NaN);
+    lineWidthCache.set(block.lines, widths);
+  }
+  const measure = (line: string, i: number): number => {
+    if (widths) {
+      const hit = widths[i];
+      if (!Number.isNaN(hit)) return hit;
+      return (widths[i] = refWidth(line, block.family));
+    }
     ctx.font = font;
     return ctx.measureText(line).width;
   };
+  const [first, last] = visibleLines(f, view, block.top, lh, block.lines.length);
   const xFor = (wl: number): number => {
     if (block.align === 'center') return block.left + (block.width - wl) / 2;
     if (block.align === 'right') return block.left + block.width - wl;
@@ -314,15 +387,16 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
     // Too small to read: a faint bar per line keeps the texture of the content.
     if (lh * f.z * 0.4 < 0.05) return;
     const bars = new PathBuilder(view);
-    block.lines.forEach((line, i) => {
-      if (line.trim() === '') return;
-      const wl = measure(line) * k;
+    for (let i = first; i <= last; i++) {
+      const line = block.lines[i];
+      if (line.trim() === '') continue;
+      const wl = measure(line, i) * k;
       const x0 = xFor(wl);
       const y0 = block.top + i * lh + lh * 0.3;
       const y1 = y0 + lh * 0.4;
-      if (!visible(x0, y0, x0 + wl, y1)) return;
+      if (!visible(x0, y0, x0 + wl, y1)) continue;
       bars.polygon([sx(f, x0, y0), sy(f, x0, y0), sx(f, x0 + wl, y0), sy(f, x0 + wl, y0), sx(f, x0 + wl, y1), sy(f, x0 + wl, y1), sx(f, x0, y1), sy(f, x0, y1)]);
-    });
+    }
     ctx.save();
     ctx.globalAlpha *= 0.3;
     ctx.fillStyle = block.color;
@@ -340,17 +414,20 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   ctx.fillStyle = block.color;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  block.lines.forEach((line, i) => {
-    if (line === '') return;
-    const wl = measure(line) * k;
+  for (let i = first; i <= last; i++) {
+    const line = block.lines[i];
+    if (line === '') continue;
+    const wl = measure(line, i) * k;
     const x0 = xFor(wl);
     const top = block.top + i * lh;
-    if (!visible(x0, top, x0 + wl, top + lh)) return;
+    if (!visible(x0, top, x0 + wl, top + lh)) continue;
     const ax = sx(f, x0, top + baseline);
     const ay = sy(f, x0, top + baseline);
+    // Float32 canvas matrix: at > ~1e7 screen px per glyph the anchor is only approximate (documented limitation).
+    if (!allFinite(pr * s * f.cos, pr * s * f.sin, pr * ax, pr * ay)) continue;
     ctx.setTransform(pr * s * f.cos, pr * s * f.sin, -pr * s * f.sin, pr * s * f.cos, pr * ax, pr * ay);
     ctx.fillText(line, 0, 0);
-  });
+  }
   ctx.restore();
 }
 
@@ -399,9 +476,8 @@ function drawShape(ctx: Ctx2D, el: ShapeElement, f: Frame, vp: Viewport, opts: R
     ctx.restore();
   }
   if (!isNote && stroke !== 'transparent' && lw > 0) {
-    const dashed = setStroke(ctx, stroke, lw, el.style.dash);
-    strokePath(ctx, path, dashed);
-    ctx.setLineDash([]);
+    const sp = outlined(lw) ? shapePath(el, f, viewBox(vp.w, vp.h, 8), lw / 2) : path;
+    strokeAt(ctx, sp, stroke, lw, el.style.dash);
   }
 
   if (el.text === '' || el.id === opts.editingId) return;
@@ -454,7 +530,6 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
   const color = resolveColor(el.style.stroke, opts.theme);
   const lw = lineWidthPx(el, f.z);
   if (color === 'transparent' || lw <= 0) return;
-  const view = viewBox(vp.w, vp.h, lw * 2 + 8);
   const pts = el.points;
   const n = Math.floor(pts.length / 2);
   if (n === 0) return;
@@ -472,17 +547,17 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     ctx.globalAlpha *= opts.theme === 'dark' ? 0.6 : 0.4;
     ctx.globalCompositeOperation = opts.theme === 'dark' ? 'screen' : 'multiply';
   }
-  const p = new PathBuilder(view);
   if (same) {
     // Single point: a filled dot the size of the pen.
     const r = lw / 2;
-    p.arc(xs[0], ys[0], r, 0, 0, r, 0, Math.PI * 2).close();
+    const p = new PathBuilder(viewBox(vp.w, vp.h, 8)).arc(xs[0], ys[0], r, 0, 0, r, 0, Math.PI * 2).close();
     ctx.fillStyle = color;
     fillPath(ctx, p);
     ctx.restore();
     return;
   }
   // Smooth quadratic curve through the segment midpoints.
+  const p = strokeBuilder(vp, lw);
   p.moveTo(xs[0], ys[0]);
   if (n === 2) {
     p.lineTo(xs[1], ys[1]);
@@ -493,8 +568,7 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     }
     p.lineTo(xs[n - 1], ys[n - 1]);
   }
-  const dashed = setStroke(ctx, color, lw, el.highlighter ? 'solid' : el.style.dash);
-  strokePath(ctx, p, dashed);
+  strokeAt(ctx, p, color, lw, el.highlighter ? 'solid' : el.style.dash);
   ctx.restore();
 }
 
@@ -529,7 +603,7 @@ function drawLineElement(ctx: Ctx2D, el: LineElement, cam: Camera, vp: Viewport,
   const swz = finite(el.style.strokeWidth) * z;
   // Wings reach at most ~0.48 * headLen + lw / 2 sideways: stays inside renderBounds (5 * strokeWidth).
   const headLen = Math.min(5.5 * swz, Math.max(0.5 * chord, 2 * swz));
-  const view = viewBox(vp.w, vp.h, lw * 2 + headLen + 8);
+  const builder = (): PathBuilder => strokeBuilder(vp, lw, headLen);
 
   // Tangent directions at the ends (pointing outwards).
   const dir = (ax: number, ay: number, bx: number, by: number, fx: number, fy: number): [number, number] | null => {
@@ -555,7 +629,7 @@ function drawLineElement(ctx: Ctx2D, el: LineElement, cam: Camera, vp: Viewport,
   const t0 = speedStart > 0 ? Math.min(0.45, trimFor(headStart) / speedStart) : 0;
   const t1 = speedEnd > 0 ? 1 - Math.min(0.45, trimFor(headEnd) / speedEnd) : 1;
 
-  const shaft = new PathBuilder(view);
+  const shaft = builder();
   const s0x = quadAt(Sx, Cx, Ex, t0);
   const s0y = quadAt(Sy, Cy, Ey, t0);
   const s1x = quadAt(Sx, Cx, Ex, t1);
@@ -565,8 +639,8 @@ function drawLineElement(ctx: Ctx2D, el: LineElement, cam: Camera, vp: Viewport,
   else shaft.lineTo(t1 === 1 ? Ex : s1x, t1 === 1 ? Ey : s1y);
 
   // Heads: open V arrows share the shaft's stroke (one stroke call = no alpha overlap).
-  const heads = new PathBuilder(view);
-  const filled = new PathBuilder(view);
+  const heads = builder();
+  const filled = builder();
   const addHead = (head: string, tx: number, ty: number, d: [number, number] | null): void => {
     if (head === 'none' || !d) return;
     const [dx, dy] = d;
@@ -588,16 +662,15 @@ function drawLineElement(ctx: Ctx2D, el: LineElement, cam: Camera, vp: Viewport,
   addHead(headStart, Sx, Sy, startDir);
   addHead(headEnd, Ex, Ey, endDir);
 
-  const dashed = setStroke(ctx, color, lw, el.style.dash);
+  const dashed = dashPattern(el.style.dash, lw) !== null;
   if (!dashed) shaft.subs.push(...heads.subs);
-  strokePath(ctx, shaft, dashed);
-  ctx.setLineDash([]);
-  if (dashed && heads.subs.length > 0) strokePath(ctx, heads, false);
+  strokeAt(ctx, shaft, color, lw, el.style.dash);
+  if (dashed && heads.subs.length > 0) strokeAt(ctx, heads, color, lw, 'solid');
   if (filled.subs.length > 0) {
     ctx.fillStyle = color;
     fillPath(ctx, filled);
     // Same-width round stroke gives the triangle the soft corners of the rest of the drawing.
-    strokePath(ctx, filled, false);
+    strokeAt(ctx, filled, color, lw, 'solid');
   }
 }
 
@@ -622,12 +695,36 @@ function drawImageGlyph(ctx: Ctx2D, f: Frame, sizePx: number, color: string, bro
   strokePath(ctx, p, false);
 }
 
+/** True when every number is finite (canvas matrices silently misbehave otherwise). */
+function allFinite(...ns: number[]): boolean {
+  for (const n of ns) if (!Number.isFinite(n)) return false;
+  return true;
+}
+
+/**
+ * Images. The bitmap comes from the cache's level of detail for the
+ * on-screen size (rasters: the smallest power-of-two downscale at least as
+ * large as the device px drawn). Source-rect math is in NATURAL px and scaled
+ * to the returned level.
+ *
+ * Precision: far zoomed-in rasters (few visible source pixels, no
+ * smoothing) draw each visible source pixel as a flat rectangle in the
+ * element's rotated frame anchored at the viewport centre, with its edges
+ * computed in float64 and clamped to the viewport, so edges stay exact at any
+ * zoom and rotation. Otherwise the visible source sub-rectangle is drawn with
+ * a transform anchored at its own corner. Known limitation: SVG images (and
+ * text glyphs) magnified so far that a single source px / glyph spans more
+ * than ~1e7 screen px are positioned with float32 canvas precision (edges
+ * may move in steps of a few px); matrices are only checked to be finite.
+ */
 function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, opts: RenderOptions): void {
   const w = finite(el.w);
   const h = finite(el.h);
   if (!(w > 0) || !(h > 0)) return;
   const pr = opts.pixelRatio;
-  const img = opts.images.get(el.assetId);
+  const wantW = w * f.z * pr;
+  const wantH = h * f.z * pr;
+  const img = opts.images.get(el.assetId, Number.isFinite(wantW) && Number.isFinite(wantH) ? { width: wantW, height: wantH } : null);
   if (!img) {
     const theme = CARD[opts.theme] ?? CARD.light;
     const view = viewBox(vp.w, vp.h, 8);
@@ -644,6 +741,9 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   }
   const iw = img.width;
   const ih = img.height;
+  // Source px of the returned bitmap per natural px.
+  const kx = img.sourceWidth / iw;
+  const ky = img.sourceHeight / ih;
   // Matrix image px -> screen: x' = a*ix + c*iy + e, y' = b*ix + d*iy + f.
   const a = (f.ux * w) / iw;
   const b = (f.uy * w) / iw;
@@ -652,7 +752,7 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   const e0 = sx(f, 0, 0);
   const f0 = sy(f, 0, 0);
   const det = a * d - b * c;
-  if (!Number.isFinite(det) || det === 0) return;
+  if (!Number.isFinite(det) || det === 0 || !allFinite(e0, f0, kx, ky)) return;
   // Visible part of the image in source pixel space.
   let minX = Infinity;
   let minY = Infinity;
@@ -680,21 +780,10 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   ctx.imageSmoothingEnabled = vector || mag < 6;
   if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = 'high';
   const unrotated = f.sin === 0 && f.cos > 0;
+  const fullRes = kx === 1 && ky === 1;
 
-  if (unrotated && !vector && !ctx.imageSmoothingEnabled && (i1 - i0) * (j1 - j0) <= 4096) {
-    // Very few source pixels visible: each is one flat colour, so draw it with
-    // destination edges computed in float64 and clamped to the viewport.
-    ctx.setTransform(pr, 0, 0, pr, 0, 0);
-    for (let j = j0; j < j1; j++) {
-      const y0 = Math.max(-2, f0 + d * j);
-      const y1 = Math.min(vp.h + 2, f0 + d * (j + 1));
-      if (!(y1 > y0)) continue;
-      for (let i = i0; i < i1; i++) {
-        const x0 = Math.max(-2, e0 + a * i);
-        const x1 = Math.min(vp.w + 2, e0 + a * (i + 1));
-        if (x1 > x0) ctx.drawImage(img.source, i, j, 1, 1, x0, y0, x1 - x0, y1 - y0);
-      }
-    }
+  if (!vector && !ctx.imageSmoothingEnabled && fullRes && (i1 - i0) * (j1 - j0) <= 4096) {
+    drawSourcePixels(ctx, img.source, f, e0, f0, (f.z * w) / iw, (f.z * h) / ih, iw, ih, vp, pr);
     return;
   }
   const whole = i0 === 0 && j0 === 0 && i1 === iw && j1 === ih;
@@ -707,8 +796,55 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   // Visible sub-rectangle with the transform anchored at its own corner so the translation stays small.
   const tx = e0 + a * i0 + c * j0;
   const ty = f0 + b * i0 + d * j0;
+  if (!allFinite(pr * a, pr * b, pr * c, pr * d, pr * tx, pr * ty)) return;
   ctx.setTransform(pr * a, pr * b, pr * c, pr * d, pr * tx, pr * ty);
-  ctx.drawImage(img.source, i0, j0, i1 - i0, j1 - j0, 0, 0, i1 - i0, j1 - j0);
+  ctx.drawImage(img.source, i0 * kx, j0 * ky, (i1 - i0) * kx, (j1 - j0) * ky, 0, 0, i1 - i0, j1 - j0);
+}
+
+/**
+ * Few visible source pixels, no smoothing: each is one flat colour, drawn as
+ * a rectangle in the element's (rotated) frame anchored at the viewport
+ * centre. Its edges are computed in float64 and clamped to the viewport's
+ * extent in that frame, so every number handed to the canvas is small.
+ * `pa` / `pb` = screen px per source px along the element's x / y axes.
+ */
+function drawSourcePixels(
+  ctx: Ctx2D,
+  source: CanvasImageSource,
+  f: Frame,
+  e0: number,
+  f0: number,
+  pa: number,
+  pb: number,
+  iw: number,
+  ih: number,
+  vp: Viewport,
+  pr: number,
+): void {
+  const ox = vp.w / 2;
+  const oy = vp.h / 2;
+  // Image top-left in the frame (axes: element x / y, origin: viewport centre).
+  const X0 = (e0 - ox) * f.cos + (f0 - oy) * f.sin;
+  const Y0 = -(e0 - ox) * f.sin + (f0 - oy) * f.cos;
+  const R = Math.hypot(vp.w, vp.h) / 2 + 2;
+  if (!allFinite(X0, Y0, pa, pb) || !(pa > 0) || !(pb > 0)) return;
+  const i0 = Math.max(0, Math.floor((-R - X0) / pa));
+  const i1 = Math.min(iw, Math.ceil((R - X0) / pa));
+  const j0 = Math.max(0, Math.floor((-R - Y0) / pb));
+  const j1 = Math.min(ih, Math.ceil((R - Y0) / pb));
+  ctx.setTransform(pr * f.cos, pr * f.sin, -pr * f.sin, pr * f.cos, pr * ox, pr * oy);
+  // Each rect overlaps its right / lower neighbour by one device px (drawn later, on top) so anti-aliased shared edges leave no seams.
+  const overlap = 1 / pr;
+  for (let j = j0; j < j1; j++) {
+    const y0 = Math.max(-R, Y0 + pb * j);
+    const y1 = Math.min(R, Y0 + pb * (j + 1) + (j + 1 < ih ? overlap : 0));
+    if (!(y1 > y0)) continue;
+    for (let i = i0; i < i1; i++) {
+      const x0 = Math.max(-R, X0 + pa * i);
+      const x1 = Math.min(R, X0 + pa * (i + 1) + (i + 1 < iw ? overlap : 0));
+      if (x1 > x0) ctx.drawImage(source, i, j, 1, 1, x0, y0, x1 - x0, y1 - y0);
+    }
+  }
 }
 
 export function formatBytes(bytes: number): string {
@@ -755,15 +891,15 @@ function drawFileElement(ctx: Ctx2D, el: FileElement, f: Frame, vp: Viewport, op
   const pr = opts.pixelRatio;
   // Card layout in "creation px": the card is 240 x 64 at creation zoom.
   const u = h / 64;
-  const hair = Math.min(u * f.z, MAX_LINE_WIDTH);
+  const hair = u * f.z;
   const view = viewBox(vp.w, vp.h, hair * 2 + 8);
 
   const card = new PathBuilder(view);
   roundRect(card, f, 0, 0, w, h, 10 * u);
   ctx.fillStyle = theme.surface;
   fillPath(ctx, card);
-  setStroke(ctx, theme.border, hair, 'solid');
-  strokePath(ctx, card, false);
+  const cardLine = outlined(hair) ? roundRect(strokeBuilder(vp, hair), f, 0, 0, w, h, 10 * u) : card;
+  strokeAt(ctx, cardLine, theme.border, hair, 'solid');
 
   // Document glyph: page with a folded corner.
   const gx = 16 * u;
@@ -771,22 +907,22 @@ function drawFileElement(ctx: Ctx2D, el: FileElement, f: Frame, vp: Viewport, op
   const gw = 28 * u;
   const gh = 38 * u;
   const fold = 9 * u;
-  const page = new PathBuilder(view).polygon([
-    sx(f, gx, gy), sy(f, gx, gy),
-    sx(f, gx + gw - fold, gy), sy(f, gx + gw - fold, gy),
-    sx(f, gx + gw, gy + fold), sy(f, gx + gw, gy + fold),
-    sx(f, gx + gw, gy + gh), sy(f, gx + gw, gy + gh),
-    sx(f, gx, gy + gh), sy(f, gx, gy + gh),
-  ]);
+  const pagePoly = (p: PathBuilder): PathBuilder =>
+    p.polygon([
+      sx(f, gx, gy), sy(f, gx, gy),
+      sx(f, gx + gw - fold, gy), sy(f, gx + gw - fold, gy),
+      sx(f, gx + gw, gy + fold), sy(f, gx + gw, gy + fold),
+      sx(f, gx + gw, gy + gh), sy(f, gx + gw, gy + gh),
+      sx(f, gx, gy + gh), sy(f, gx, gy + gh),
+    ]);
   ctx.fillStyle = theme.tint;
-  fillPath(ctx, page);
-  const foldPath = new PathBuilder(view)
+  fillPath(ctx, pagePoly(new PathBuilder(view)));
+  const pageLw = 1.5 * u * f.z;
+  const pageLine = pagePoly(strokeBuilder(vp, pageLw))
     .moveTo(sx(f, gx + gw - fold, gy), sy(f, gx + gw - fold, gy))
     .lineTo(sx(f, gx + gw - fold, gy + fold), sy(f, gx + gw - fold, gy + fold))
     .lineTo(sx(f, gx + gw, gy + fold), sy(f, gx + gw, gy + fold));
-  page.subs.push(...foldPath.subs);
-  setStroke(ctx, theme.ink2, Math.min(1.5 * u * f.z, MAX_LINE_WIDTH), 'solid');
-  strokePath(ctx, page, false);
+  strokeAt(ctx, pageLine, theme.ink2, pageLw, 'solid');
 
   const ext = fileExtension(el.name);
   if (ext) {
@@ -921,7 +1057,7 @@ export function elementScreenOutline(el: WBElement, camera: Camera, viewport: Vi
  *  - rect: rounded corners with radius min(w, h) * 0.08 capped at 12 * strokeWidth... keep it subtle.
  *  - note: rounded card (radius 0.04 * min(w,h)), soft drop shadow, text in NOTE_TEXT_COLOR.
  *  - dashes: dashed = [4, 3] * strokeWidth, dotted = [0.1, 2.2] * strokeWidth with round caps.
- *  - all strokes use round joins and caps.
+ *  - all strokes use round joins and caps, at their true width at every zoom.
  *  - pen paths: smooth quadratic curve through segment midpoints; single point = filled dot.
  *  - arrowheads: size ~ max(4 * strokeWidth, small minimum relative to strokeWidth), oriented along
  *    the curve tangent at the end; 'arrow' = open V, 'triangle' = filled, 'dot' = filled circle.

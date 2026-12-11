@@ -67,7 +67,37 @@ export function isMac(): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform) || /Mac OS X/.test(navigator.userAgent);
 }
 
-/** Display form of a shortcut from shortcutlist.ts ("Mod+Shift+Z" -> "⌘⇧Z" on mac, "Ctrl+Shift+Z" elsewhere). */
+/** Keys a focused form control (slider, radio, switch, colour input, button) handles itself. */
+const CONTROL_KEYS: ReadonlySet<string> = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' ']);
+
+/**
+ * True when a key pressed on this target belongs to the focused control, not
+ * to the board shortcuts: everything for editable targets (isEditableTarget);
+ * arrows / Home / End / PageUp / PageDown / Space for any form control (input,
+ * button, role=radio/switch/slider, or anything inside a radiogroup); and
+ * Backspace / Delete for non-text inputs (slider, colour picker). Letter
+ * shortcuts and Delete keep working on a focused button.
+ */
+export function keyBelongsToControl(target: EventTarget | null, key: string): boolean {
+  if (isEditableTarget(target)) return true;
+  if (!(target instanceof HTMLElement)) return false;
+  const control =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLButtonElement ||
+    target.closest('[role="radiogroup"], [role="radio"], [role="switch"], [role="slider"]') !== null;
+  if (!control) return false;
+  if (CONTROL_KEYS.has(key)) return true;
+  return target instanceof HTMLInputElement && (key === 'Backspace' || key === 'Delete');
+}
+
+const MAC_SYMBOLS: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃', Enter: '↩', Delete: '⌦', Backspace: '⌫' };
+
+/**
+ * Display form of a shortcut from shortcutlist.ts ("Mod+Shift+Z" -> "⌘⇧Z" on
+ * mac, "Ctrl+Shift+Z" elsewhere). On mac, symbols and single keys run
+ * together, but a word part ("Space", "Drag", "Scroll") gets a space so
+ * "Space+Drag" reads "Space Drag" and "Mod+Scroll" reads "⌘ Scroll".
+ */
 export function formatKeys(keys: string): string {
   const mac = isMac();
   return keys
@@ -76,9 +106,43 @@ export function formatKeys(keys: string): string {
       if (combo === '+') return combo;
       const parts = combo.split('+').map((p, i, all) => (p === '' && i === all.length - 1 ? '+' : p)).filter((p) => p !== '');
       if (!mac) return parts.map((p) => (p === 'Mod' ? 'Ctrl' : p)).join('+');
-      const sym: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃', Enter: '↩', Delete: '⌦', Backspace: '⌫' };
-      return parts.map((p) => sym[p] ?? p).join('');
+      const shown = parts.map((p) => MAC_SYMBOLS[p] ?? p);
+      const isWord = (s: string): boolean => /^[A-Za-z]{2,}$/.test(s);
+      return shown.reduce((acc, p, i) => (i > 0 && (isWord(p) || isWord(shown[i - 1])) ? `${acc} ${p}` : acc + p), '');
     })
     .join(' / ');
 }
 
+/** Screen-px gap kept between framed content and floating chrome. */
+const CHROME_CLEARANCE_PX = 8;
+
+/**
+ * Screen-px part of the viewport not covered by floating chrome: below the
+ * top bars (toolbar, menu, Export), above the bottom bars (zoom cluster, help,
+ * phone toolbar), and right of the open style panel (left card) or above it
+ * (phone bottom sheet). Layout boxes are used for the panel so its pop-in
+ * animation does not shrink it.
+ */
+export function chromeFreeArea(vw: number, vh: number): { x: number; y: number; w: number; h: number } {
+  let top = 0;
+  let bottom = vh;
+  let left = 0;
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('.chrome'))) {
+    if (el.hidden || el.classList.contains('export-bar')) continue;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) continue;
+    if (el.classList.contains('style-panel')) {
+      const panelTop = el.offsetTop;
+      const panelRight = el.offsetLeft + el.offsetWidth;
+      if (panelTop > vh / 2) bottom = Math.min(bottom, panelTop - CHROME_CLEARANCE_PX);
+      else if (panelRight < vw / 2) left = Math.max(left, panelRight + CHROME_CLEARANCE_PX);
+      continue;
+    }
+    // Only bars hugging the top or bottom edge shrink the area vertically.
+    if (r.bottom < vh / 3) top = Math.max(top, r.bottom + CHROME_CLEARANCE_PX);
+    else if (r.top > (vh * 2) / 3) bottom = Math.min(bottom, r.top - CHROME_CLEARANCE_PX);
+  }
+  const area = { x: left, y: top, w: vw - left, h: bottom - top };
+  // On tiny or odd layouts fall back to the whole viewport rather than a sliver.
+  return area.w >= vw / 3 && area.h >= vh / 3 ? area : { x: 0, y: 0, w: vw, h: vh };
+}

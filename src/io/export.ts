@@ -12,7 +12,7 @@ import { MAX_EXPORT_DIMENSION, MAX_EXPORT_PIXELS, THEMES } from '../core/constan
 import { contentBounds } from '../core/elements';
 import { referencedAssetIds } from '../core/serialize';
 import type { Store } from '../core/store';
-import type { Rect, WBElement } from '../core/types';
+import type { Camera, Rect, WBElement } from '../core/types';
 import { renderScene } from '../render/renderer';
 import { downloadBlob, timestampedName } from './download';
 import { MAX_PAGE_PT, MIN_PAGE_PT, imageToPdf } from './pdf';
@@ -33,6 +33,8 @@ const AUTO_CROP_PADDING = 0.04;
 const PT_PER_PX = 0.75;
 
 let baseScale = 1;
+/** The user's camera when export mode was entered; restored by endExport. */
+let savedCamera: Camera | null = null;
 
 /**
  * Automatic crop: contentBounds(elements) grown on every side by 4% of its
@@ -48,7 +50,8 @@ export function autoCrop(elements: readonly WBElement[]): Rect | null {
 
 /**
  * Enter export mode:
- *  1. remember base scale = current camera.z (see exportBaseScale),
+ *  1. remember the camera (endExport restores it exactly) and base scale =
+ *     its zoom (see exportBaseScale),
  *  2. store.setMode('export'),
  *  3. crop = autoCrop(elements), or -- for an empty board -- the visible world
  *     rect inset by 15%,
@@ -56,6 +59,8 @@ export function autoCrop(elements: readonly WBElement[]): Rect | null {
  *     or smaller than 1/4 of it), zoomToRect(crop, 96 px padding).
  */
 export function beginExport(store: Store): void {
+  if (store.mode === 'export') return;
+  savedCamera = store.camera;
   baseScale = store.camera.z;
   store.setMode('export');
   const vp = store.viewport;
@@ -72,14 +77,21 @@ export function beginExport(store: Store): void {
   if (!inside || small) zoomToRect(store, crop, 96);
 }
 
-/** Leave export mode (store.setMode('board')). */
+/**
+ * Leave export mode (cancel or after a successful export): restore the camera
+ * remembered by beginExport, so the user's view is identical before and after
+ * an export session at any zoom depth, then store.setMode('board').
+ */
 export function endExport(store: Store): void {
+  if (store.mode === 'export' && savedCamera) store.setCamera(savedCamera);
+  savedCamera = null;
   store.setMode('board');
 }
 
 /**
  * Pixels per world unit that "1x" means for the current export session: the
- * camera zoom the user was working at when export started.
+ * zoom of the camera remembered when export started (the camera export mode
+ * itself sets is never used, so repeated sessions give the same sizes).
  */
 export function exportBaseScale(): number {
   return baseScale > 0 && Number.isFinite(baseScale) ? baseScale : 1;
@@ -244,7 +256,10 @@ export async function exportAndDownload(app: App, settings: ExportSettings): Pro
     console.error('Export failed', err);
     // Only our own plain Errors carry user-presentable messages; platform errors (RangeError, DOMException) do not.
     const friendly = err instanceof Error && err.name === 'Error' && err.message;
-    app.toast(friendly || 'Export failed. Try a smaller scale or crop.', 'error');
+    // A SecurityError means the browser refused to read back the canvas (an image it treats as cross-origin), not a size problem.
+    const security = err instanceof DOMException && err.name === 'SecurityError';
+    const fallback = security ? 'Export failed: the browser blocked an image in the crop.' : 'Export failed. Try a smaller scale or crop.';
+    app.toast(friendly || fallback, 'error');
     return false;
   }
 }

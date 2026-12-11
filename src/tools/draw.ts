@@ -1,8 +1,18 @@
 /** Creation tools: pen / highlighter, eraser, shapes, lines, text. */
 import { screenToWorld } from '../core/camera';
 import { LINE_HEIGHT } from '../core/constants';
-import { createLine, createPath, createShape, createText, elementOutline, hitTestAll, segmentHitsElement, styleForTool } from '../core/elements';
-import { pointInPolygon, simplifyPoints } from '../core/geometry';
+import {
+  createLine,
+  createPath,
+  createShape,
+  createText,
+  elementContainsPoint,
+  hitTestAll,
+  isErasable,
+  segmentHitsElement,
+  styleForTool,
+} from '../core/elements';
+import { simplifyPoints } from '../core/geometry';
 import type { Store } from '../core/store';
 import type { Point, ShapeElement, Style, ToolId, WBElement } from '../core/types';
 import { CREATE_MIN_PX, HIT_PX, finishCreation, screenDist, tapGesture } from './gesture';
@@ -57,7 +67,7 @@ export function eraserGesture(ctx: ToolContext, p: PointerSample): Gesture {
     const tol = ERASER_PX / store.camera.z;
     let next: Set<string> | null = null;
     for (const el of store.elements) {
-      if (erasing.has(el.id) || !segmentHitsElement(el, a, b, tol)) continue;
+      if (erasing.has(el.id) || !isErasable(el) || !segmentHitsElement(el, a, b, tol)) continue;
       next ??= new Set(erasing);
       next.add(el.id);
     }
@@ -163,16 +173,16 @@ export function isTextEditable(el: WBElement, labelledOnly: boolean): boolean {
 }
 
 /**
- * Topmost rect / ellipse / diamond whose interior contains `world`, even when
- * unfilled (hit testing only finds the outline of those), so text typed
- * "inside" a hollow shape becomes its label.
+ * Topmost unlocked rect / ellipse / diamond whose interior contains `world`,
+ * even when unfilled (hit testing only finds the outline of those), so text
+ * typed "inside" a hollow shape becomes its label.
  */
 export function labelTargetAt(store: Store, world: Point): WBElement | null {
   const els = store.elements;
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
-    if (el.type !== 'rect' && el.type !== 'ellipse' && el.type !== 'diamond') continue;
-    if (pointInPolygon(world, elementOutline(el).points)) return el;
+    if (el.locked || (el.type !== 'rect' && el.type !== 'ellipse' && el.type !== 'diamond')) continue;
+    if (elementContainsPoint(el, world)) return el;
   }
   return null;
 }

@@ -22,7 +22,10 @@
  *    pinch) zoom around the pointer: z *= exp(-deltaY * k) with k chosen so a
  *    mouse wheel notch is ~15-20% (normalise deltaMode lines/pages; clamp
  *    absurd deltas). Always preventDefault (listener must be non-passive).
- *  - Middle-button drag, Space + drag, or the hand tool: pan.
+ *  - Middle-button drag, Space + drag, or the hand tool: pan. Space keeps its
+ *    native meaning (press the button, open the colour picker, type) on text
+ *    fields, open menus / dialogs, and controls focused with the keyboard; a
+ *    button that got focus from a click or tap does not keep it.
  *  - Two touch pointers: pinch-zoom + pan around the midpoint; starting a
  *    pinch cancels a one-finger gesture in progress.
  *  - Safari `gesturestart/gesturechange` pinch: supported when cheap to do.
@@ -32,7 +35,13 @@
  *    hitHandle): resize (Shift = keep aspect, Alt = from centre; text and
  *    images keep aspect by default and Shift frees images), rotate (Shift
  *    snaps to 15 deg), or move a line end / bend point (Shift snaps the end
- *    to 15 deg steps relative to the other end).
+ *    to 15 deg steps relative to the other end). Exception: when the
+ *    selection frame is small on screen (isSmallFrame) a press inside the
+ *    frame -- or, small both ways, on a selected element -- moves the
+ *    selection instead of grabbing a resize handle that covers it.
+ *  - LOCKED elements (BaseElement.locked) are invisible to the pointer:
+ *    never hit, hovered, marquee-selected or text-edited by any tool, and
+ *    never erased. Tools never select them.
  *  - Press on an element (hitTestAll, tolerance 6 px): select it (Shift
  *    toggles membership). Dragging past 3 px moves the whole selection
  *    (Shift constrains to one axis, Alt drags a duplicate instead).
@@ -56,16 +65,21 @@
  *    nothing gets selected.
  *
  * ERASER
- *  - While dragging, every element touched by the swept segment
- *    (segmentHitsElement, tolerance 8 px) joins overlay.erasing; show a short
- *    fading trail in overlay.eraserTrail. On release remove them and commit.
+ *  - Removes DRAWN content only: every erasable element (isErasable: not an
+ *    'image' / 'file' -- uploaded content is deleted with Select + Delete, so
+ *    annotations on a photo or PDF page can be erased on their own -- and not
+ *    locked) touched by the swept segment (segmentHitsElement, tolerance
+ *    8 px) joins overlay.erasing; show a short fading trail in
+ *    overlay.eraserTrail. On release remove them and commit.
  *
  * RECT / ELLIPSE / DIAMOND / NOTE
  *  - Drag to size (Shift = square, Alt = from centre). A drag shorter than 4
  *    px creates nothing -- except the note tool, which then creates a
  *    200 x 200 px note centred on the click.
- *  - After creating: add + commit, select it, and unless store.toolLocked
- *    switch to the select tool. Notes immediately enter text editing.
+ *  - After creating: unless store.toolLocked switch to the select tool and
+ *    select it; add + commit (finishCreation). With a locked tool nothing is
+ *    selected (selection is empty outside the select tool, see store.ts).
+ *    Notes immediately enter text editing.
  *
  * LINE / ARROW
  *  - Drag from start to end (Shift snaps the angle to 15 deg steps). Shorter
@@ -122,6 +136,43 @@ function toolCursor(tool: ToolId): string {
   }
 }
 
+/** Focused UI controls where Space has its own (native) meaning when reached with the keyboard. */
+const SPACE_NATIVE_SELECTOR = [
+  'button',
+  'a[href]',
+  'select',
+  'summary',
+  'input',
+  '[role="button"]',
+  '[role="menuitem"]',
+  '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
+  '[role="option"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="slider"]',
+].join(',');
+
+/** Open menus and dialogs: Space always stays with them. */
+const SPACE_MODAL_SELECTOR = ['dialog', '[role="menu"]', '[role="dialog"]', '[aria-modal="true"]'].join(',');
+
+/**
+ * True when Space on this target belongs to the target (typing, pressing a
+ * button, opening the colour picker), not to panning: editable fields, open
+ * menus / dialogs, and controls that got focus from the keyboard. A chrome
+ * button that only holds focus because it was clicked (`pointerFocused`) does
+ * not keep Space, so Space+drag still pans after clicking a tool. (:focus-visible
+ * cannot tell: pressing Space itself makes the focus "visible".)
+ */
+function spaceIsNative(target: EventTarget | null, pointerFocused: Element | null): boolean {
+  if (isEditable(target)) return true;
+  if (!(target instanceof Element)) return false;
+  if (target.closest(SPACE_MODAL_SELECTOR) !== null) return true;
+  return target.closest(SPACE_NATIVE_SELECTOR) !== null && target !== pointerFocused;
+}
+
 function isEditable(target: EventTarget | null): boolean {
   try {
     return isEditableTarget(target);
@@ -150,6 +201,10 @@ export class ToolController implements ToolsApi {
   private pinch: Pinch | null = null;
   private safariZoom: number | null = null;
   private spaceDown = false;
+  /** A pointer button is down somewhere in the page (focus changes now come from a click / tap). */
+  private pointerPressing = false;
+  /** The element that last got focus from a click / tap (see spaceIsNative). */
+  private pointerFocused: Element | null = null;
   private lastPress: { t: number; screen: Point } | null = null;
   private cursor = '';
   private lastTool: ToolId;
@@ -177,6 +232,13 @@ export class ToolController implements ToolsApi {
     this.listen(canvas, 'gestureend', (e) => this.onSafariGesture(e, 'end'));
     this.listen(window, 'keydown', (e) => this.onKey(e as KeyboardEvent, true));
     this.listen(window, 'keyup', (e) => this.onKey(e as KeyboardEvent, false));
+    // Remember whether focus came from a pointer press, for Space (see spaceIsNative).
+    this.listen(window, 'pointerdown', () => (this.pointerPressing = true), { capture: true });
+    this.listen(window, 'pointerup', () => (this.pointerPressing = false), { capture: true });
+    this.listen(window, 'pointercancel', () => (this.pointerPressing = false), { capture: true });
+    this.listen(window, 'focusin', (e) => {
+      this.pointerFocused = this.pointerPressing && e.target instanceof Element ? e.target : null;
+    }, { capture: true });
     this.listen(window, 'blur', () => {
       this.spaceDown = false;
       this.refreshCursor();
@@ -447,8 +509,10 @@ export class ToolController implements ToolsApi {
 
   private onKey(e: KeyboardEvent, down: boolean): void {
     if (e.code === 'Space' || e.key === ' ') {
-      if (isEditable(e.target)) return;
-      e.preventDefault();
+      const native = spaceIsNative(e.target, this.pointerFocused);
+      // A release always ends panning (even if focus moved onto a control meanwhile).
+      if (native && down) return;
+      if (!native) e.preventDefault();
       if (this.spaceDown !== down) {
         this.spaceDown = down;
         this.refreshCursor();

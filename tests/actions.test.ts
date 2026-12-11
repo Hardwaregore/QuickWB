@@ -6,9 +6,11 @@ import {
   deleteSelection,
   duplicateSelection,
   insertElements,
+  lockSelection,
   nudgeSelection,
   reorderSelection,
   selectAll,
+  unlockElement,
   viewportCenter,
   zoomReset,
   zoomStep,
@@ -301,6 +303,15 @@ describe('camera actions', () => {
     expect(left).toBeGreaterThanOrEqual(64 - 1e-6 - 20); // render bounds may grow by stroke
     expect(left).toBeLessThan(200);
   });
+  it('zoomToFit fits into a given screen area (part of the viewport left free by chrome)', () => {
+    const s = storeWith(rect('a', 0, 0, 10000, 8000));
+    zoomToFit(s, { x: 260, y: 70, w: 740, h: 600 });
+    const b = { x: (0 - s.camera.x) * s.camera.z, y: (0 - s.camera.y) * s.camera.z, w: 10000 * s.camera.z, h: 8000 * s.camera.z };
+    expect(b.x).toBeGreaterThanOrEqual(260);
+    expect(b.y).toBeGreaterThanOrEqual(70);
+    expect(b.x + b.w).toBeLessThanOrEqual(1000);
+    expect(b.y + b.h).toBeLessThanOrEqual(670);
+  });
   it('zoomToFit never zooms in past 100% for small content', () => {
     const s = storeWith(rect('a', 0, 0, 100, 100));
     zoomToFit(s);
@@ -339,5 +350,59 @@ describe('camera actions', () => {
     s.setViewport({ w: 200, h: 100 });
     s.setCamera({ x: 10, y: 20, z: 2 });
     expect(viewportCenter(s)).toEqual({ x: 60, y: 45 });
+  });
+});
+
+describe('lockSelection / unlockElement', () => {
+  it('locks the selection, clears it, one undo step', () => {
+    const s = storeWith(rect('a'), rect('b'));
+    s.setSelection(['a']);
+    lockSelection(s);
+    expect(s.getElement('a')?.locked).toBe(true);
+    expect(s.getElement('b')?.locked).toBeUndefined();
+    expect(s.selection.size).toBe(0);
+    expect(s.hasUncommitted).toBe(false);
+    s.undo();
+    expect(s.getElement('a')?.locked).toBeUndefined();
+    s.redo();
+    expect(s.getElement('a')?.locked).toBe(true);
+    expect(s.selection.size).toBe(0);
+  });
+  it('no-op with an empty selection', () => {
+    const s = storeWith(rect('a'));
+    lockSelection(s);
+    expect(s.canRedo).toBe(false);
+    expect(s.elements[0].locked).toBeUndefined();
+  });
+  it('selectAll and duplicate skip / never produce locked elements', () => {
+    const s = storeWith(rect('a'), { ...rect('b'), locked: true });
+    selectAll(s);
+    expect([...s.selection]).toEqual(['a']);
+    duplicateSelection(s);
+    expect(s.elements).toHaveLength(3);
+    expect(s.elements[2].locked).toBeUndefined();
+  });
+  it('unlockElement removes the flag, selects it in the select tool, commits', () => {
+    const s = storeWith(rect('a'), { ...rect('b'), locked: true });
+    s.setTool('pen');
+    unlockElement(s, 'b');
+    const b = s.getElement('b');
+    expect(b && 'locked' in b).toBe(false);
+    expect(s.tool).toBe('select');
+    expect([...s.selection]).toEqual(['b']);
+    expect(s.hasUncommitted).toBe(false);
+    s.undo();
+    expect(s.getElement('b')?.locked).toBe(true);
+    expect(s.selection.size).toBe(0);
+    s.redo();
+    expect([...s.selection]).toEqual(['b']);
+  });
+  it('unlockElement ignores unknown and unlocked ids', () => {
+    const s = storeWith(rect('a'));
+    unlockElement(s, 'a');
+    unlockElement(s, 'zzz');
+    expect(s.canRedo).toBe(false);
+    expect(s.selection.size).toBe(0);
+    expect(s.tool).toBe('select');
   });
 });

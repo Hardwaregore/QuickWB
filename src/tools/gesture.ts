@@ -42,16 +42,18 @@ export function tapGesture(onUp: (p: PointerSample) => void): Gesture {
 }
 
 /**
- * Add a freshly created element as one undo step; unless the tool is
- * locked, return to the select tool and select it. setTool first: switching
- * to a non-select tool clears the selection.
+ * Add a freshly created element as one undo step; unless the tool is locked,
+ * return to the select tool and select it. The tool and selection are set
+ * BEFORE commit() so the history step records the new element as selected
+ * (undoing a later edit / redoing the creation selects it again). setTool
+ * first: switching to a non-select tool clears the selection. With a locked
+ * tool nothing gets selected (the store keeps the selection empty outside the
+ * select tool), except while `edit` puts the element into text editing.
  */
 export function finishCreation(store: Store, el: WBElement, edit = false): void {
-  store.addElements([el]);
+  const select = !store.toolLocked;
+  if (select) store.setTool('select');
+  store.addElements([el], { select });
   store.commit();
-  if (!store.toolLocked) {
-    store.setTool('select');
-    store.setSelection([el.id]);
-  }
   if (edit) store.setEditing(el.id);
 }

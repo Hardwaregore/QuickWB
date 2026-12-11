@@ -7,7 +7,10 @@
  * fields, wrong point counts, absurd string lengths > 1e6 chars, more than
  * 2e6 path points, invalid colours, ...) and normalise the rest (clamp
  * opacity to 0..1, negative w/h -> abs, rotation of lines -> 0, duplicate ids
- * -> re-id'd).
+ * -> re-id'd, `locked` kept only when literally true).
+ * Element text is the exception to the string limit: text longer than
+ * MAX_TEXT_CHARS (1e6) is TRUNCATED and the element kept, so nothing the
+ * editor can produce is ever dropped on reload.
  */
 import { FILE_FORMAT_VERSION, MAX_ZOOM, MIN_ZOOM } from './constants';
 import type {
@@ -24,6 +27,8 @@ import type {
 } from './types';
 
 const MAX_STRING = 1e6;
+/** Longest element text kept by the sanitiser; longer text is cut to this length. */
+export const MAX_TEXT_CHARS = 1e6;
 const MAX_PATH_POINTS = 2e6;
 /** Far beyond any sane coordinate (zoom reaches 1e12), but safe from overflow in later maths. */
 const MAX_COORD = 1e30;
@@ -113,6 +118,16 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v.length <= MAX_STRING ? v : null;
 }
 
+/** Element text: '' when absent, cut to MAX_TEXT_CHARS (never splitting a surrogate pair), null when not a string. */
+function elementText(v: unknown): string | null {
+  if (v === undefined) return '';
+  if (typeof v !== 'string') return null;
+  if (v.length <= MAX_TEXT_CHARS) return v;
+  const last = v.charCodeAt(MAX_TEXT_CHARS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_TEXT_CHARS - 1 : MAX_TEXT_CHARS;
+  return v.slice(0, end);
+}
+
 function flatPoints(v: unknown, allowed: (n: number) => boolean): number[] | null {
   if (!Array.isArray(v) || v.length > MAX_PATH_POINTS * 2 || !allowed(v.length)) return null;
   const out: number[] = new Array<number>(v.length);
@@ -146,6 +161,7 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
     h: Math.abs(h),
     rotation: rot ?? 0,
     style: sanitizeStyle(get(value, 'style'), FALLBACK_STYLE),
+    ...(get(value, 'locked') === true ? { locked: true as const } : {}),
   };
 
   let el: WBElement | null = null;
@@ -154,13 +170,13 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
     case 'ellipse':
     case 'diamond':
     case 'note': {
-      const text = get(value, 'text') === undefined ? '' : str(get(value, 'text'));
+      const text = elementText(get(value, 'text'));
       if (text === null) return null;
       el = { ...base, type: get(value, 'type') as 'rect' | 'ellipse' | 'diamond' | 'note', text };
       break;
     }
     case 'text': {
-      const text = get(value, 'text') === undefined ? '' : str(get(value, 'text'));
+      const text = elementText(get(value, 'text'));
       if (text === null) return null;
       el = { ...base, type: 'text', text };
       break;
@@ -282,6 +298,55 @@ export function referencedAssetIds(elements: readonly WBElement[]): Set<string> 
   return ids;
 }
 
+/** An asset as stored in .qwb files and clipboard payloads. */
+export interface AssetRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly mime: string;
+  /** base64 of the bytes */
+  readonly data: string;
+}
+
+/** Encode an asset for a .qwb file / clipboard payload. */
+export async function assetToRecord(a: Asset): Promise<AssetRecord> {
+  return { id: a.id, name: a.name, mime: a.mime, data: await toBase64(a.blob) };
+}
+
+/**
+ * Decode UNTRUSTED asset records (see AssetRecord): keeps only well-formed
+ * entries whose id is in `wanted` (first one wins), with valid base64. Mime
+ * types are restricted to a safe list for images; anything else becomes
+ * 'application/octet-stream'. Never throws.
+ */
+export function sanitizeAssetRecords(value: unknown, wanted: ReadonlySet<string>): Asset[] {
+  const assets: Asset[] = [];
+  if (!Array.isArray(value)) return assets;
+  const seen = new Set<string>();
+  try {
+    for (const a of value) {
+      if (!isRec(a)) continue;
+      const id = get(a, 'id');
+      const data = get(a, 'data');
+      if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID || seen.has(id)) continue;
+      if (!wanted.has(id) || typeof data !== 'string') continue;
+      const bytes = fromBase64(data);
+      if (!bytes) continue;
+      const rawMime = get(a, 'mime');
+      const mime =
+        typeof rawMime === 'string' && SAFE_IMAGE_MIMES.has(rawMime.toLowerCase())
+          ? rawMime.toLowerCase()
+          : 'application/octet-stream';
+      const rawName = get(a, 'name');
+      const name = typeof rawName === 'string' && rawName.length <= 1000 && rawName ? rawName : 'file';
+      seen.add(id);
+      assets.push({ id, name, mime, blob: new Blob([bytes], { type: mime }) });
+    }
+  } catch {
+    // Hostile getters: keep what was decoded so far.
+  }
+  return assets;
+}
+
 /**
  * .qwb file format (JSON):
  * {
@@ -312,9 +377,8 @@ export async function serializeBoard(doc: DocumentData, assets: readonly Asset[]
 
 /**
  * Parse a .qwb file. Rejects (throws Error with a user-presentable message)
- * when the file is not JSON or not a QuickWB board; otherwise sanitises.
- * Asset mime types are restricted to a safe list for images; anything else is
- * kept as 'application/octet-stream'.
+ * when the file is not JSON or not a QuickWB board; otherwise sanitises
+ * (assets via sanitizeAssetRecords).
  */
 export async function deserializeBoard(file: Blob): Promise<{ doc: DocumentData; assets: Asset[] }> {
   let parsed: unknown;
@@ -335,29 +399,5 @@ export async function deserializeBoard(file: Blob): Promise<{ doc: DocumentData;
   }
 
   const doc = sanitizeDocument(get(parsed, 'document'));
-  const wanted = referencedAssetIds(doc.elements);
-  const assets: Asset[] = [];
-  const seen = new Set<string>();
-  const rawAssets = get(parsed, 'assets');
-  if (Array.isArray(rawAssets)) {
-    for (const a of rawAssets) {
-      if (!isRec(a)) continue;
-      const id = get(a, 'id');
-      const data = get(a, 'data');
-      if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID || seen.has(id)) continue;
-      if (!wanted.has(id) || typeof data !== 'string') continue;
-      const bytes = fromBase64(data);
-      if (!bytes) continue;
-      const rawMime = get(a, 'mime');
-      const mime =
-        typeof rawMime === 'string' && SAFE_IMAGE_MIMES.has(rawMime.toLowerCase())
-          ? rawMime.toLowerCase()
-          : 'application/octet-stream';
-      const rawName = get(a, 'name');
-      const name = typeof rawName === 'string' && rawName.length <= 1000 && rawName ? rawName : 'file';
-      seen.add(id);
-      assets.push({ id, name, mime, blob: new Blob([bytes], { type: mime }) });
-    }
-  }
-  return { doc, assets };
+  return { doc, assets: sanitizeAssetRecords(get(parsed, 'assets'), referencedAssetIds(doc.elements)) };
 }

@@ -5,14 +5,17 @@ import './io.css';
 import type { App } from '../app';
 import { insertElements, zoomToFit } from '../core/actions';
 import { assetFromBlob } from '../core/assets';
-import { screenToWorld } from '../core/camera';
+import { fitRect, screenToWorld, worldRectToScreen } from '../core/camera';
 import { FILE_EXTENSION } from '../core/constants';
-import { createFile, createImage, createText, styleForTool, translateElement } from '../core/elements';
+import { contentBounds, createFile, createImage, createText, styleForTool, translateElement } from '../core/elements';
 import { deserializeBoard, serializeBoard } from '../core/serialize';
+import type { Store } from '../core/store';
 import type { Point, Style, WBElement } from '../core/types';
 import { measureImage } from '../render/images';
-import { h } from '../ui/dom';
+import { chromeFreeArea, h } from '../ui/dom';
+import { decodeTextBytes } from './decode';
 import { downloadBlob, pickFiles, timestampedName } from './download';
+import { endExport } from './export';
 
 /** Max size of a single imported file (bytes). Larger files are rejected with a toast. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -139,15 +142,16 @@ async function imageBlock(ctx: ImportContext, file: File, mime: string): Promise
 async function textBlock(ctx: ImportContext, file: File): Promise<Block> {
   // UTF-8 uses at most 4 bytes per char, so anything bigger is certainly too long.
   if (file.size > MAX_TEXT_CHARS * 4) return fileCard(ctx, file);
-  let text: string;
+  let decoded: string | null;
   try {
-    text = await file.text();
+    decoded = decodeTextBytes(new Uint8Array(await file.arrayBuffer()));
   } catch {
     ctx.errors.push(`Could not read ${displayName(file)}.`);
     return fileCard(ctx, file);
   }
-  if (text.includes('\0')) return fileCard(ctx, file, 'application/octet-stream');
-  text = text.replace(/\r\n?/g, '\n').replace(/^﻿/, '').replace(/\s+$/, '');
+  // Not text after all: keep the original bytes as a file card.
+  if (decoded === null) return fileCard(ctx, file, 'application/octet-stream');
+  const text = decoded.replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').replace(/\s+$/, '');
   if (text.length === 0 || text.length > MAX_TEXT_CHARS) return fileCard(ctx, file);
   const mono = !PROSE_EXT.has(extOf(file.name)) || (file.type !== '' && !/^text\/(plain|markdown)/.test(file.type));
   const style = styleForTool({ ...ctx.app.store.prefs, ...(mono ? { fontFamily: 'mono' as const } : {}) }, ctx.z, 'text');
@@ -181,6 +185,8 @@ async function pdfBlock(ctx: ImportContext, file: File): Promise<Block> {
   let total = 0;
   try {
     const pdfjs = await loadPdfJs();
+    // pdfjs-dist >= 6 has no eval-based font path any more (the `isEvalSupported` option was removed with it),
+    // so the defaults are the hardened ones. The document is released through the loading task (task.destroy()).
     const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
     try {
       const doc = await task.promise;
@@ -269,11 +275,34 @@ function layoutBlocks(ctx: ImportContext, blocks: readonly Block[]): WBElement[]
   return out;
 }
 
+/** Screen px kept around an imported group that had to be framed. */
+const FRAME_PADDING_PX = 48;
+
+/**
+ * If the just-inserted (selected) group is not fully visible in the part of
+ * the viewport the chrome leaves free (see chromeFreeArea, which includes
+ * the style panel the new selection opens), frame it there: a
+ * zoomToRect-style fit with padding that never zooms IN beyond the current
+ * zoom (it only pans, or zooms out).
+ */
+function frameImported(store: Store): void {
+  const vp = store.viewport;
+  const box = contentBounds(store.selectedElements());
+  if (!box || !(vp.w > 0 && vp.h > 0)) return;
+  const area = chromeFreeArea(vp.w, vp.h);
+  const s = worldRectToScreen(store.camera, box);
+  if (s.x >= area.x && s.y >= area.y && s.x + s.w <= area.x + area.w && s.y + s.h <= area.y + area.h) return;
+  const pad = Math.min(FRAME_PADDING_PX, area.w / 8, area.h / 8);
+  const fit = fitRect(box, { w: area.w, h: area.h }, pad, { maxZoom: store.camera.z });
+  store.setCamera({ x: fit.x - area.x / fit.z, y: fit.y - area.y / fit.z, z: fit.z });
+}
+
 /**
  * Import arbitrary files onto the board, laid out left-to-right (wrapping
  * into rows) and centred on `at` (default: viewport centre); selects them and
  * commits once. Sizes are relative to the current zoom so new things appear
- * at a sensible on-screen size.
+ * at a sensible on-screen size. If the whole group (e.g. stacked PDF pages)
+ * is then not fully visible, the camera frames it (see frameImported).
  *  - Images (png, jpeg, gif, webp, svg, bmp, avif): image element. Natural
  *    size / zoom, scaled down to fit within 60% of the viewport.
  *  - PDF: every page (first 30; toast if truncated) rendered with pdfjs-dist
@@ -281,7 +310,9 @@ function layoutBlocks(ctx: ImportContext, blocks: readonly Block[]): WBElement[]
  *    at ~2x scale to PNG and added as image elements stacked vertically with
  *    a gap. If rendering fails, falls back to a file card.
  *  - Plain text (text/*, .md, .txt, .csv, .json, .log ...) up to 4000 chars: a text element
- *    (mono font for code-like types). Longer ones: file card.
+ *    (mono font for code-like types), decoded by decodeTextBytes (UTF-8, else
+ *    windows-1252 when plausibly Latin). Longer ones, and bytes that do not
+ *    decode as text (binary, Shift_JIS, GBK, cp1251 ...): file card.
  *  - Anything else: file card (createFile) -- the payload is kept as an asset
  *    and can be downloaded again.
  * Shows a toast for rejected / failed files, never throws.
@@ -312,6 +343,10 @@ export async function importFiles(app: App, files: readonly File[], at?: Point):
     if (els.length > 0) {
       const center = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? at : undefined;
       insertElements(store, els, center);
+      // The style panel re-renders for the new selection in a microtask; let it
+      // run first so frameImported can measure the open panel.
+      await Promise.resolve();
+      frameImported(store);
     }
     if (ctx.errors.length > 0) {
       const more = ctx.errors.length > 1 ? ` (+${ctx.errors.length - 1} more)` : '';
@@ -416,7 +451,7 @@ export async function openBoardFile(app: App, file: Blob): Promise<boolean> {
       });
       if (!ok) return false;
     }
-    if (store.mode === 'export') store.setMode('board');
+    endExport(store);
     store.assets.clear();
     for (const a of assets) store.assets.put(a);
     store.loadDocument(doc);

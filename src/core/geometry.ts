@@ -174,6 +174,112 @@ export function pointInPolygon(p: Point, polygon: readonly Point[]): boolean {
   return inside;
 }
 
+// ------------------------------------------------------------- ellipses
+// Exact (zoom-independent) ellipse queries for an axis-aligned ellipse centred
+// on the origin with semi-axes rx, ry > 0. Callers move points into that frame.
+// All math is relative (p / r), so it holds at any scale.
+
+/** (x/rx)^2 + (y/ry)^2: < 1 inside, 1 on the outline, > 1 outside. */
+export function ellipseLevel(p: Point, rx: number, ry: number): number {
+  const u = p.x / rx;
+  const v = p.y / ry;
+  return u * u + v * v;
+}
+
+/** Bisection for Eberly's root (robust; stops when the interval no longer shrinks). */
+function ellipseRoot(r0: number, z0: number, z1: number, g: number): number {
+  const n0 = r0 * z0;
+  let s0 = z1 - 1;
+  let s1 = g < 0 ? 0 : Math.hypot(n0, z1) - 1;
+  let s = 0;
+  for (let i = 0; i < 1100; i++) {
+    s = (s0 + s1) / 2;
+    if (s === s0 || s === s1) break;
+    const a = n0 / (s + r0);
+    const b = z1 / (s + 1);
+    const v = a * a + b * b - 1;
+    if (v > 0) s0 = s;
+    else if (v < 0) s1 = s;
+    else break;
+  }
+  return s;
+}
+
+/**
+ * Euclidean distance from `p` to the OUTLINE of the ellipse (from inside or
+ * outside). D. Eberly, "Distance from a Point to an Ellipse".
+ */
+export function distanceToEllipse(p: Point, rx: number, ry: number): number {
+  // Work in the first quadrant with e0 >= e1.
+  let y0 = Math.abs(p.x);
+  let y1 = Math.abs(p.y);
+  let e0 = rx;
+  let e1 = ry;
+  if (e1 > e0) {
+    [e0, e1] = [e1, e0];
+    [y0, y1] = [y1, y0];
+  }
+  if (y1 > 0) {
+    if (y0 > 0) {
+      const z0 = y0 / e0;
+      const z1 = y1 / e1;
+      const g = z0 * z0 + z1 * z1 - 1;
+      if (g === 0) return 0;
+      const r0 = (e0 / e1) * (e0 / e1);
+      const sbar = ellipseRoot(r0, z0, z1, g);
+      const x0 = (r0 * y0) / (sbar + r0);
+      const x1 = y1 / (sbar + 1);
+      return Math.hypot(x0 - y0, x1 - y1);
+    }
+    return Math.abs(y1 - e1);
+  }
+  const numer0 = e0 * y0;
+  const denom0 = e0 * e0 - e1 * e1;
+  if (numer0 < denom0) {
+    const xde0 = numer0 / denom0;
+    const x0 = e0 * xde0;
+    const x1 = e1 * Math.sqrt(Math.max(0, 1 - xde0 * xde0));
+    return Math.hypot(x0 - y0, x1);
+  }
+  return Math.abs(y0 - e0);
+}
+
+/**
+ * Distance between segment a-b and the ellipse OUTLINE (0 when the segment
+ * crosses or touches it). `filled`: the interior counts too, so a segment
+ * inside the ellipse is at distance 0.
+ */
+export function segmentEllipseDistance(a: Point, b: Point, rx: number, ry: number, filled: boolean): number {
+  const ux = a.x / rx;
+  const uy = a.y / ry;
+  const du = (b.x - a.x) / rx;
+  const dv = (b.y - a.y) / ry;
+  // level(t) - 1 along the segment is the convex quadratic A t^2 + B t + C.
+  const A = du * du + dv * dv;
+  const B = 2 * (ux * du + uy * dv);
+  const C = ux * ux + uy * uy - 1;
+  const at = (t: number): number => (A * t + B) * t + C;
+  const tMin = A > 0 ? Math.max(0, Math.min(1, -B / (2 * A))) : 0;
+  const minF = Math.min(at(0), at(1), at(tMin));
+  const maxF = Math.max(at(0), at(1));
+  if (minF <= 0 && (filled || maxF >= 0)) return 0;
+  if (maxF < 0) {
+    // Fully inside: distance to the boundary is concave there, so an end is closest.
+    return Math.min(distanceToEllipse(a, rx, ry), distanceToEllipse(b, rx, ry));
+  }
+  // Fully outside a convex region: the distance is convex along the segment.
+  const d = (t: number): number => distanceToEllipse({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, rx, ry);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 80 && hi - lo > 1e-15; i++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    if (d(m1) <= d(m2)) hi = m2;
+    else lo = m1;
+  }
+  return Math.min(d(0), d(1), d((lo + hi) / 2));
+}
+
 /** Ramer-Douglas-Peucker simplification. `tolerance` is in the same units as the points. */
 export function simplifyPoints(points: readonly Point[], tolerance: number): Point[] {
   if (points.length <= 2 || !(tolerance > 0)) return points.slice();

@@ -14,6 +14,11 @@ export const HANDLE_HIT_RADIUS = 10;
 
 /** Below this many screen px on a side, the edge handles of that axis are hidden. */
 const MIN_EDGE_HANDLE_PX = 40;
+/**
+ * Below this many screen px on a side, the corner handles' grab circles cover
+ * most of the frame across that side (2 * HANDLE_HIT_RADIUS plus a margin).
+ */
+export const SMALL_FRAME_PX = 2 * HANDLE_HIT_RADIUS + 8;
 
 const RESIZE_HANDLES: readonly HandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
@@ -65,22 +70,29 @@ function resizeCursor(dx: number, dy: number, rotation: number): string {
 /**
  * Resize + rotate handles for a frame, in screen space.
  * Returns the 8 resize handles and 'rotate' (placed ROTATE_HANDLE_OFFSET px
- * outside the top edge centre, following the frame rotation). When the frame
- * is small on screen (< 40 px on a side) the edge handles ('n','e','s','w')
- * on that axis are omitted so the corners stay usable. Cursors account for
- * rotation (e.g. 'nwse-resize', 'ns-resize', 'grab' for rotate).
+ * outside the top edge centre, following the frame rotation). Omitted:
+ *  - the edge handles ('n','e','s','w') along a side shorter than 40 px on
+ *    screen, so the corners stay usable;
+ *  - edge handles that would only resize a zero extent ('n'/'s' of a
+ *    zero-height frame, 'e'/'w' of a zero-width one): they do nothing and sit
+ *    on the element, in the way of moving it;
+ *  - all resize handles when the whole frame is under HANDLE_HIT_RADIUS px
+ *    on screen (e.g. a pen dot): they would cover the element. Zoom in to
+ *    resize it.
+ * Cursors account for rotation (e.g. 'nwse-resize', 'ns-resize', 'grab' for rotate).
  */
 export function frameHandles(frame: SelectionFrame, camera: Camera): Handle[] {
   const sw = frame.w * camera.z;
   const sh = frame.h * camera.z;
   const handles: Handle[] = [];
-  for (const id of RESIZE_HANDLES) {
+  const tiny = !(Math.max(sw, sh) >= HANDLE_HIT_RADIUS);
+  for (const id of tiny ? [] : RESIZE_HANDLES) {
     const dir = handleDirection(id);
     if (!dir) continue;
     const [hx, hy] = dir;
     // n/s sit on the horizontal edges (crowd the corners when the frame is narrow), e/w on the vertical ones.
-    if (hx === 0 && sw < MIN_EDGE_HANDLE_PX) continue;
-    if (hy === 0 && sh < MIN_EDGE_HANDLE_PX) continue;
+    if (hx === 0 && (sw < MIN_EDGE_HANDLE_PX || frame.h === 0)) continue;
+    if (hy === 0 && (sh < MIN_EDGE_HANDLE_PX || frame.w === 0)) continue;
     const s = worldToScreen(camera, framePoint(frame, (hx * frame.w) / 2, (hy * frame.h) / 2));
     handles.push({ id, x: s.x, y: s.y, cursor: resizeCursor(hx, hy, frame.rotation) });
   }
@@ -88,6 +100,16 @@ export function frameHandles(frame: SelectionFrame, camera: Camera): Handle[] {
   const off = rotatePoint({ x: 0, y: -ROTATE_HANDLE_OFFSET }, { x: 0, y: 0 }, frame.rotation);
   handles.push({ id: 'rotate', x: top.x + off.x, y: top.y + off.y, cursor: 'grab' });
   return handles;
+}
+
+/**
+ * True when a side of the frame is under SMALL_FRAME_PX on screen, so its
+ * resize handles cover much of it. The select tool then lets a press on the
+ * selection's body win over a resize handle (see tools/select.ts), so small
+ * elements are moved rather than resized; handles stay grabbable from outside.
+ */
+export function isSmallFrame(frame: SelectionFrame, camera: Camera): boolean {
+  return Math.min(frame.w * camera.z, frame.h * camera.z) < SMALL_FRAME_PX;
 }
 
 /** Handles for a single selected line: 'start', 'end' and 'mid' (bend). */

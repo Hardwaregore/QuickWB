@@ -410,3 +410,66 @@ describe('Store UI state', () => {
     expect(s.toolLocked).toBe(true);
   });
 });
+
+describe('Store selection invariant (empty unless the select tool, except the edited element)', () => {
+  it('undo / redo in a creation tool restore no selection', () => {
+    const s = new Store();
+    s.addElements([rect('a')], { select: true });
+    s.commit();
+    s.updateElements([rect('a', 5)]);
+    s.commit(); // snapshot with 'a' selected
+    s.setTool('pen');
+    s.addElements([rect('p')]);
+    s.commit();
+    s.undo();
+    expect(s.tool).toBe('pen');
+    expect(s.selection.size).toBe(0);
+    s.undo();
+    expect(s.selection.size).toBe(0);
+    s.redo();
+    expect(s.selection.size).toBe(0);
+    s.setTool('select');
+    s.undo();
+    expect([...s.selection]).toEqual(['a']);
+  });
+  it('setSelection / addElements({select}) select nothing outside the select tool', () => {
+    const s = new Store();
+    s.addElements([rect('a')]);
+    s.setTool('rect');
+    s.setSelection(['a']);
+    expect(s.selection.size).toBe(0);
+    s.addElements([rect('b')], { select: true });
+    expect(s.selection.size).toBe(0);
+  });
+  it('the edited element stays selected while editing in a locked text tool; ending clears it', () => {
+    const s = new Store();
+    s.setTool('text');
+    s.addElements([rect('t')]);
+    s.setEditing('t');
+    expect([...s.selection]).toEqual(['t']);
+    s.setSelection(['t', 'x']);
+    expect([...s.selection]).toEqual(['t']);
+    s.commit();
+    const seen: ChangeKind[][] = [];
+    s.subscribe((c) => seen.push([...c]));
+    s.setEditing(null);
+    expect(s.selection.size).toBe(0);
+    expect(seen).toEqual([expect.arrayContaining(['editing', 'selection'])]);
+  });
+  it('ending editing in the select tool keeps the selection', () => {
+    const s = new Store();
+    s.addElements([rect('t')]);
+    s.setEditing('t');
+    s.setEditing(null);
+    expect([...s.selection]).toEqual(['t']);
+  });
+  it('removing the edited element outside the select tool clears the selection', () => {
+    const s = new Store();
+    s.setTool('note');
+    s.addElements([rect('n')]);
+    s.setEditing('n');
+    s.removeElements(['n']);
+    expect(s.editingId).toBeNull();
+    expect(s.selection.size).toBe(0);
+  });
+});

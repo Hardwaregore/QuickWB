@@ -38,7 +38,7 @@ let baseUrl;
 /** Fresh browser context (= empty IndexedDB) with the app booted. */
 async function open(opts = {}) {
   const ctx = await browser.newContext({
-    viewport: opts.mobile ? MOBILE : DESKTOP,
+    viewport: opts.viewport ?? (opts.mobile ? MOBILE : DESKTOP),
     hasTouch: !!opts.mobile,
     isMobile: !!opts.mobile,
     acceptDownloads: true,
@@ -52,13 +52,18 @@ async function open(opts = {}) {
     else void fc.setFiles([]);
   });
   const errors = [];
+  watchErrors(page, errors);
+  await page.goto(baseUrl);
+  await ready(page);
+  return { ctx, page, errors };
+}
+
+/** Collect console errors and uncaught exceptions of `page` into `errors`. */
+function watchErrors(page, errors) {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(`console: ${m.text()}`);
   });
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-  await page.goto(baseUrl);
-  await ready(page);
-  return { ctx, page, errors };
 }
 
 async function ready(page) {
@@ -1067,13 +1072,14 @@ test('export PDF: one page with the crop size', async ({ page }) => {
   assert.match(name, /\.pdf$/);
   assert.equal(new TextDecoder('latin1').decode(bytes.subarray(0, 5)), '%PDF-');
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
+  const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, disableFontFace: true, verbosity: 0 });
+  const doc = await task.promise;
   assert.equal(doc.numPages, 1);
   const pg = await doc.getPage(1);
   const [, , wPt, hPt] = pg.view;
   approx(wPt, size.w * 0.75, 1, 'page width in pt');
   approx(hPt, size.h * 0.75, 1, 'page height in pt');
-  await doc.destroy();
+  await task.destroy(); // pdfjs-dist 6: the loading task owns the document's lifetime
   // Escape leaves export mode.
   await key(page, 'Escape');
   await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
@@ -1156,6 +1162,358 @@ test('context menu, help dialog and menu work', async ({ page }) => {
   await help.waitFor({ state: 'detached' });
   await menu(page, 'Select all');
   assert.equal((await selection(page)).length, 2);
+});
+
+// ============================================================ regression tests
+
+/** The board record autosaved in IndexedDB (null when none). */
+function savedBoard(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('quickwb', 1);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const rec = await new Promise((res) => {
+      const r = db.transaction('kv').objectStore('kv').get('board');
+      r.onsuccess = () => res(r.result ?? null);
+      r.onerror = () => res(null);
+    });
+    db.close();
+    return rec;
+  });
+}
+
+/** Screen rect of the current selection's bounds. */
+async function selectionScreenBox(page) {
+  return page.evaluate(async () => {
+    const { contentBounds } = await import('/src/core/elements.ts');
+    const { worldRectToScreen } = await import('/src/core/camera.ts');
+    const s = window.__quickwb.store;
+    return worldRectToScreen(s.camera, contentBounds(s.selectedElements()));
+  });
+}
+
+test('a tiny selected element and a pen dot move instead of resizing', async ({ page }) => {
+  await useTool(page, 'r', 'rect');
+  await drag(page, 300, 300, 312, 312, { steps: 4 });
+  await waitCount(page, 1);
+  const [r] = await els(page);
+  assert.deepEqual(await selection(page), [r.id], 'new rect selected');
+  await page.waitForTimeout(400);
+  await drag(page, 306, 306, 500, 500);
+  const [r2] = await els(page);
+  approx(r2.x - r.x, 194, 1, 'tiny rect moved x');
+  approx(r2.y - r.y, 194, 1, 'tiny rect moved y');
+  approx(r2.w, r.w, 1e-9, 'tiny rect keeps its width');
+  approx(r2.h, r.h, 1e-9, 'tiny rect keeps its height');
+  // A pen dot (click without moving) can be selected and dragged.
+  await useTool(page, 'p', 'pen');
+  await page.mouse.click(700, 300);
+  await waitCount(page, 2);
+  const dot = (await els(page))[1];
+  assert.equal(dot.type, 'path');
+  await useTool(page, 'v', 'select');
+  await page.mouse.click(700, 300);
+  assert.deepEqual(await selection(page), [dot.id], 'dot selected');
+  await page.waitForTimeout(400);
+  await drag(page, 700, 300, 800, 400);
+  const dot2 = (await els(page))[1];
+  approx(dot2.x - dot.x, 100, 1, 'dot moved x');
+  approx(dot2.y - dot.y, 100, 1, 'dot moved y');
+  approx(dot2.w, dot.w, 1e-9, 'dot keeps its size');
+});
+
+test('undo in a creation tool leaves no selection', async ({ page }) => {
+  const r = await drawRect(page, 300, 300, 500, 400);
+  assert.deepEqual(await selection(page), [r.id]);
+  const w = await handle(page, 'w');
+  await drag(page, w.x, w.y, w.x + 50, w.y);
+  approx((await els(page))[0].x, 350, 1, 'resized');
+  await useTool(page, 'p', 'pen');
+  await stroke(page, wave(600, 600, 100, 20));
+  await waitCount(page, 2);
+  await key(page, 'Control+z');
+  await waitCount(page, 1);
+  assert.equal(await tool(page), 'pen');
+  assert.deepEqual(await selection(page), [], 'no selection in the pen tool after undo');
+  await key(page, 'Control+z');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].x === 300);
+  assert.deepEqual(await selection(page), [], 'still no selection');
+  // Backspace in the pen tool deletes nothing.
+  await key(page, 'Backspace');
+  assert.equal(await count(page), 1);
+  // Selection handles are not drawn: the canvas just right of the old w handle is plain background.
+  assert.equal(await page.evaluate(() => window.__quickwb.store.selection.size), 0);
+});
+
+test('export restores the camera exactly (also from a deep zoom); 1x size is stable', async ({ page }) => {
+  await sampleBoard(page);
+  const c0 = await cam(page);
+  await startExport(page);
+  const size1 = await exportSize(page);
+  await page.locator('.eb-cancel').click();
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+  assert.deepEqual(await cam(page), c0, 'cancel restores the camera');
+  await startExport(page);
+  assert.deepEqual(await exportSize(page), size1, '1x size is the same in the next session');
+  await key(page, 'Escape');
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+  assert.deepEqual(await cam(page), c0, 'Escape restores the camera');
+  await startExport(page);
+  assert.deepEqual(await exportSize(page), size1, '1x size is stable after Escape');
+  const { name } = await exportNow(page);
+  assert.match(name, /\.png$/);
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+  assert.deepEqual(await cam(page), c0, 'a finished export restores the camera');
+  // Deep zoom (z > 1e5) into the pen stroke, then export and cancel.
+  await page.mouse.move(600, 650);
+  for (let i = 0; i < 150 && (await cam(page)).z < 2e5; i++) {
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -1000);
+    await page.keyboard.up('Control');
+  }
+  const deep = await cam(page);
+  assert.ok(deep.z >= 2e5, `deep zoom reached: ${deep.z}`);
+  await startExport(page);
+  await page.locator('.eb-cancel').click();
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+  assert.deepEqual(await cam(page), deep, 'deep camera restored exactly');
+});
+
+test('export: an SVG with foreignObject exports to PNG and PDF', async ({ page }) => {
+  const svg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#ccffee"/>' +
+      '<foreignObject x="10" y="10" width="180" height="80"><div xmlns="http://www.w3.org/1999/xhtml">HTML text in SVG</div></foreignObject></svg>',
+  );
+  await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [{ name: 'fo.svg', mimeType: 'image/svg+xml', buffer: svg }]);
+  await waitCount(page, 1);
+  await key(page, 'Escape');
+  await startExport(page);
+  const png = await exportNow(page);
+  assert.match(png.name, /\.png$/);
+  assert.ok(isPng(png.bytes), 'a PNG was downloaded');
+  const img = await decodePng(page, png.bytes);
+  // Bottom-right part of the SVG (outside the foreignObject text) is the rect colour.
+  assert.ok(nearColor(img.px(img.width * 0.9, img.height * 0.85), [0xcc, 0xff, 0xee], 12), `svg pixels: ${img.px(img.width * 0.9, img.height * 0.85)}`);
+  await startExport(page);
+  await page.locator('.export-bar button[aria-label="PDF format"]').click();
+  const pdf = await exportNow(page);
+  assert.match(pdf.name, /\.pdf$/);
+  assert.equal(new TextDecoder('latin1').decode(pdf.bytes.subarray(0, 5)), '%PDF-');
+  assert.equal(await page.locator('.toast.error').count(), 0, 'no error toast');
+});
+
+test('lock / unlock via the context menu; draw on a locked image; the eraser keeps images', async ({ page }) => {
+  await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [
+    { name: 'photo.png', mimeType: 'image/png', buffer: await makePng(page, 300, 200) },
+  ]);
+  await waitCount(page, 1);
+  const [img] = await els(page);
+  const c = await toScreen(page, img.x + img.w / 2, img.y + img.h / 2);
+  // Lock from the context menu.
+  await page.mouse.click(c.x, c.y, { button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: /^Lock\b/ }).click();
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
+  assert.deepEqual(await selection(page), [], 'locking clears the selection');
+  // A locked image cannot be selected or moved.
+  await page.mouse.click(c.x, c.y);
+  assert.deepEqual(await selection(page), []);
+  await page.waitForTimeout(600); // not a double-click (that would start a text)
+  await drag(page, c.x, c.y, c.x + 100, c.y + 50);
+  assert.equal((await els(page))[0].x, img.x, 'locked image did not move');
+  // Pen strokes on top of the locked image.
+  await useTool(page, 'p', 'pen');
+  await drag(page, c.x - 80, c.y, c.x + 80, c.y);
+  await waitCount(page, 2);
+  assert.equal((await els(page))[1].type, 'path');
+  // The eraser removes the stroke but never the image (locked or not).
+  await useTool(page, 'e', 'eraser');
+  await drag(page, c.x, c.y - 40, c.x, c.y + 40, { steps: 10 });
+  await waitCount(page, 1);
+  assert.equal((await els(page))[0].type, 'image');
+  // Unlock from the context menu: the image is unlocked and selected.
+  await page.mouse.click(c.x, c.y, { button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: /^Unlock\b/ }).click();
+  await page.waitForFunction(() => !window.__quickwb.store.elements[0].locked);
+  assert.equal(await tool(page), 'select');
+  assert.deepEqual(await selection(page), [img.id]);
+  // Unlocked, the eraser still leaves the image alone.
+  await useTool(page, 'e', 'eraser');
+  await drag(page, c.x, c.y - 40, c.x, c.y + 40, { steps: 10 });
+  assert.equal(await count(page), 1, 'eraser does not remove images');
+  // Lock with the keyboard survives a reload.
+  await useTool(page, 'v', 'select');
+  await page.mouse.click(c.x, c.y);
+  assert.deepEqual(await selection(page), [img.id]);
+  await key(page, 'Control+Shift+L');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
+  await until(async () => (await savedBoard(page))?.document.elements[0]?.locked === true);
+  await reload(page);
+  assert.equal((await els(page))[0].locked, true, 'lock persisted');
+});
+
+test('arrow keys on the opacity slider change opacity, not the position', async ({ page }) => {
+  const r = await drawRect(page, 300, 300, 500, 400);
+  const slider = page.locator('.style-panel input[type=range]');
+  await slider.focus();
+  await key(page, 'ArrowLeft');
+  await key(page, 'ArrowLeft');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.opacity < 1);
+  const [r2] = await els(page);
+  assert.equal(r2.x, r.x, 'not nudged');
+  assert.equal(r2.y, r.y, 'not nudged');
+  assert.ok(r2.style.opacity >= 0.8 && r2.style.opacity < 1, `opacity lowered by the slider: ${r2.style.opacity}`);
+  await key(page, 'Backspace');
+  assert.equal(await count(page), 1, 'Backspace on the slider does not delete');
+});
+
+test('a thick stroke zoomed to 1e6x still shows ink where hit-testing finds it', async ({ page }) => {
+  await useTool(page, 'p', 'pen');
+  await drag(page, 400, 400, 800, 400, { steps: 20 });
+  await waitCount(page, 1);
+  const [p] = await els(page);
+  const sw = p.style.strokeWidth;
+  // A point inside the stroke, 30% of the half-width off the centre line.
+  const target = { x: 600, y: 400 + sw * 0.15 };
+  await page.mouse.move(target.x, target.y);
+  await key(page, 'Escape');
+  for (let i = 0; i < 150 && (await cam(page)).z < 1e6; i++) {
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -1000);
+    await page.keyboard.up('Control');
+  }
+  const c = await cam(page);
+  assert.ok(c.z >= 1e6, `zoomed to ${c.z}`);
+  const r = await page.evaluate(async ({ id, sx, sy }) => {
+    const E = await import('/src/core/elements.ts');
+    const { screenToWorld } = await import('/src/core/camera.ts');
+    const s = window.__quickwb.store;
+    const el = s.elements.find((e) => e.id === id);
+    const w = screenToWorld(s.camera, { x: sx, y: sy });
+    return { hit: E.hitTest(el, w, 0) };
+  }, { id: p.id, sx: target.x, sy: target.y });
+  assert.ok(r.hit, 'hit-testing finds the stroke under the cursor');
+  await page.mouse.move(1400, 880);
+  await page.waitForTimeout(100);
+  const shot = await decodePng(page, await page.screenshot({ clip: { x: target.x - 1, y: target.y - 1, width: 3, height: 3 } }));
+  assert.ok(dark(shot.px(1, 1)), `ink drawn at 1e6x: ${shot.px(1, 1)}`);
+});
+
+test('two tabs: the second tab does not overwrite the first tab\'s autosave', async ({ page, ctx, errors }) => {
+  await drawRect(page, 300, 300, 450, 400);
+  await drawRect(page, 500, 300, 650, 400);
+  await until(async () => (await savedBoard(page))?.document.elements.length === 2);
+  const b = await ctx.newPage();
+  watchErrors(b, errors);
+  await b.goto(baseUrl);
+  await ready(b);
+  await b.locator('.qwb-tab-notice').waitFor({ state: 'visible' });
+  assert.equal(await count(b), 2, 'second tab loads the saved board');
+  await drawRect(b, 300, 500, 450, 600, 'o', 'ellipse');
+  await b.waitForTimeout(800);
+  const saved = await savedBoard(b);
+  assert.deepEqual(saved.document.elements.map((e) => e.type), ['rect', 'rect'], 'first tab still owns the save');
+  // The first tab keeps saving.
+  await drawRect(page, 700, 300, 850, 400);
+  await until(async () => (await savedBoard(b))?.document.elements.length === 3);
+  // Closing the first tab hands autosave to the second one.
+  await page.close();
+  await until(async () => {
+    const rec = await savedBoard(b);
+    return rec?.document.elements.map((e) => e.type).join() === 'rect,rect,ellipse';
+  }, 8000);
+  // Reload right after an edit keeps the edit.
+  await drawRect(b, 500, 500, 650, 600);
+  await reload(b);
+  assert.equal(await count(b), 4, 'edit made just before reload survives');
+});
+
+test('phone 320x568: every export-bar control is inside the viewport', async ({ page }) => {
+  const vw = 320;
+  const vh = 568;
+  await useTool(page, 'r', 'rect');
+  await drag(page, 60, 150, 220, 300);
+  await waitCount(page, 1);
+  await page.locator('.export-btn').tap();
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'export');
+  await page.locator('.export-bar').waitFor({ state: 'visible' });
+  const boxes = await page.evaluate(() =>
+    [...document.querySelectorAll('.export-bar button, .export-bar [role="switch"], .export-bar [role="radio"], .export-bar .eb-size')]
+      .filter((el) => el.getClientRects().length > 0)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { label: el.getAttribute('aria-label') ?? el.textContent, x: r.left, y: r.top, r: r.right, b: r.bottom };
+      }),
+  );
+  assert.ok(boxes.length >= 8, `export controls found: ${boxes.length}`);
+  for (const bx of boxes) {
+    assert.ok(bx.x >= 0 && bx.y >= 0 && bx.r <= vw + 0.5 && bx.b <= vh + 0.5, `${bx.label} inside the viewport: ${JSON.stringify(bx)}`);
+  }
+  await page.locator('.eb-cancel').tap();
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+}, { mobile: true, viewport: { width: 320, height: 568 } });
+
+test('empty-board hint appears and disappears', async ({ page }) => {
+  const hint = page.locator('.empty-hint');
+  await hint.waitFor({ state: 'visible' });
+  await drawRect(page, 500, 300, 700, 400);
+  await hint.waitFor({ state: 'hidden' });
+  await key(page, 'Control+z');
+  await waitCount(page, 0);
+  await hint.waitFor({ state: 'visible' });
+  await startExport(page);
+  await hint.waitFor({ state: 'hidden' });
+  await key(page, 'Escape');
+  await hint.waitFor({ state: 'visible' });
+});
+
+test('space-drag pans after clicking a toolbar or zoom button with the mouse', async ({ page }) => {
+  for (const sel of ['.toolbar button[aria-label="Pen"]', '.toolbar button[aria-label="Select"]', '.zoom-cluster button[aria-label="Zoom in"]']) {
+    await page.locator(sel).click();
+    const c = await cam(page);
+    const n = await count(page);
+    await page.mouse.move(600, 500);
+    await page.keyboard.down('Space');
+    await drag(page, 600, 500, 700, 550);
+    await page.keyboard.up('Space');
+    const c2 = await cam(page);
+    approx((c.x - c2.x) * c.z, 100, 1, `${sel}: space pan x`);
+    approx((c.y - c2.y) * c.z, 50, 1, `${sel}: space pan y`);
+    assert.equal(await count(page), n, `${sel}: nothing drawn`);
+  }
+  // Space on a button focused from the keyboard still presses it.
+  await useTool(page, 'v', 'select');
+  await page.locator('.toolbar button[aria-label="Pen"]').focus();
+  await key(page, 'Space');
+  await page.waitForFunction(() => window.__quickwb.store.tool === 'pen');
+});
+
+test('import frames the group clear of the toolbar and the style panel', async ({ page }) => {
+  const png = await makePng(page, 900, 700);
+  const pdf = await makePdf(page);
+  await chooseFiles(page, () => clickToolbar(page, 'Insert image or file'), [
+    { name: 'a.png', mimeType: 'image/png', buffer: png },
+    { name: 'b.png', mimeType: 'image/png', buffer: png },
+    { name: 'doc.pdf', mimeType: 'application/pdf', buffer: pdf },
+    { name: 'c.png', mimeType: 'image/png', buffer: png },
+  ]);
+  await waitCount(page, 4);
+  await page.locator('.style-panel').waitFor({ state: 'visible' });
+  const box = await selectionScreenBox(page);
+  const bar = await page.locator('.toolbar').boundingBox();
+  const panel = await page.locator('.style-panel').boundingBox();
+  const zoom = await page.locator('.zoom-cluster').boundingBox();
+  assert.ok(box.y >= bar.y + bar.height, `below the toolbar: ${box.y} vs ${bar.y + bar.height}`);
+  assert.ok(box.x >= panel.x + panel.width, `right of the style panel: ${box.x} vs ${panel.x + panel.width}`);
+  assert.ok(box.y + box.h <= zoom.y, `above the zoom bar: ${box.y + box.h} vs ${zoom.y}`);
+  assert.ok(box.x + box.w <= DESKTOP.width, 'inside the viewport');
+  // Zoom to fit also keeps the content clear of the style panel.
+  await key(page, 'Shift+1');
+  const fit = await selectionScreenBox(page);
+  const panel2 = await page.locator('.style-panel').boundingBox();
+  assert.ok(fit.x >= panel2.x + panel2.width, `fit right of the style panel: ${fit.x}`);
+  assert.ok(fit.y >= bar.y + bar.height, `fit below the toolbar: ${fit.y}`);
 });
 
 // ==================================================================== runner

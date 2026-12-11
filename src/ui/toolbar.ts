@@ -9,10 +9,12 @@
  * arrow/line. The active tool is highlighted; reflects store.tool and
  * store.toolLocked live. Each button has a tooltip with its shortcut and an
  * aria-label; the toolbar has role="toolbar". Hidden in export mode.
+ * Also mounts the empty-board hint (emptyhint.ts), which points at it.
  */
 import type { App } from '../app';
 import type { ToolId } from '../core/types';
 import { h } from './dom';
+import { mountEmptyHint } from './emptyhint';
 import { icon, type IconName } from './icons';
 import { TOOL_KEYS, TOOL_LABELS } from './shortcutlist';
 import { iconButton, setButtonIcon, setTip, type TipPos } from './widgets';
@@ -113,6 +115,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     lockBtn,
   );
   root.append(bar);
+  mountEmptyHint(app, root);
 
   // Only rendered buttons (the lock button is hidden on narrow screens).
   const allButtons = (): HTMLButtonElement[] =>

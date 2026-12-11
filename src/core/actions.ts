@@ -4,7 +4,7 @@
  * Owner: store agent.
  */
 import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
-import { cloneElement, contentBounds, elementsAABB, relayout, translateElement } from './elements';
+import { cloneElement, contentBounds, elementsAABB, relayout, translateElement, withoutLock } from './elements';
 import type { Store } from './store';
 import type { Point, Rect, Style, WBElement } from './types';
 
@@ -30,10 +30,10 @@ export function duplicateSelection(store: Store): void {
   );
   store.commit();
 }
-/** Select every element (switches to the select tool). */
+/** Select every unlocked element (switches to the select tool). */
 export function selectAll(store: Store): void {
   store.setTool('select');
-  store.setSelection(store.elements.map((e) => e.id));
+  store.setSelection(store.elements.filter((e) => !e.locked).map((e) => e.id));
 }
 export type ReorderDirection = 'front' | 'back' | 'forward' | 'backward';
 /** Change z-order of the selection, preserving the relative order of the selected elements. */
@@ -142,14 +142,21 @@ export function insertElements(store: Store, els: readonly WBElement[], center?:
 
 /** Lock every selected element (see BaseElement.locked), clear the selection, commit. */
 export function lockSelection(store: Store): void {
-  void store;
-  throw new Error('not implemented');
+  const sel = store.selectedElements();
+  if (sel.length === 0) return;
+  store.updateElements(sel.map((el): WBElement => (el.locked ? el : { ...el, locked: true })));
+  // Cleared before commit so the history step never has a locked element selected.
+  store.setSelection([]);
+  store.commit();
 }
 /** Unlock one element, select it (switching to the select tool), commit. No-op for unknown / unlocked ids. */
 export function unlockElement(store: Store, id: string): void {
-  void store;
-  void id;
-  throw new Error('not implemented');
+  const el = store.getElement(id);
+  if (!el?.locked) return;
+  store.setTool('select');
+  store.updateElements([withoutLock(el)]);
+  store.setSelection([id]);
+  store.commit();
 }
 
 /** Remove everything (undoable). */
@@ -176,8 +183,10 @@ export function zoomReset(store: Store): void {
  * Fit all content (or, when empty, centre the origin at 100%). Padding 64
  * screen px; never zooms in past 100% unless the content is under 1/20 of the
  * viewport's smaller side at 100% (deep-zoom content), which is fitted fully.
+ * `area` (screen px, default the whole viewport) is the part of the viewport
+ * to fit into, e.g. the part not covered by floating chrome.
  */
-export function zoomToFit(store: Store): void {
+export function zoomToFit(store: Store, area?: Rect): void {
   const vp = store.viewport;
   const bounds = contentBounds(store.elements);
   if (!bounds) {
@@ -185,9 +194,13 @@ export function zoomToFit(store: Store): void {
     return;
   }
   if (!(vp.w > 0 && vp.h > 0)) return;
-  const fit = fitRect(bounds, vp, FIT_PADDING_PX);
+  const a = area && area.w > 0 && area.h > 0 ? area : { x: 0, y: 0, w: vp.w, h: vp.h };
+  const size = { w: a.w, h: a.h };
+  const pad = Math.min(FIT_PADDING_PX, a.w / 8, a.h / 8);
+  const fit = fitRect(bounds, size, pad);
   const tiny = Math.max(bounds.w, bounds.h) < Math.min(vp.w, vp.h) * DEEP_ZOOM_FRACTION;
-  store.setCamera(fit.z > 1 && !tiny ? fitRect(bounds, vp, FIT_PADDING_PX, { maxZoom: 1 }) : fit);
+  const cam = fit.z > 1 && !tiny ? fitRect(bounds, size, pad, { maxZoom: 1 }) : fit;
+  store.setCamera({ x: cam.x - a.x / cam.z, y: cam.y - a.y / cam.z, z: cam.z });
 }
 /** Fit a world rect with padding (used by export auto-crop). */
 export function zoomToRect(store: Store, rect: Rect, paddingPx: number): void {

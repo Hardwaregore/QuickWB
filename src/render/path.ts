@@ -11,6 +11,7 @@ import {
   exceedsLimit,
   flattenArc,
   flattenQuad,
+  strokeOutline,
 } from './clip';
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -24,8 +25,16 @@ export class PathBuilder {
   readonly subs: SubPath[] = [];
   private cur: SubPath | null = null;
 
-  /** `view` = the region that must look right (viewport grown by stroke/shadow margins). */
-  constructor(readonly view: Box) {}
+  /**
+   * `view` = the region that must look right (viewport grown by stroke/shadow
+   * margins). `reach` > 0: this path is the centre line of a stroke of that
+   * half-width that will be outlined with `fillStrokeOutline` (curves are then
+   * refined where the stroke EDGES are near the view, see clip.flattenQuad).
+   */
+  constructor(
+    readonly view: Box,
+    readonly reach = 0,
+  ) {}
 
   moveTo(x: number, y: number): this {
     this.cur = { pts: [x, y], closed: false };
@@ -42,7 +51,7 @@ export class PathBuilder {
   quadTo(cx: number, cy: number, x: number, y: number): this {
     if (!this.cur) return this.moveTo(x, y);
     const p = this.cur.pts;
-    flattenQuad(p, p[p.length - 2], p[p.length - 1], cx, cy, x, y, this.view);
+    flattenQuad(p, p[p.length - 2], p[p.length - 1], cx, cy, x, y, this.view, undefined, this.reach);
     return this;
   }
 
@@ -51,7 +60,7 @@ export class PathBuilder {
     const sx = cx + ax * Math.cos(t0) + bx * Math.sin(t0);
     const sy = cy + ay * Math.cos(t0) + by * Math.sin(t0);
     this.lineTo(sx, sy);
-    if (this.cur) flattenArc(this.cur.pts, cx, cy, ax, ay, bx, by, t0, t1, this.view);
+    if (this.cur) flattenArc(this.cur.pts, cx, cy, ax, ay, bx, by, t0, t1, this.view, undefined, this.reach);
     return this;
   }
 
@@ -121,6 +130,20 @@ export function strokePath(ctx: Ctx2D, path: PathBuilder, dashed: boolean): void
     ctx.stroke();
   }
   ctx.lineDashOffset = base;
+}
+
+/**
+ * Fill the true outline of a round-capped / round-joined stroke of width
+ * `lw` along the path (for widths beyond what the canvas may stroke): all
+ * pieces go into ONE path filled once with the nonzero rule, so opacity and
+ * blend modes stay uniform. Uses the context's current fillStyle.
+ */
+export function fillStrokeOutline(ctx: Ctx2D, path: PathBuilder, lw: number, dash: readonly number[] | null): void {
+  const polys = strokeOutline(path.subs, lw / 2, dash, path.view);
+  if (polys.length === 0) return;
+  ctx.beginPath();
+  for (const poly of polys) addPolyline(ctx, poly, true);
+  ctx.fill('nonzero');
 }
 
 /** Viewport box grown by `margin` px on every side. */

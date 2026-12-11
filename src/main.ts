@@ -18,12 +18,13 @@ import {
   openBoardDialog,
   saveBoardFile,
 } from './io/files';
-import { initPersistence } from './io/persist';
+import { initPersistence, mountOtherTabNotice, type PersistenceInit } from './io/persist';
 import { Board } from './render/board';
 import { ImageCache } from './render/images';
 import { ToolController } from './tools/controller';
 import { mountContextMenu } from './ui/contextmenu';
 import { confirmDialog, initHelp, initToasts } from './ui/dialogs';
+import { chromeFreeArea } from './ui/dom';
 import { mountExportBar } from './ui/exportbar';
 import { mountMenu } from './ui/menu';
 import { initShortcuts } from './ui/shortcuts';
@@ -49,9 +50,10 @@ async function start(): Promise<void> {
     if (changed.has('assets')) images.prune();
   });
 
-  // Restore the autosaved board before anything renders.
+  // Restore the autosaved board before anything renders (gives up on a hanging IndexedDB).
+  let persisted: PersistenceInit | null = null;
   try {
-    await initPersistence(store);
+    persisted = await initPersistence(store);
   } catch (err) {
     console.warn('Persistence unavailable', err);
   }
@@ -93,7 +95,7 @@ async function start(): Promise<void> {
     zoomIn: () => act.zoomStep(store, 1),
     zoomOut: () => act.zoomStep(store, -1),
     zoomReset: () => act.zoomReset(store),
-    zoomToFit: () => act.zoomToFit(store),
+    zoomToFit: () => act.zoomToFit(store, chromeFreeArea(store.viewport.w, store.viewport.h)),
     toggleTheme: () => store.setTheme(store.theme === 'dark' ? 'light' : 'dark'),
     insertFiles: () => void insertFilesDialog(app),
     importFiles: (files, at) => void importFiles(app, files, at),
@@ -132,6 +134,7 @@ async function start(): Promise<void> {
   initShortcuts(app);
   initClipboard(app);
   initDragAndDrop(app, ui);
+  if (persisted?.otherTabOpen) mountOtherTabNotice(ui, persisted.autosaving);
 
   // Handy for debugging and for the e2e tests.
   (window as unknown as { __quickwb: App }).__quickwb = app;

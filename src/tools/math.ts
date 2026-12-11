@@ -40,15 +40,17 @@ export function wheelPixels(dx: number, dy: number, mode: number, pageHeight: nu
   return [f(dx), f(dy)];
 }
 
+/** Most a single ctrl/meta-wheel event zooms, in units of 0.01 ln(z): exp(-0.18) = ~16.5 % per mouse notch. */
+const WHEEL_ZOOM_CAP = 18;
+
 /**
- * Zoom multiplier for a ctrl/meta-wheel (or trackpad pinch) delta in px.
- * Small deltas (trackpad pinch, hi-res wheels) map continuously with
- * exp(-d / 100), matching how browsers synthesize pinch deltas. Large
- * deltas are discrete mouse notches: damped so one notch is ~15-20 %.
+ * Zoom multiplier for a ctrl/meta-wheel (or trackpad pinch) delta in px:
+ * exp(-c * tanh(d / c) / 100) with c = WHEEL_ZOOM_CAP. Small deltas (trackpad
+ * pinch, hi-res wheels) map ~exp(-d / 100), matching how browsers synthesize
+ * pinch deltas; larger ones saturate smoothly so a mouse notch (100-120 px,
+ * or 3 lines = 48 px) is ~15-16.5 %. Monotonic in d (never zooms less for a bigger delta), < 1 for d > 0.
  */
 export function wheelZoomFactor(deltaPx: number): number {
   if (!Number.isFinite(deltaPx) || deltaPx === 0) return 1;
-  const d = Math.max(-120, Math.min(120, deltaPx));
-  const eff = Math.abs(d) < 30 ? d : d * 0.16;
-  return Math.exp(-eff * 0.01);
+  return Math.exp((-WHEEL_ZOOM_CAP * Math.tanh(deltaPx / WHEEL_ZOOM_CAP)) / 100);
 }

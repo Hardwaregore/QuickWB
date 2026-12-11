@@ -2,18 +2,23 @@
  * Global keyboard shortcuts. Owner: ui-editing agent.
  *
  * Implements exactly the table in shortcutlist.ts by calling app.actions.
- *  - Ignore events whose target isEditableTarget() (text editor, inputs) and
- *    events with e.isComposing; ignore when a modal dialog is open.
+ *  - Ignore keys that belong to the focused control (keyBelongsToControl:
+ *    typing in text inputs; arrows / Home / End / Page keys / Space on the
+ *    opacity slider, radio groups, switches and buttons; Backspace / Delete on
+ *    the slider and colour input) and events with e.isComposing; ignore when a
+ *    modal dialog is open.
  *  - Single-letter tool keys only fire without Ctrl/Meta/Alt.
  *  - Mod+C / Mod+X / Mod+V are NOT handled here (native clipboard events in
  *    io/clipboard.ts do it).
- *  - Escape: cancel gesture, else leave export mode, else clear selection,
- *    else back to the select tool.
+ *  - Escape (with or without modifiers, so it also cancels an Alt-duplicate
+ *    drag or an Alt from-centre shape): cancel gesture, else leave export
+ *    mode, else clear selection, else back to the select tool.
+ *  - Mod+Shift+L locks the selection (actions.lockSelection).
  *  - In export mode only navigation (zoom keys), Escape and '?' work.
  */
 import type { App } from '../app';
 import type { ToolId } from '../core/types';
-import { isEditableTarget, isMac } from './dom';
+import { isMac, keyBelongsToControl } from './dom';
 import { TOOL_KEYS } from './shortcutlist';
 
 const TOOL_BY_KEY = new Map<string, ToolId>(
@@ -41,6 +46,8 @@ export function initShortcuts(app: App): void {
 
   /** Returns true when the event was handled. */
   const handle = (e: KeyboardEvent): boolean => {
+    // Before the modifier checks: Alt is held during exactly the gestures Escape must cancel.
+    if (e.key === 'Escape') return (onEscape(), true);
     const mod = isMac() ? e.metaKey : e.ctrlKey;
     // On macOS Ctrl-combos belong to the system; elsewhere Meta does.
     if (isMac() ? e.ctrlKey : e.metaKey) return false;
@@ -57,7 +64,6 @@ export function initShortcuts(app: App): void {
       actions.zoomToFit();
       return true;
     }
-    if (key === 'escape') return (onEscape(), true);
     if (key === '?' && !mod) return (actions.showHelp(), true);
 
     if (mod) {
@@ -73,6 +79,7 @@ export function initShortcuts(app: App): void {
       if (key === 'y') return (actions.redo(), true);
       if (key === 'd') return (actions.duplicateSelection(), true);
       if (key === 'a') return (actions.selectAll(), true);
+      if (key === 'l' && e.shiftKey) return (actions.lockSelection(), true);
       return false; // Mod+C / X / V and everything else stay native
     }
 
@@ -104,7 +111,7 @@ export function initShortcuts(app: App): void {
 
   window.addEventListener('keydown', (e) => {
     if (e.isComposing || e.defaultPrevented) return;
-    if (isEditableTarget(e.target) || store.editingId !== null) return;
+    if (keyBelongsToControl(e.target, e.key) || store.editingId !== null) return;
     if (document.querySelector('[aria-modal="true"]')) return;
     if (e.target instanceof Element && e.target.closest('[role="menu"], [role="dialog"]')) return;
     if (handle(e)) e.preventDefault();

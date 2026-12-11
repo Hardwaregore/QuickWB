@@ -3,8 +3,10 @@
  * button top-right. Owner: ui-chrome agent.
  *
  * Menu items: Open..., Save to file, Export image / PDF..., Insert file...,
- * (separator) Select all, Zoom to fit, Clear board, (separator) Theme
- * (light/dark toggle), Keyboard shortcuts. Each row shows its shortcut on the
+ * Keep tool active (checkable; the only way to reach tool lock on phones,
+ * where the toolbar has no room for its button), (separator) Select all,
+ * Zoom to fit, Clear board, (separator) Theme (light/dark toggle), Keyboard
+ * shortcuts. Each row shows its shortcut on the
  * right. Proper menu semantics (role=menu/menuitem, arrow-key navigation,
  * Escape closes, click outside closes, focus returns to the button).
  * Hidden in export mode (the export bar takes over).
@@ -30,6 +32,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
       { label: 'Save to file', icon: 'download', keys: 'Mod+S', onSelect: actions.saveBoard },
       { label: 'Export PNG / PDF…', icon: 'export', keys: 'Mod+E', onSelect: actions.startExport },
       { label: 'Insert file…', icon: 'image', keys: 'I', onSelect: actions.insertFiles },
+      { label: 'Keep tool active', icon: 'lock', keys: 'Q', checked: store.toolLocked, onSelect: actions.toggleToolLock },
       'separator',
       { label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: empty, onSelect: actions.selectAll },
       { label: 'Zoom to fit', icon: 'fit', keys: 'Shift+1', disabled: empty, onSelect: actions.zoomToFit },

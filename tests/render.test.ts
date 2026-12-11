@@ -8,6 +8,7 @@ import {
   flattenQuad,
   type Box,
 } from '../src/render/clip';
+import { levelFor, levelSize } from '../src/render/images';
 
 const VIEW: Box = { x0: 0, y0: 0, x1: 100, y1: 100 };
 
@@ -126,5 +127,33 @@ describe('exceedsLimit', () => {
     expect(exceedsLimit([0, 1, 2, 3])).toBe(false);
     expect(exceedsLimit([0, 2e5])).toBe(true);
     expect(exceedsLimit([0, NaN])).toBe(true);
+  });
+});
+
+describe('image level of detail', () => {
+  it('keeps full resolution when no size is given or the image is magnified', () => {
+    expect(levelFor(4000, 3000, null)).toBe(0);
+    expect(levelFor(4000, 3000, { width: 4000, height: 3000 })).toBe(0);
+    expect(levelFor(4000, 3000, { width: 2500, height: 1875 })).toBe(0);
+    expect(levelFor(4000, 3000, { width: 1e9, height: 1e9 })).toBe(0);
+  });
+  it('picks the smallest power-of-two level still at least the on-screen size', () => {
+    // 4000 / 2^k >= 100 -> k = 5 (125 px); k = 6 would be 63 px < 100.
+    const k = levelFor(4000, 3000, { width: 100, height: 75 });
+    expect(k).toBe(5);
+    const l = levelSize(4000, 3000, k);
+    expect(l.width).toBeGreaterThanOrEqual(100);
+    expect(l.height).toBeGreaterThanOrEqual(75);
+    expect(levelSize(4000, 3000, k + 1).width).toBeLessThan(100);
+  });
+  it('uses the larger requirement of both axes (stretched elements)', () => {
+    const k = levelFor(4000, 3000, { width: 100, height: 1500 });
+    expect(levelSize(4000, 3000, k).height).toBeGreaterThanOrEqual(1500);
+    expect(k).toBe(1);
+  });
+  it('never goes below a few px and survives odd input', () => {
+    expect(levelSize(4000, 3000, levelFor(4000, 3000, { width: 0.001, height: 0.001 })).height).toBeGreaterThanOrEqual(8);
+    expect(levelFor(4000, 3000, { width: NaN, height: 10 })).toBe(0);
+    expect(levelFor(5, 5, { width: 1, height: 1 })).toBe(0);
   });
 });

@@ -9,13 +9,16 @@ import {
   boundsOfPoints,
   curveControlPoint,
   curveThroughPoint,
+  distanceToEllipse,
   distanceToSegment,
+  ellipseLevel,
   expandRect,
   normalizeAngle,
   pointInPolygon,
   rectContainsPoint,
   rectsIntersect,
   rotatePoint,
+  segmentEllipseDistance,
   segmentIntersectsRect,
   segmentsIntersect,
   unionRects,
@@ -342,7 +345,8 @@ export function contentBounds(els: readonly WBElement[]): Rect | null {
 }
 
 /**
- * World-space outline used for precise hit-testing and for rendering.
+ * World-space outline used for hit-testing (ellipses are hit-tested exactly
+ * instead; their polygon is only an approximation).
  *  - rect/note/image/file/text: the 4 rotated corners (closed).
  *  - diamond: 4 rotated edge midpoints (closed).
  *  - ellipse: polygon approximation with `segments` points (default 64, closed).
@@ -403,6 +407,29 @@ function isSolid(el: WBElement): boolean {
   }
 }
 
+/**
+ * Semi-axes of a non-degenerate ellipse plus a mapping from world points into
+ * its centred, unrotated frame; null for other elements (and for zero-width or
+ * zero-height ellipses, which the polygon outline handles as a segment).
+ * Ellipses are hit-tested analytically: a polygon's chords would stray from
+ * the drawn outline by a fixed fraction of the radius, which is many screen
+ * px once zoomed in.
+ */
+function ellipseFrame(el: WBElement): { rx: number; ry: number; local: (world: Point) => Point } | null {
+  if (el.type !== 'ellipse') return null;
+  const rx = el.w / 2;
+  const ry = el.h / 2;
+  if (!(rx > 0 && ry > 0 && Number.isFinite(rx) && Number.isFinite(ry))) return null;
+  return {
+    rx,
+    ry,
+    local: (world) => {
+      const l = toLocal(el, world);
+      return { x: l.x - rx, y: l.y - ry };
+    },
+  };
+}
+
 function forEachEdge(outline: { points: Point[]; closed: boolean }, fn: (a: Point, b: Point) => boolean): boolean {
   const pts = outline.points;
   if (pts.length === 1) return fn(pts[0], pts[0]);
@@ -417,32 +444,86 @@ function nearBounds(el: WBElement, r: number): Rect {
 }
 
 /**
+ * Is the world point inside the element's closed outline, whether or not it
+ * is filled (exact for ellipses)? Always false for paths and lines.
+ */
+export function elementContainsPoint(el: WBElement, world: Point): boolean {
+  if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return false;
+  const e = ellipseFrame(el);
+  if (e) return ellipseLevel(e.local(world), e.rx, e.ry) <= 1;
+  const outline = elementOutline(el);
+  return outline.closed && pointInPolygon(world, outline.points);
+}
+
+/**
  * Is the world point on the element? `tolerance` is in world units (callers
  * pass px / zoom).
  *  - Closed shapes with a non-transparent fill, notes, images, files, text and
  *    shapes with a label: anywhere inside the outline counts.
- *  - Unfilled shapes: only within tolerance + strokeWidth/2 of the outline.
+ *  - Unfilled shapes: only within tolerance + strokeWidth/2 of the outline
+ *    (the exact ellipse for ellipses).
  *  - Paths / lines: within tolerance + strokeWidth/2 of the stroke.
+ * Ignores `locked` (hitTestAll filters locked elements).
  */
 export function hitTest(el: WBElement, world: Point, tolerance: number): boolean {
   if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return false;
   const tol = Math.max(0, finite(tolerance));
   if (!rectContainsPoint(nearBounds(el, tol), world)) return false;
   const reach = tol + halfStroke(el);
+  const e = ellipseFrame(el);
+  if (e) {
+    const q = e.local(world);
+    if (isSolid(el) && ellipseLevel(q, e.rx, e.ry) <= 1) return true;
+    return distanceToEllipse(q, e.rx, e.ry) <= reach;
+  }
   const outline = elementOutline(el);
   if (outline.closed && isSolid(el) && pointInPolygon(world, outline.points)) return true;
   return forEachEdge(outline, (a, b) => distanceToSegment(world, a, b) <= reach);
 }
 
-/** Topmost element (last in array order) hit by the point, or null. */
-export function hitTestAll(els: readonly WBElement[], world: Point, tolerance: number): WBElement | null {
-  for (let i = els.length - 1; i >= 0; i--) if (hitTest(els[i], world, tolerance)) return els[i];
+/**
+ * Topmost element (last in array order) hit by the point, or null. Locked
+ * elements are invisible to the pointer and skipped unless
+ * `opts.includeLocked` (the context menu uses that to offer "Unlock").
+ */
+export function hitTestAll(
+  els: readonly WBElement[],
+  world: Point,
+  tolerance: number,
+  opts?: { includeLocked?: boolean },
+): WBElement | null {
+  const includeLocked = opts?.includeLocked === true;
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    if (el.locked && !includeLocked) continue;
+    if (hitTest(el, world, tolerance)) return el;
+  }
   return null;
 }
 
-/** True when the element's geometry intersects the world rect (marquee: touching selects). */
+/**
+ * True when the element's geometry intersects the world rect (marquee: touching
+ * selects). Ignores `locked`; the marquee filters locked elements itself.
+ */
 export function elementIntersectsRect(el: WBElement, rect: Rect): boolean {
   if (!rectsIntersect(renderBounds(el), rect)) return false;
+  const e = ellipseFrame(el);
+  if (e) {
+    const corners = [
+      { x: rect.x, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y + rect.h },
+      { x: rect.x, y: rect.y + rect.h },
+    ].map(e.local);
+    const solid = isSolid(el);
+    for (let i = 0; i < 4; i++) {
+      if (segmentEllipseDistance(corners[i], corners[(i + 1) % 4], e.rx, e.ry, solid) === 0) return true;
+    }
+    // No rect edge touches the ellipse (or, if solid, its inside): the ellipse is
+    // either fully inside the rect, or (outline only) the rect is fully inside it.
+    if (!pointInPolygon({ x: 0, y: 0 }, corners)) return false;
+    return solid || corners.some((c) => ellipseLevel(c, e.rx, e.ry) > 1);
+  }
   const outline = elementOutline(el);
   // Covers both "an edge crosses the rect" and "the shape is fully inside the rect".
   if (forEachEdge(outline, (a, b) => segmentIntersectsRect(a, b, rect))) return true;
@@ -462,7 +543,8 @@ function segmentDistance(a1: Point, a2: Point, b1: Point, b2: Point): number {
 
 /**
  * True when the swept segment a-b (world) touches the element, using the same
- * rules as hitTest. Used by the eraser so fast strokes do not skip elements.
+ * rules as hitTest. Ignores `locked` and element type: see isErasable for what
+ * the eraser may remove.
  */
 export function segmentHitsElement(el: WBElement, a: Point, b: Point, tolerance: number): boolean {
   if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return false;
@@ -470,11 +552,23 @@ export function segmentHitsElement(el: WBElement, a: Point, b: Point, tolerance:
   const tol = Math.max(0, finite(tolerance));
   if (!segmentIntersectsRect(a, b, nearBounds(el, tol))) return false;
   const reach = tol + halfStroke(el);
+  const e = ellipseFrame(el);
+  if (e) return segmentEllipseDistance(e.local(a), e.local(b), e.rx, e.ry, isSolid(el)) <= reach;
   const outline = elementOutline(el);
   if (outline.closed && isSolid(el) && (pointInPolygon(a, outline.points) || pointInPolygon(b, outline.points))) {
     return true;
   }
   return forEachEdge(outline, (p, q) => segmentDistance(a, b, p, q) <= reach);
+}
+
+/**
+ * Whether the eraser may remove the element. The eraser removes DRAWN content
+ * only: never uploaded content ('image' / 'file': delete those with Select +
+ * Delete, so annotations on a photo or PDF page can be erased on their own)
+ * and never locked elements.
+ */
+export function isErasable(el: WBElement): boolean {
+  return !el.locked && el.type !== 'image' && el.type !== 'file';
 }
 
 // ------------------------------------------------------------- transforms
@@ -746,9 +840,16 @@ export function relayout<T extends WBElement>(el: T): T {
   return el;
 }
 
-/** Deep-enough copy with a fresh id, moved by (dx, dy). */
+/** The element without its `locked` flag (absent = not locked). */
+export function withoutLock<T extends WBElement>(el: T): T {
+  if (!('locked' in el)) return el;
+  const { locked: _dropped, ...rest } = el;
+  return rest as T;
+}
+
+/** Deep-enough copy with a fresh id, moved by (dx, dy). Copies are never locked. */
 export function cloneElement<T extends WBElement>(el: T, dx: number, dy: number): T {
-  const copy: T = { ...el, id: newId(), x: el.x + finite(dx), y: el.y + finite(dy) };
+  const copy: T = withoutLock({ ...el, id: newId(), x: el.x + finite(dx), y: el.y + finite(dy) });
   if (copy.type === 'path' || copy.type === 'line') return { ...copy, points: copy.points.slice() };
   return copy;
 }

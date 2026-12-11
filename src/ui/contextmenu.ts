@@ -2,13 +2,25 @@
  * Right-click (and long-press on touch, ~500 ms without moving) context menu
  * on the board. Owner: ui-chrome agent.
  *
- * On open: if the pointer is over an element that is not selected, select it
- * (hitTestAll with 6 px / z tolerance); over empty board, clear the selection.
- * Items with a selection: Cut, Copy, Duplicate, Delete, Bring to front, Bring
- * forward, Send backward, Send to back. Always: Paste, Select all.
+ * On open: if the pointer is over an (unlocked) element that is not
+ * selected, select it (hitTestAll with 6 px / z tolerance); over empty board,
+ * clear the selection. Over a LOCKED element (and no unlocked one), nothing
+ * is selected and the menu offers "Unlock" first, then Paste / Select all.
+ * Items with a selection: Cut, Copy, Paste, Duplicate, Lock, Bring to front,
+ * Bring forward, Send backward, Send to back, Select all, Delete. Always:
+ * Paste, Select all.
  * Suppresses the native menu on the canvas only. Closes on Escape, outside
  * click, scroll/zoom, or after running an item. Disabled in export mode and
  * while editing text. Positioned to stay inside the viewport.
+ *
+ * Long-press rules (palm rejection): the timer is armed only by a touch that
+ * lands while no other pointer is down and no gesture is running, and any
+ * other pointer going down disarms it -- so a resting palm never cancels a
+ * pen stroke. When it fires, the only gesture it can cancel is the one this
+ * touch started. A second right-click right after the first reopens the menu
+ * at the new spot; only the duplicate `contextmenu` Android sends after a
+ * long-press is ignored, and a touch `contextmenu` is honoured only for a
+ * touch that could have armed a long-press.
  */
 import type { App } from '../app';
 import { screenToWorld } from '../core/camera';
@@ -22,7 +34,8 @@ const HIT_TOLERANCE_PX = 6;
 export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvasElement): void {
   const { store, actions } = app;
   let handle: MenuHandle | null = null;
-  let lastOpen = -Infinity;
+  /** When a touch long-press last opened the menu (de-duplicates Android's own contextmenu for it). */
+  let lastLongPress = -Infinity;
 
   // A gesture the right-click / long-press started (draw, marquee) must not continue under the menu.
   const cancelGesture = (): void => {
@@ -32,12 +45,25 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
   const open = (clientX: number, clientY: number): void => {
     handle?.close(false);
     if (store.mode === 'export' || store.editingId !== null) return;
-    lastOpen = performance.now();
 
     const rect = canvas.getBoundingClientRect();
     const z = store.camera.z;
     const world = screenToWorld(store.camera, { x: clientX - rect.left, y: clientY - rect.top });
-    const hit = Number.isFinite(world.x) && Number.isFinite(world.y) ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z) : null;
+    const finite = Number.isFinite(world.x) && Number.isFinite(world.y);
+    const hit = finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z) : null;
+    // Locked elements are invisible to the pointer; the menu is the one place to unlock them.
+    const lockedHit = !hit && finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z, { includeLocked: true }) : null;
+    if (lockedHit?.locked) {
+      if (store.selection.size > 0) store.setSelection([]);
+      const id = lockedHit.id;
+      show(clientX, clientY, [
+        { label: 'Unlock', icon: 'unlock', onSelect: () => actions.unlockElement(id) },
+        'separator',
+        { label: 'Paste', icon: 'paste', keys: 'Mod+V', onSelect: actions.paste },
+        { label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll },
+      ]);
+      return;
+    }
     if (hit) {
       if (!store.selection.has(hit.id)) {
         if (store.tool !== 'select') actions.setTool('select');
@@ -59,6 +85,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     if (hasSel) {
       entries.push(
         { label: 'Duplicate', icon: 'duplicate', keys: 'Mod+D', onSelect: actions.duplicateSelection },
+        { label: 'Lock', icon: 'lock', keys: 'Mod+Shift+L', onSelect: actions.lockSelection },
         'separator',
         { label: 'Bring to front', icon: 'front', keys: 'Shift+]', onSelect: () => actions.reorder('front') },
         { label: 'Bring forward', icon: 'forward', keys: ']', onSelect: () => actions.reorder('forward') },
@@ -69,9 +96,12 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     } else {
       entries.push('separator');
     }
-    entries.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: store.elements.length === 0, onSelect: actions.selectAll });
+    entries.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll });
     if (hasSel) entries.push({ label: 'Delete', icon: 'trash', keys: 'Delete', danger: true, onSelect: actions.deleteSelection });
+    show(clientX, clientY, entries);
+  };
 
+  const show = (clientX: number, clientY: number, entries: readonly MenuEntry[]): void => {
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : canvas;
     handle = openMenu({
       root,
@@ -87,44 +117,67 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     });
   };
 
-  canvas.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    // A long-press already opened it (Android also fires contextmenu for the same touch).
-    if (performance.now() - lastOpen < 800) return;
-    cancelGesture();
-    open(e.clientX, e.clientY);
-  });
-
+  // Every pointer currently down anywhere (window capture runs before the controller's canvas listeners).
+  const down = new Set<number>();
   // Long-press for touch devices that do not fire contextmenu (iOS).
   let press: { id: number; x: number; y: number; timer: number } | null = null;
   const cancelPress = (): void => {
     if (press) window.clearTimeout(press.timer);
     press = null;
   };
-  canvas.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'touch') return;
-    if (press) {
-      // A second finger means pinch/pan, not a long-press.
-      cancelPress();
-      return;
-    }
-    const { pointerId, clientX, clientY } = e;
-    press = {
-      id: pointerId,
-      x: clientX,
-      y: clientY,
-      timer: window.setTimeout(() => {
-        press = null;
-        cancelGesture();
-        open(clientX, clientY);
-      }, LONG_PRESS_MS),
-    };
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      const othersDown = down.size > 0;
+      const busy = app.tools.isBusy();
+      down.add(e.pointerId);
+      // Any second pointer (finger, pen, mouse) means pinch, palm or drawing -- not a long-press.
+      if (press) cancelPress();
+      if (e.pointerType !== 'touch' || e.target !== canvas || othersDown || busy) return;
+      const { pointerId, clientX, clientY } = e;
+      press = {
+        id: pointerId,
+        x: clientX,
+        y: clientY,
+        timer: window.setTimeout(() => {
+          press = null;
+          // Nothing else was down when this touch landed, so a running gesture is this touch's own.
+          cancelGesture();
+          lastLongPress = performance.now();
+          open(clientX, clientY);
+        }, LONG_PRESS_MS),
+      };
+    },
+    true,
+  );
+  const lift = (e: PointerEvent): void => {
+    down.delete(e.pointerId);
+    if (press && e.pointerId === press.id) cancelPress();
+  };
+  window.addEventListener('pointerup', lift, true);
+  window.addEventListener('pointercancel', lift, true);
+  window.addEventListener('blur', () => {
+    down.clear();
+    cancelPress();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (press && e.pointerId === press.id && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelPress();
   });
-  canvas.addEventListener('pointerup', cancelPress);
-  canvas.addEventListener('pointercancel', cancelPress);
+
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const fromTouch = e instanceof PointerEvent ? e.pointerType === 'touch' : false;
+    if (fromTouch) {
+      // Android: its own long-press menu event. Honour it only for a touch that armed our timer
+      // (not a palm resting during a pen stroke), and only once.
+      if (!press) return;
+      cancelPress();
+      if (performance.now() - lastLongPress < 800) return;
+      lastLongPress = performance.now();
+    }
+    cancelGesture();
+    open(e.clientX, e.clientY);
+  });
 
   canvas.addEventListener('wheel', () => handle?.close(false), { passive: true });
   store.subscribe((changed) => {

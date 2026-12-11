@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TEXT_CHARS,
+  assetToRecord,
   deserializeBoard,
   isValidColor,
   referencedAssetIds,
   sanitizeDocument,
   sanitizeElements,
+  sanitizeAssetRecords,
   sanitizeStyle,
   serializeBoard,
 } from '../src/core/serialize';
 import type { Asset, ImageElement, FileElement, WBElement } from '../src/core/types';
+import { decodeTextBytes } from '../src/io/decode';
 import { STYLE, rect } from './helpers';
 
 const base = { x: 1, y: 2, w: 3, h: 4, rotation: 0, style: STYLE };
@@ -136,14 +140,52 @@ describe('sanitizeElements', () => {
     const huge = new Array<number>(4_000_002).fill(0);
     expect(sanitizeElements([{ ...base, id: 'a', type: 'path', points: huge }])).toEqual([]);
     const text = 'x'.repeat(1_000_001);
-    expect(sanitizeElements([{ ...base, id: 'a', type: 'text', text }])).toEqual([]);
-    expect(sanitizeElements([{ ...base, id: 'a', type: 'rect', text }])).toEqual([]);
     expect(sanitizeElements([{ ...base, id: 'a', type: 'image', assetId: text }])).toEqual([]);
     expect(sanitizeElements([{ ...base, id: 'a', type: 'file', assetId: 'x', name: text, mime: 'a', size: 1 }])).toEqual(
       [],
     );
     const ok = sanitizeElements([{ ...base, id: 'a', type: 'text', text: 'x'.repeat(1_000_000) }]);
     expect(ok).toHaveLength(1);
+  });
+
+  it('truncates over-long element text instead of dropping the element', () => {
+    const long = 'Log: ' + '2026-01-01 12:00:00 INFO request handled ok\n'.repeat(25000);
+    expect(long.length).toBeGreaterThan(MAX_TEXT_CHARS);
+    for (const type of ['text', 'rect', 'note'] as const) {
+      const out = sanitizeElements([{ ...base, id: 'a', type, text: long }]);
+      expect(out).toHaveLength(1);
+      const el = out[0];
+      expect('text' in el && el.text).toBe(long.slice(0, MAX_TEXT_CHARS));
+    }
+    // Never leaves half a surrogate pair at the cut.
+    const emoji = 'x'.repeat(MAX_TEXT_CHARS - 1) + '\u{1F600}tail';
+    const [cut] = sanitizeElements([{ ...base, id: 'a', type: 'text', text: emoji }]);
+    expect(cut && 'text' in cut && cut.text).toBe('x'.repeat(MAX_TEXT_CHARS - 1));
+  });
+
+  it('round-trips over-long text through a saved board', async () => {
+    const el = { ...base, id: 't', type: 'text', text: 'y'.repeat(1_100_000) };
+    const blob = new Blob([JSON.stringify({ app: 'quickwb', version: 1, document: { elements: [el] }, assets: [] })]);
+    const { doc } = await deserializeBoard(blob);
+    expect(doc.elements).toHaveLength(1);
+    // A board saved from the truncated document loads unchanged.
+    const again = await deserializeBoard(await serializeBoard(doc, []));
+    expect(again.doc.elements).toEqual(doc.elements);
+  });
+
+  it('keeps locked only when it is literally true', () => {
+    const [a, b, c, d] = sanitizeElements([
+      { ...base, id: 'a', type: 'rect', locked: true },
+      { ...base, id: 'b', type: 'rect', locked: false },
+      { ...base, id: 'c', type: 'rect', locked: 'true' },
+      { ...base, id: 'd', type: 'image', assetId: 'x', locked: 1 },
+    ]);
+    expect(a.locked).toBe(true);
+    expect('locked' in b).toBe(false);
+    expect('locked' in c).toBe(false);
+    expect('locked' in d).toBe(false);
+    const sanitizedDoc = sanitizeDocument({ elements: [{ ...base, id: 'l', type: 'line', points: [0, 0, 1, 1], locked: true }] });
+    expect(sanitizedDoc.elements[0].locked).toBe(true);
   });
 
   it('handles wrong-typed fields everywhere', () => {
@@ -361,5 +403,62 @@ describe('serializeBoard / deserializeBoard', () => {
   it('referencedAssetIds', () => {
     const f: FileElement = { ...base, id: 'f', type: 'file', assetId: 'p', name: 'n', mime: 'm', size: 1 };
     expect([...referencedAssetIds([rect('r'), img('i', 'a'), f])].sort()).toEqual(['a', 'p']);
+  });
+});
+
+describe('assetToRecord / sanitizeAssetRecords', () => {
+  it('round-trips wanted assets and sanitises the rest', async () => {
+    const png: Asset = { id: 'p', name: 'a.png', mime: 'image/png', blob: new Blob([new Uint8Array([1, 2, 3, 250])]) };
+    const html: Asset = { id: 'h', name: 'x.html', mime: 'text/html', blob: new Blob(['<b>x</b>']) };
+    const recs = [await assetToRecord(png), await assetToRecord(html), await assetToRecord(png)];
+    const out = sanitizeAssetRecords(
+      [...recs, { id: 'bad', data: '!!!' }, { id: 'unwanted', data: 'AAAA' }, null, 'x'],
+      new Set(['p', 'h', 'bad']),
+    );
+    expect(out.map((a) => [a.id, a.mime, a.name])).toEqual([
+      ['p', 'image/png', 'a.png'],
+      ['h', 'application/octet-stream', 'x.html'],
+    ]);
+    expect(Array.from(new Uint8Array(await out[0].blob.arrayBuffer()))).toEqual([1, 2, 3, 250]);
+    expect(sanitizeAssetRecords('nope', new Set(['p']))).toEqual([]);
+  });
+});
+
+describe('decodeTextBytes (imported text files)', () => {
+  const bytes = (...b: number[]): Uint8Array => new Uint8Array(b);
+  const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('decodes UTF-8 and drops the BOM', () => {
+    expect(decodeTextBytes(utf8('café ✓'))).toBe('café ✓');
+    expect(decodeTextBytes(bytes(0xef, 0xbb, 0xbf, 0x68, 0x69))).toBe('hi');
+  });
+
+  it('falls back to windows-1252 for Latin-1 bytes instead of U+FFFD', () => {
+    // 'café naïve' in latin-1, and a windows-1252 curly quote / euro sign.
+    expect(decodeTextBytes(bytes(0x63, 0x61, 0x66, 0xe9, 0x20, 0x6e, 0x61, 0xef, 0x76, 0x65))).toBe('café naïve');
+    expect(decodeTextBytes(bytes(0x93, 0x68, 0x69, 0x94, 0x20, 0x80))).toBe('“hi” €');
+  });
+
+  it('returns null for non-Latin legacy encodings (no mojibake; kept as a file card)', () => {
+    // Shift_JIS '日本語のテキスト', GBK '中文文本测试', cp1251 'Привет мир'.
+    expect(decodeTextBytes(bytes(147, 250, 150, 123, 140, 234, 130, 204, 131, 101, 131, 76, 131, 88, 131, 103))).toBeNull();
+    expect(decodeTextBytes(bytes(214, 208, 206, 196, 206, 196, 177, 190, 178, 226, 202, 212))).toBeNull();
+    expect(decodeTextBytes(bytes(207, 240, 232, 226, 229, 242, 32, 236, 232, 240))).toBeNull();
+    // Latin text with accents in a longer sentence still decodes.
+    const fr = Array.from('Le garçon a mangé une crème brûlée à Noël.', (c) => c.charCodeAt(0));
+    expect(decodeTextBytes(bytes(...fr))).toBe('Le garçon a mangé une crème brûlée à Noël.');
+  });
+
+  it('decodes UTF-16 with a byte-order mark', () => {
+    expect(decodeTextBytes(bytes(0xff, 0xfe, 0x68, 0x00, 0xe9, 0x00))).toBe('hé');
+    expect(decodeTextBytes(bytes(0xfe, 0xff, 0x00, 0x68, 0x00, 0xe9))).toBe('hé');
+  });
+
+  it('returns null for binary-looking bytes (kept as a file card)', () => {
+    expect(decodeTextBytes(bytes(0x68, 0x00, 0x69))).toBeNull();
+    const noise = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) noise[i] = (i * 37) & 255;
+    expect(decodeTextBytes(noise)).toBeNull();
+    expect(decodeTextBytes(utf8('line\ttab\r\nnext\f'))).toBe('line\ttab\r\nnext\f');
   });
 });

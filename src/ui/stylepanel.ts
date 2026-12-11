@@ -2,6 +2,12 @@
  * Contextual style panel (floating card on the left; a bottom sheet above the
  * toolbar on narrow screens). Owner: ui-chrome agent.
  *
+ * Narrow screens (< 640 px): the sheet is COLLAPSED by default into one round
+ * button above the right end of the toolbar that shows the current stroke
+ * colour. Tapping it expands the sheet; tapping it again, or starting to
+ * interact with the board (pointerdown on the canvas), collapses it. A new
+ * selection does not expand it. Desktop always shows the card.
+ *
  * Visible when elements are selected (and not editing text / export mode) or
  * when a creation tool (pen, highlighter, shapes, line, arrow, text, note) is
  * active. Shows only the controls relevant to the selected element types /
@@ -14,7 +20,9 @@
  *   - Font size (FONT_SIZES as S / M / L / XL), font family, alignment -- text, notes, labelled shapes
  *   - Opacity slider
  *   - With a selection: layer order (front / forward / backward / back),
- *     duplicate, delete.
+ *     duplicate, lock (actions.lockSelection), delete.
+ * Colour swatches and segmented controls are radio groups with one tab stop
+ * and arrow-key roving (rovingRadios).
  * Values shown come from currentStyle(store) (screen px units; highlight the
  * preset within 10% of the value, none otherwise). Changes go through
  * app.actions.setStyle(patch). Slider drags must not spam history: call
@@ -27,7 +35,7 @@ import { FILL_COLORS, FONT_SIZES, HIGHLIGHTER_DEFAULT_COLOR, STROKE_COLORS, STRO
 import type { ArrowHead, Color, Dash, FontFamily, Style, TextAlign, ToolId, WBElement } from '../core/types';
 import { clear, h } from './dom';
 import { icon, type IconName } from './icons';
-import { iconButton, setTip } from './widgets';
+import { iconButton, rovingRadios, setTip } from './widgets';
 
 /** Which groups of controls apply. */
 interface Needs {
@@ -144,22 +152,51 @@ function presetIndex(presets: readonly number[], value: number): number {
 
 export function mountStylePanel(app: App, root: HTMLElement): void {
   const { store, actions } = app;
-  const panel = h('div', { class: 'chrome style-panel card', role: 'region', 'aria-label': 'Style' });
+  const panel = h('div', { class: 'chrome style-panel card', id: 'style-panel', role: 'region', 'aria-label': 'Style' });
   const body = h('div', { class: 'style-body' });
   panel.append(body);
-  root.append(panel);
+
+  // Narrow screens only (CSS hides it elsewhere): the collapsed form of the sheet.
+  let expanded = false;
+  const toggleDot = h('span', { class: 'style-toggle-dot' });
+  const toggle = h('button', { type: 'button', class: 'style-toggle-btn', 'aria-controls': 'style-panel', 'aria-expanded': 'false' }, toggleDot);
+  setTip(toggle, 'Style', undefined, 'left');
+  const toggleWrap = h('div', { class: 'chrome style-toggle card' }, toggle);
+  const setExpanded = (on: boolean): void => {
+    expanded = on;
+    panel.classList.toggle('expanded', on);
+    toggle.setAttribute('aria-expanded', String(on));
+    toggle.classList.toggle('open', on);
+  };
+  toggle.addEventListener('click', () => setExpanded(!expanded));
+  // Starting to work on the board folds the sheet away again.
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (expanded && e.target instanceof HTMLCanvasElement) setExpanded(false);
+    },
+    true,
+  );
+
+  root.append(panel, toggleWrap);
   panel.hidden = true;
+  toggleWrap.hidden = true;
 
   // Keep focus in the panel across rebuilds (keyboard users) by remembering the focused control's key.
   let lastKey = '';
   const render = (): void => {
     const needs = needsFor(app);
     panel.hidden = needs === null;
+    toggleWrap.hidden = needs === null;
     if (!needs) {
       lastKey = '';
+      if (expanded) setExpanded(false);
       return;
     }
     const shown = currentStyle(store);
+    const dot = needs.highlighterOnly && shown.stroke === 'ink' ? HIGHLIGHTER_DEFAULT_COLOR : shown.stroke;
+    toggleDot.classList.toggle('ink', dot === 'ink');
+    toggleDot.style.setProperty('--swatch', dot === 'ink' ? 'var(--ink)' : dot);
     // Skip rebuilding when nothing visible changed (drags and pans fire many updates).
     const key = JSON.stringify([
       needs,
@@ -320,6 +357,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       setTip(sw, name, undefined, 'bottom');
       grid.append(sw);
     }
+    rovingRadios(grid);
     // Custom colour: a native picker styled as a rainbow chip; shows the colour when it is the current one.
     const customOn = !known && HEX_RE.test(value);
     const input = h('input', {
@@ -386,13 +424,17 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
         mk('front', 'Bring to front', 'Shift+]', () => actions.reorder('front')),
         h('span', { class: 'action-sep', 'aria-hidden': 'true' }),
         mk('duplicate', 'Duplicate', 'Mod+D', () => actions.duplicateSelection()),
+        mk('lock', 'Lock (right-click to unlock)', 'Mod+Shift+L', () => actions.lockSelection()),
         mk('trash', 'Delete', 'Delete', () => actions.deleteSelection(), 'danger'),
       ),
     );
   }
 
-  // Coalesce bursts of store changes (drags emit many) into one rebuild per frame.
+  // Coalesce bursts of store changes (drags emit many) into one rebuild per frame. Discrete
+  // changes rebuild in a microtask instead: after the whole action (setStyle updates prefs, THEN
+  // the elements) so the panel never shows a half-applied state, yet before the next key press.
   let queued = false;
+  let micro = false;
   const schedule = (): void => {
     if (queued) return;
     queued = true;
@@ -401,10 +443,18 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       render();
     });
   };
+  const renderSoon = (): void => {
+    if (micro) return;
+    micro = true;
+    queueMicrotask(() => {
+      micro = false;
+      render();
+    });
+  };
   render();
   store.subscribe((changed) => {
     if (changed.has('selection') || changed.has('tool') || changed.has('prefs') || changed.has('mode') || changed.has('editing')) {
-      render();
+      renderSoon();
     } else if (store.selection.size > 0 && (changed.has('elements') || changed.has('camera') || changed.has('history'))) {
       schedule();
     }
@@ -430,5 +480,6 @@ function segmented(label: string, items: readonly SegItem[]): HTMLElement {
     setTip(b, it.label, undefined, 'bottom');
     wrap.append(b);
   }
+  rovingRadios(wrap);
   return wrap;
 }
