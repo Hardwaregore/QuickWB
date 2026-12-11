@@ -23,5 +23,5 @@ import type { App } from '../app';
 export function mountExportBar(app: App, root: HTMLElement): void {
   void app;
   void root;
-  throw new Error('not implemented');
+  console.warn('exportbar: not implemented yet');
 }

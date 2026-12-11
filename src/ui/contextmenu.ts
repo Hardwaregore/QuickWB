@@ -16,5 +16,5 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
   void app;
   void root;
   void canvas;
-  throw new Error('not implemented');
+  console.warn('contextmenu: not implemented yet');
 }

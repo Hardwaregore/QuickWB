@@ -22,5 +22,5 @@ import type { App } from '../app';
 
 export function initShortcuts(app: App): void {
   void app;
-  throw new Error('not implemented');
+  console.warn('shortcuts: not implemented yet');
 }

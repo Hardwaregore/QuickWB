@@ -14,5 +14,5 @@ import type { App } from '../app';
 export function mountMenu(app: App, root: HTMLElement): void {
   void app;
   void root;
-  throw new Error('not implemented');
+  console.warn('menu: not implemented yet');
 }

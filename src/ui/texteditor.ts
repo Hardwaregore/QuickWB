@@ -32,5 +32,5 @@ import type { App } from '../app';
 export function initTextEditor(app: App, root: HTMLElement): void {
   void app;
   void root;
-  throw new Error('not implemented');
+  console.warn('texteditor: not implemented yet');
 }

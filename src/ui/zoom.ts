@@ -12,5 +12,5 @@ import type { App } from '../app';
 export function mountZoomControls(app: App, root: HTMLElement): void {
   void app;
   void root;
-  throw new Error('not implemented');
+  console.warn('zoom: not implemented yet');
 }

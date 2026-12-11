@@ -4,10 +4,6 @@
  */
 import type { ToastKind } from '../app';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
-
 /**
  * Returns the toast function: shows a small message bottom-centre for ~3.5 s
  * (errors ~6 s), stacking at most 3; role="status" / aria-live="polite"
@@ -15,7 +11,7 @@ const TODO = (): never => {
  */
 export function initToasts(root: HTMLElement): (message: string, kind?: ToastKind) => void {
   void root;
-  return TODO();
+  return (message, kind) => console.log(`[toast:${kind ?? 'info'}]`, message);
 }
 
 /**
@@ -28,7 +24,7 @@ export function confirmDialog(
 ): Promise<boolean> {
   void root;
   void opts;
-  return TODO();
+  return Promise.resolve(false);
 }
 
 /**
@@ -39,5 +35,5 @@ export function confirmDialog(
  */
 export function initHelp(root: HTMLElement): () => void {
   void root;
-  return TODO();
+  return () => console.warn('help: not implemented yet');
 }

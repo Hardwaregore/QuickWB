@@ -26,5 +26,5 @@ import type { App } from '../app';
 export function mountStylePanel(app: App, root: HTMLElement): void {
   void app;
   void root;
-  throw new Error('not implemented');
+  console.warn('stylepanel: not implemented yet');
 }

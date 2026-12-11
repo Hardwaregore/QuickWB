@@ -50,7 +50,7 @@ export async function insertFilesDialog(app: App): Promise<void> {
 export function initDragAndDrop(app: App, root: HTMLElement): void {
   void app;
   void root;
-  TODO();
+  console.warn('initDragAndDrop: not implemented yet');
 }
 
 /** Download the current board as "<timestamped>.qwb" (serializeBoard). */

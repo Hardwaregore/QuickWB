@@ -30,7 +30,7 @@ const TODO = (): never => {
 
 export function initClipboard(app: App): void {
   void app;
-  TODO();
+  console.warn('initClipboard: not implemented yet');
 }
 export function copySelection(app: App): void {
   void app;
