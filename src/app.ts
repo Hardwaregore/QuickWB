@@ -1,0 +1,75 @@
+/**
+ * The object handed to every tool and UI module. Assembled in main.ts.
+ */
+import type { ReorderDirection } from './core/actions';
+import type { Store } from './core/store';
+import type { Point, Style, ToolId } from './core/types';
+import type { Board } from './render/board';
+import type { ImageCache } from './render/images';
+
+export type ToastKind = 'info' | 'error';
+
+/**
+ * Every user-triggerable command. UI modules (toolbar, menus, shortcuts,
+ * context menu) call these and nothing else to change the app.
+ */
+export interface Actions {
+  undo(): void;
+  redo(): void;
+  deleteSelection(): void;
+  duplicateSelection(): void;
+  selectAll(): void;
+  /** Programmatic clipboard commands (menus / context menu). Keyboard copy/paste is handled natively by io/clipboard.ts. */
+  copy(): void;
+  cut(): void;
+  paste(): void;
+  reorder(direction: ReorderDirection): void;
+  /** Screen px delta. */
+  nudge(dxScreen: number, dyScreen: number): void;
+  /** Style change from the style panel (strokeWidth / fontSize in screen px). */
+  setStyle(patch: Partial<Style>): void;
+  setTool(tool: ToolId): void;
+  toggleToolLock(): void;
+  zoomIn(): void;
+  zoomOut(): void;
+  zoomReset(): void;
+  zoomToFit(): void;
+  toggleTheme(): void;
+  /** Open the file picker to add images / PDFs / any files to the board. */
+  insertFiles(): void;
+  /** Add already-chosen files (drop, paste) centred on a world point (default: viewport centre). */
+  importFiles(files: readonly File[], at?: Point): void;
+  /** Open a .qwb board file (replaces the board after confirmation if it is not empty). */
+  openBoard(): void;
+  /** Download the board as a .qwb file. */
+  saveBoard(): void;
+  /** Remove everything (asks for confirmation first; undoable). */
+  clearBoard(): void;
+  /** Enter export mode: store.mode = 'export', crop = auto-crop of the content. */
+  startExport(): void;
+  cancelExport(): void;
+  /** Download the payload of a 'file' element. */
+  downloadFile(elementId: string): void;
+  showHelp(): void;
+}
+
+export interface ToolsApi {
+  /** Abort the gesture in progress (drag, draw, marquee). Returns true if there was one. */
+  cancelGesture(): boolean;
+  /** Last known pointer position over the board in world units, or null. */
+  pointerWorld(): Point | null;
+}
+
+export interface App {
+  readonly store: Store;
+  readonly images: ImageCache;
+  readonly board: Board;
+  readonly actions: Actions;
+  readonly tools: ToolsApi;
+  toast(message: string, kind?: ToastKind): void;
+  /**
+   * In-page confirmation dialog (never window.confirm). Resolves true when
+   * the user confirms.
+   */
+  confirm(opts: { title: string; message: string; confirmLabel: string; danger?: boolean }): Promise<boolean>;
+}

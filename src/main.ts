@@ -1,0 +1,134 @@
+/**
+ * Entry point: builds the App object and mounts every module.
+ * Wiring only -- behaviour lives in the modules.
+ */
+import './styles.css';
+import './ui/editing.css';
+
+import type { Actions, App } from './app';
+import * as act from './core/actions';
+import { Store } from './core/store';
+import { copySelection, cutSelection, initClipboard, pasteFromMenu } from './io/clipboard';
+import { beginExport, endExport } from './io/export';
+import {
+  downloadFileElement,
+  importFiles,
+  initDragAndDrop,
+  insertFilesDialog,
+  openBoardDialog,
+  saveBoardFile,
+} from './io/files';
+import { initPersistence } from './io/persist';
+import { Board } from './render/board';
+import { ImageCache } from './render/images';
+import { ToolController } from './tools/controller';
+import { mountContextMenu } from './ui/contextmenu';
+import { confirmDialog, initHelp, initToasts } from './ui/dialogs';
+import { mountExportBar } from './ui/exportbar';
+import { mountMenu } from './ui/menu';
+import { initShortcuts } from './ui/shortcuts';
+import { mountStylePanel } from './ui/stylepanel';
+import { initTextEditor } from './ui/texteditor';
+import { mountToolbar } from './ui/toolbar';
+import { mountZoomControls } from './ui/zoom';
+
+async function start(): Promise<void> {
+  const canvas = document.getElementById('board') as HTMLCanvasElement;
+  const ui = document.getElementById('ui') as HTMLElement;
+
+  const store = new Store();
+  const images = new ImageCache(store.assets);
+
+  // Keep the document theme attribute in sync with the store.
+  const applyTheme = (): void => {
+    document.documentElement.dataset.theme = store.theme;
+  };
+  applyTheme();
+  store.subscribe((changed) => {
+    if (changed.has('theme')) applyTheme();
+    if (changed.has('assets')) images.prune();
+  });
+
+  // Restore the autosaved board before anything renders.
+  try {
+    await initPersistence(store);
+  } catch (err) {
+    console.warn('Persistence unavailable', err);
+  }
+  applyTheme();
+
+  const board = new Board(canvas, store, images);
+  const toast = initToasts(ui);
+  const showHelp = initHelp(ui);
+
+  const app = {
+    store,
+    images,
+    board,
+    toast,
+    confirm: (opts) => confirmDialog(ui, opts),
+  } as App;
+
+  const actions: Actions = {
+    undo: () => store.undo(),
+    redo: () => store.redo(),
+    deleteSelection: () => act.deleteSelection(store),
+    duplicateSelection: () => act.duplicateSelection(store),
+    selectAll: () => act.selectAll(store),
+    copy: () => copySelection(app),
+    cut: () => cutSelection(app),
+    paste: () => pasteFromMenu(app),
+    reorder: (direction) => act.reorderSelection(store, direction),
+    nudge: (dx, dy) => act.nudgeSelection(store, dx, dy),
+    setStyle: (patch) => act.applyStyle(store, patch),
+    setTool: (tool) => store.setTool(tool),
+    toggleToolLock: () => store.setToolLocked(!store.toolLocked),
+    zoomIn: () => act.zoomStep(store, 1),
+    zoomOut: () => act.zoomStep(store, -1),
+    zoomReset: () => act.zoomReset(store),
+    zoomToFit: () => act.zoomToFit(store),
+    toggleTheme: () => store.setTheme(store.theme === 'dark' ? 'light' : 'dark'),
+    insertFiles: () => void insertFilesDialog(app),
+    importFiles: (files, at) => void importFiles(app, files, at),
+    openBoard: () => void openBoardDialog(app),
+    saveBoard: () => void saveBoardFile(app),
+    clearBoard: () => {
+      if (store.elements.length === 0) return;
+      void app
+        .confirm({
+          title: 'Clear the board?',
+          message: 'Everything on the board will be removed. You can undo this.',
+          confirmLabel: 'Clear board',
+          danger: true,
+        })
+        .then((ok) => {
+          if (ok) act.clearBoard(store);
+        });
+    },
+    startExport: () => {
+      if (store.mode !== 'export') beginExport(store);
+    },
+    cancelExport: () => endExport(store),
+    downloadFile: (id) => downloadFileElement(app, id),
+    showHelp,
+  };
+  (app as { actions: Actions }).actions = actions;
+  (app as { tools: App['tools'] }).tools = new ToolController(canvas, app);
+
+  mountMenu(app, ui);
+  mountToolbar(app, ui);
+  mountStylePanel(app, ui);
+  mountZoomControls(app, ui);
+  mountExportBar(app, ui);
+  mountContextMenu(app, ui, canvas);
+  initTextEditor(app, ui);
+  initShortcuts(app);
+  initClipboard(app);
+  initDragAndDrop(app, ui);
+
+  // Handy for debugging and for the e2e tests.
+  (window as unknown as { __quickwb: App }).__quickwb = app;
+  document.documentElement.dataset.ready = 'true';
+}
+
+void start();

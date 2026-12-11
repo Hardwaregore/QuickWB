@@ -1,0 +1,259 @@
+/**
+ * QuickWB shared data model. This file is the single source of truth for the
+ * shapes of data that cross module boundaries.
+ *
+ * COORDINATES
+ *  - "World" units are the board's own coordinate space (y grows downward).
+ *  - "Screen" units are CSS pixels relative to the top-left of the board canvas.
+ *  - screen = (world - camera.xy) * camera.z
+ *
+ * INFINITE ZOOM
+ *  camera.z may be anywhere in [MIN_ZOOM, MAX_ZOOM] (1e-12 .. 1e12), so world
+ *  sizes can be astronomically large or microscopically small. Therefore:
+ *  - NEVER use absolute epsilons/thresholds in world units (no `w < 0.001`,
+ *    no `tolerance = 5`). Every tolerance is expressed in screen px and
+ *    converted with `/ camera.z`.
+ *  - All sizes stored on elements (strokeWidth, fontSize, w, h, points) are
+ *    world units. Sizes the user picks in the UI are screen px at the time
+ *    of creation and are converted with `/ camera.z`.
+ *
+ * IMMUTABILITY
+ *  Elements are immutable values. To change one, create a new object
+ *  (`{ ...el, x: 1 }`). This is what makes undo history snapshots cheap.
+ */
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Axis-aligned rectangle. w and h are always >= 0. */
+export interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/** (x, y) is the world point shown at the viewport's top-left; z is screen px per world unit. */
+export interface Camera {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+/** Size of the board canvas in CSS px. */
+export interface Viewport {
+  readonly w: number;
+  readonly h: number;
+}
+
+export type ThemeName = 'light' | 'dark';
+
+/**
+ * A color is one of:
+ *  - 'ink'          theme foreground (near-black on light, near-white on dark)
+ *  - 'transparent'  nothing is drawn
+ *  - '#rrggbb' / '#rrggbbaa' hex
+ */
+export type Color = string;
+
+export type Dash = 'solid' | 'dashed' | 'dotted';
+export type ArrowHead = 'none' | 'arrow' | 'triangle' | 'dot';
+export type FontFamily = 'sans' | 'serif' | 'mono';
+export type TextAlign = 'left' | 'center' | 'right';
+
+/**
+ * Every element carries a full Style; fields that do not apply to an element
+ * type are simply ignored by the renderer.
+ *
+ * On an ELEMENT, strokeWidth and fontSize are WORLD units.
+ * In `store.prefs` (defaults for new elements) they are SCREEN px.
+ */
+export interface Style {
+  readonly stroke: Color;
+  readonly fill: Color;
+  readonly strokeWidth: number;
+  readonly dash: Dash;
+  /** 0..1 */
+  readonly opacity: number;
+  readonly fontSize: number;
+  readonly fontFamily: FontFamily;
+  readonly textAlign: TextAlign;
+  /** Only used by 'line' elements. */
+  readonly arrowStart: ArrowHead;
+  readonly arrowEnd: ArrowHead;
+}
+
+interface BaseElement {
+  readonly id: string;
+  /**
+   * Unrotated bounding box in world units. (x, y) is its top-left.
+   * `rotation` (radians, clockwise on screen) is applied about the box center.
+   */
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly rotation: number;
+  readonly style: Style;
+}
+
+/**
+ * Closed shapes. `text` is an optional label ('' = none).
+ *  - rect / ellipse / diamond: label is wrapped to the shape width and centred
+ *    horizontally + vertically.
+ *  - note: sticky note. Rounded filled card, no outline, label starts at the
+ *    top-left (respecting textAlign) and the note grows in height to fit.
+ */
+export interface ShapeElement extends BaseElement {
+  readonly type: 'rect' | 'ellipse' | 'diamond' | 'note';
+  readonly text: string;
+}
+
+/** Free-floating text. w/h are derived from the text layout (no wrapping, '\n' breaks lines). */
+export interface TextElement extends BaseElement {
+  readonly type: 'text';
+  readonly text: string;
+}
+
+/**
+ * Freehand stroke (pen / highlighter).
+ * `points` is a flat [x0, y0, x1, y1, ...] list in LOCAL coordinates: relative
+ * to (x, y), inside the unrotated box. (x, y, w, h) is the tight bounding box
+ * of the points (ignoring stroke width); w or h may be 0.
+ */
+export interface PathElement extends BaseElement {
+  readonly type: 'path';
+  readonly points: readonly number[];
+  /** Highlighter strokes render semi-transparent and behind-looking (multiply-ish). */
+  readonly highlighter: boolean;
+}
+
+/**
+ * Straight or curved line / arrow.
+ * `points` is flat LOCAL coordinates relative to (x, y), either
+ *   [sx, sy, ex, ey]             straight segment start -> end
+ *   [sx, sy, mx, my, ex, ey]     curve that passes THROUGH (mx, my) at t = 0.5
+ *                                (quadratic Bezier with control = 2*m - (s+e)/2)
+ * `rotation` is ALWAYS 0 for lines: rotating a line rotates its points.
+ * (x, y, w, h) is the tight bounding box of the points; w or h may be 0.
+ * Arrowheads come from style.arrowStart / style.arrowEnd.
+ */
+export interface LineElement extends BaseElement {
+  readonly type: 'line';
+  readonly points: readonly number[];
+}
+
+/** Raster/SVG image backed by an asset. */
+export interface ImageElement extends BaseElement {
+  readonly type: 'image';
+  readonly assetId: string;
+}
+
+/** A non-image attachment, shown as a small card (icon, name, size). */
+export interface FileElement extends BaseElement {
+  readonly type: 'file';
+  readonly assetId: string;
+  readonly name: string;
+  readonly mime: string;
+  /** bytes */
+  readonly size: number;
+}
+
+export type WBElement =
+  | ShapeElement
+  | TextElement
+  | PathElement
+  | LineElement
+  | ImageElement
+  | FileElement;
+
+export type ElementType = WBElement['type'];
+
+export type ToolId =
+  | 'select'
+  | 'hand'
+  | 'pen'
+  | 'highlighter'
+  | 'eraser'
+  | 'rect'
+  | 'ellipse'
+  | 'diamond'
+  | 'line'
+  | 'arrow'
+  | 'text'
+  | 'note';
+
+/** Binary payload referenced by image / file elements. */
+export interface Asset {
+  readonly id: string;
+  readonly blob: Blob;
+  readonly mime: string;
+  readonly name: string;
+}
+
+/** Serializable board contents (what gets autosaved and written to .qwb files). */
+export interface DocumentData {
+  readonly elements: readonly WBElement[];
+  readonly camera?: Camera;
+}
+
+/**
+ * Transient interaction visuals. Written by tools, drawn by the Board on top
+ * of the scene. Never persisted, never in history.
+ */
+export interface Overlay {
+  /** Rubber-band selection rectangle (world), or null. */
+  readonly marquee: Rect | null;
+  /** Element being created right now (pen stroke, shape, line). Drawn above everything. */
+  readonly draft: WBElement | null;
+  /** Eraser trail (world points, newest last), or null. */
+  readonly eraserTrail: readonly Point[] | null;
+  /** Elements the eraser has touched in the current gesture; drawn faded. */
+  readonly erasing: ReadonlySet<string>;
+  /** Element under the pointer while the select tool hovers (for a subtle outline), or null. */
+  readonly hoverId: string | null;
+}
+
+/** What changed, passed to store subscribers. */
+export type ChangeKind =
+  | 'elements'
+  | 'selection'
+  | 'camera'
+  | 'viewport'
+  | 'tool'
+  | 'prefs'
+  | 'theme'
+  | 'editing'
+  | 'history'
+  | 'overlay'
+  | 'mode'
+  | 'crop'
+  | 'assets';
+
+/** Oriented box around the current selection (see core/handles.ts). */
+export interface SelectionFrame {
+  /** World centre. */
+  readonly cx: number;
+  readonly cy: number;
+  /** World size of the unrotated box. */
+  readonly w: number;
+  readonly h: number;
+  readonly rotation: number;
+}
+
+export type HandleId =
+  | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+  | 'rotate'
+  /** line endpoints / bend handle */
+  | 'start' | 'end' | 'mid';
+
+export interface Handle {
+  readonly id: HandleId;
+  /** Screen position of the handle centre. */
+  readonly x: number;
+  readonly y: number;
+  /** CSS cursor to show when hovering it. */
+  readonly cursor: string;
+}
