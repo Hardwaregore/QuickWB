@@ -2,16 +2,20 @@
  * Selection frame + handle geometry shared by the select tool (hit-testing)
  * and the Board (drawing). Pure. Owner: core-geometry agent.
  */
-import type { Camera, Handle, LineElement, Point, Rect, SelectionFrame, WBElement } from './types';
-
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
+import { worldToScreen } from './camera';
+import { elementCenter, elementsAABB, handleDirection, lineEnds } from './elements';
+import { boundsOfPoints, rectFromPoints, rotatePoint } from './geometry';
+import type { Camera, Handle, HandleId, LineElement, Point, Rect, SelectionFrame, WBElement } from './types';
 
 /** Distance in screen px between the frame's top edge and the rotate handle. */
 export const ROTATE_HANDLE_OFFSET = 24;
 /** Screen px radius within which a handle is grabbed. */
 export const HANDLE_HIT_RADIUS = 10;
+
+/** Below this many screen px on a side, the edge handles of that axis are hidden. */
+const MIN_EDGE_HANDLE_PX = 40;
+
+const RESIZE_HANDLES: readonly HandleId[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 /**
  * Frame for a selection:
@@ -20,17 +24,42 @@ export const HANDLE_HIT_RADIUS = 10;
  *  - several: the axis-aligned union of elementAABB, rotation 0
  */
 export function selectionFrame(els: readonly WBElement[]): SelectionFrame | null {
-  return TODO();
+  if (els.length === 0) return null;
+  if (els.length === 1) {
+    const el = els[0];
+    const c = elementCenter(el);
+    return { cx: c.x, cy: c.y, w: el.w, h: el.h, rotation: el.rotation };
+  }
+  const r = elementsAABB(els);
+  if (!r) return null;
+  return { cx: r.x + r.w / 2, cy: r.y + r.h / 2, w: r.w, h: r.h, rotation: 0 };
+}
+
+/** World point at frame-local offset (dx, dy) from the centre. */
+function framePoint(frame: SelectionFrame, dx: number, dy: number): Point {
+  const c = { x: frame.cx, y: frame.cy };
+  return rotatePoint({ x: c.x + dx, y: c.y + dy }, c, frame.rotation);
 }
 
 /** The 4 world corners of a frame: nw, ne, se, sw. */
 export function frameCorners(frame: SelectionFrame): [Point, Point, Point, Point] {
-  return TODO();
+  const hw = frame.w / 2;
+  const hh = frame.h / 2;
+  return [framePoint(frame, -hw, -hh), framePoint(frame, hw, -hh), framePoint(frame, hw, hh), framePoint(frame, -hw, hh)];
 }
 
 /** Axis-aligned world bounds of a frame. */
 export function frameAABB(frame: SelectionFrame): Rect {
-  return TODO();
+  return boundsOfPoints(frameCorners(frame)) ?? { x: frame.cx, y: frame.cy, w: 0, h: 0 };
+}
+
+const AXIS_CURSORS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'] as const;
+
+/** Resize cursor for a handle whose outward direction (screen, y-down) is (dx, dy). */
+function resizeCursor(dx: number, dy: number, rotation: number): string {
+  const angle = Math.atan2(dy, dx) + (Number.isFinite(rotation) ? rotation : 0);
+  const deg = ((((angle * 180) / Math.PI) % 180) + 180) % 180;
+  return AXIS_CURSORS[Math.round(deg / 45) % 4];
 }
 
 /**
@@ -42,17 +71,51 @@ export function frameAABB(frame: SelectionFrame): Rect {
  * rotation (e.g. 'nwse-resize', 'ns-resize', 'grab' for rotate).
  */
 export function frameHandles(frame: SelectionFrame, camera: Camera): Handle[] {
-  return TODO();
+  const sw = frame.w * camera.z;
+  const sh = frame.h * camera.z;
+  const handles: Handle[] = [];
+  for (const id of RESIZE_HANDLES) {
+    const dir = handleDirection(id);
+    if (!dir) continue;
+    const [hx, hy] = dir;
+    // n/s sit on the horizontal edges (crowd the corners when the frame is narrow), e/w on the vertical ones.
+    if (hx === 0 && sw < MIN_EDGE_HANDLE_PX) continue;
+    if (hy === 0 && sh < MIN_EDGE_HANDLE_PX) continue;
+    const s = worldToScreen(camera, framePoint(frame, (hx * frame.w) / 2, (hy * frame.h) / 2));
+    handles.push({ id, x: s.x, y: s.y, cursor: resizeCursor(hx, hy, frame.rotation) });
+  }
+  const top = worldToScreen(camera, framePoint(frame, 0, -frame.h / 2));
+  const off = rotatePoint({ x: 0, y: -ROTATE_HANDLE_OFFSET }, { x: 0, y: 0 }, frame.rotation);
+  handles.push({ id: 'rotate', x: top.x + off.x, y: top.y + off.y, cursor: 'grab' });
+  return handles;
 }
 
 /** Handles for a single selected line: 'start', 'end' and 'mid' (bend). */
 export function lineHandles(line: LineElement, camera: Camera): Handle[] {
-  return TODO();
+  const { start, end, mid } = lineEnds(line);
+  const m = mid ?? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  const s = worldToScreen(camera, start);
+  const e = worldToScreen(camera, end);
+  const ms = worldToScreen(camera, m);
+  return [
+    { id: 'start', x: s.x, y: s.y, cursor: 'move' },
+    { id: 'end', x: e.x, y: e.y, cursor: 'move' },
+    { id: 'mid', x: ms.x, y: ms.y, cursor: 'move' },
+  ];
 }
 
 /** Closest handle within `radius` screen px of the screen point, or null. */
-export function hitHandle(handles: readonly Handle[], screen: Point, radius?: number): Handle | null {
-  return TODO();
+export function hitHandle(handles: readonly Handle[], screen: Point, radius: number = HANDLE_HIT_RADIUS): Handle | null {
+  let best: Handle | null = null;
+  let bestD = Infinity;
+  for (const h of handles) {
+    const d = Math.hypot(h.x - screen.x, h.y - screen.y);
+    if (d <= radius && d < bestD) {
+      best = h;
+      bestD = d;
+    }
+  }
+  return best;
 }
 
 /**
@@ -60,7 +123,15 @@ export function hitHandle(handles: readonly Handle[], screen: Point, radius?: nu
  * plain resize cursors. Edge handles are never omitted.
  */
 export function cropHandles(crop: Rect, camera: Camera): Handle[] {
-  return TODO();
+  const handles: Handle[] = [];
+  for (const id of RESIZE_HANDLES) {
+    const dir = handleDirection(id);
+    if (!dir) continue;
+    const [hx, hy] = dir;
+    const s = worldToScreen(camera, { x: crop.x + ((hx + 1) / 2) * crop.w, y: crop.y + ((hy + 1) / 2) * crop.h });
+    handles.push({ id, x: s.x, y: s.y, cursor: resizeCursor(hx, hy, 0) });
+  }
+  return handles;
 }
 
 /**
@@ -69,5 +140,16 @@ export function cropHandles(crop: Rect, camera: Camera): Handle[] {
  * w, h >= 0).
  */
 export function resizeCrop(crop: Rect, handle: Handle['id'], pointer: Point): Rect {
-  return TODO();
+  const dir = handleDirection(handle);
+  if (!dir || !Number.isFinite(pointer.x) || !Number.isFinite(pointer.y)) return crop;
+  const [hx, hy] = dir;
+  let x1 = crop.x;
+  let x2 = crop.x + crop.w;
+  let y1 = crop.y;
+  let y2 = crop.y + crop.h;
+  if (hx < 0) x1 = pointer.x;
+  if (hx > 0) x2 = pointer.x;
+  if (hy < 0) y1 = pointer.y;
+  if (hy > 0) y2 = pointer.y;
+  return rectFromPoints({ x: x1, y: y1 }, { x: x2, y: y2 });
 }

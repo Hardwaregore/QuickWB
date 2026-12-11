@@ -70,8 +70,13 @@ async function start(): Promise<void> {
   } as App;
 
   const actions: Actions = {
-    undo: () => store.undo(),
-    redo: () => store.redo(),
+    // Undo during a drag cancels just the drag (it holds pre-gesture originals).
+    undo: () => {
+      if (!app.tools.cancelGesture()) store.undo();
+    },
+    redo: () => {
+      if (!app.tools.cancelGesture()) store.redo();
+    },
     deleteSelection: () => act.deleteSelection(store),
     duplicateSelection: () => act.duplicateSelection(store),
     selectAll: () => act.selectAll(store),

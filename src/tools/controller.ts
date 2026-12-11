@@ -36,12 +36,13 @@
  *  - Press on an element (hitTestAll, tolerance 6 px): select it (Shift
  *    toggles membership). Dragging past 3 px moves the whole selection
  *    (Shift constrains to one axis, Alt drags a duplicate instead).
- *    Pressing inside the selection frame of a multi-selection drags it too.
+ *    Pressing inside the selection frame drags it too (any selection except
+ *    a single line, whose box is mostly empty space).
  *  - Press on empty board: clear selection (unless Shift) and drag a marquee
  *    (overlay.marquee); elements intersecting it get selected live.
  *  - Double-click / double-tap (detect manually: two presses < 350 ms and
- *    < 6 px apart): on text / rect / ellipse / diamond / note ->
- *    store.setEditing(id); on a file element -> app.actions.downloadFile(id);
+ *    < 6 px apart): on text / rect / ellipse / diamond / note (also inside
+ *    an unfilled shape) -> store.setEditing(id); on a file element -> app.actions.downloadFile(id);
  *    on empty board -> create an empty text element there (text tool style)
  *    and edit it.
  *  - Hover: set overlay.hoverId and an appropriate cursor (move over
@@ -71,7 +72,8 @@
  *    than 4 px creates nothing. Then same as shapes.
  *
  * TEXT
- *  - Click on an existing text / labelled shape: edit it. Otherwise create an
+ *  - Click on an existing text / note / shape (also inside an unfilled
+ *    shape, which then gets a label): edit it. Otherwise create an
  *    empty text element at the click (createText + styleForTool), add it
  *    WITHOUT committing, and store.setEditing(id). The text editor commits or
  *    rolls back. Unless toolLocked, switch to the select tool.
@@ -87,28 +89,409 @@
  * via the trail), default/move/resize in select.
  */
 import type { App, ToolsApi } from '../app';
-import type { Point } from '../core/types';
+import { clampZoom, panBy, screenToWorld, zoomAt } from '../core/camera';
+import type { Point, ToolId } from '../core/types';
+import { isEditableTarget } from '../ui/dom';
+import { cropCursor, cropGesture, panGesture } from './crop';
+import { creationGesture } from './draw';
+import type { Gesture, PointerSample, ToolContext } from './gesture';
+import { screenDist } from './gesture';
+import { wheelPixels, wheelZoomFactor } from './math';
+import { selectCursor, selectGesture } from './select';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
+const DOUBLE_MS = 350;
+const DOUBLE_PX = 6;
+
+const ERASER_CURSOR =
+  `url("data:image/svg+xml,${encodeURIComponent(
+    "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18'><circle cx='9' cy='9' r='7' fill='rgba(255,255,255,0.6)' stroke='#1b1b1f' stroke-width='1.5'/></svg>",
+  )}") 9 9, crosshair`;
+
+function toolCursor(tool: ToolId): string {
+  switch (tool) {
+    case 'select':
+      return 'default';
+    case 'hand':
+      return 'grab';
+    case 'text':
+      return 'text';
+    case 'eraser':
+      return ERASER_CURSOR;
+    default:
+      return 'crosshair';
+  }
+}
+
+function isEditable(target: EventTarget | null): boolean {
+  try {
+    return isEditableTarget(target);
+  } catch {
+    if (!(target instanceof HTMLElement)) return false;
+    return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+  }
+}
+
+interface Pinch {
+  readonly ids: readonly [number, number];
+  readonly d0: number;
+  readonly world0: Point;
+  readonly z0: number;
+}
 
 export class ToolController implements ToolsApi {
+  private readonly ctx: ToolContext;
+  private readonly disposers: (() => void)[] = [];
+  private gesture: Gesture | null = null;
+  private gesturePointer: number | null = null;
+  private lastSample: PointerSample | null = null;
+  /** Last pointer position over the canvas (screen px), for pointerWorld() and hover refreshes. */
+  private lastScreen: Point | null = null;
+  private readonly touches = new Map<number, Point>();
+  private pinch: Pinch | null = null;
+  private safariZoom: number | null = null;
+  private spaceDown = false;
+  private lastPress: { t: number; screen: Point } | null = null;
+  private cursor = '';
+  private lastTool: ToolId;
+  private lastMode: string;
+
   /** `app.tools` is not available yet while constructing. Attaches all listeners. */
-  constructor(canvas: HTMLCanvasElement, app: App) {
-    void canvas;
-    void app;
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    app: App,
+  ) {
+    const store = app.store;
+    this.ctx = { app, store };
+    this.lastTool = store.tool;
+    this.lastMode = store.mode;
+
+    this.listen(canvas, 'pointerdown', (e) => this.onDown(e as PointerEvent));
+    this.listen(canvas, 'pointermove', (e) => this.onMove(e as PointerEvent));
+    this.listen(canvas, 'pointerup', (e) => this.onUp(e as PointerEvent));
+    this.listen(canvas, 'pointercancel', (e) => this.onCancel(e as PointerEvent));
+    this.listen(canvas, 'lostpointercapture', (e) => this.onLostCapture(e as PointerEvent));
+    this.listen(canvas, 'pointerleave', (e) => this.onLeave(e as PointerEvent));
+    this.listen(canvas, 'wheel', (e) => this.onWheel(e as WheelEvent), { passive: false });
+    this.listen(canvas, 'gesturestart', (e) => this.onSafariGesture(e, 'start'));
+    this.listen(canvas, 'gesturechange', (e) => this.onSafariGesture(e, 'change'));
+    this.listen(canvas, 'gestureend', (e) => this.onSafariGesture(e, 'end'));
+    this.listen(window, 'keydown', (e) => this.onKey(e as KeyboardEvent, true));
+    this.listen(window, 'keyup', (e) => this.onKey(e as KeyboardEvent, false));
+    this.listen(window, 'blur', () => {
+      this.spaceDown = false;
+      this.refreshCursor();
+    });
+
+    this.disposers.push(
+      store.subscribe((changed) => {
+        if (!changed.has('tool') && !changed.has('mode')) return;
+        if (store.tool === this.lastTool && store.mode === this.lastMode) return;
+        this.lastTool = store.tool;
+        this.lastMode = store.mode;
+        this.cancelGesture();
+        if (store.overlay.hoverId !== null) store.setOverlay({ hoverId: null });
+        this.refreshCursor();
+      }),
+    );
+    this.refreshCursor();
   }
 
   cancelGesture(): boolean {
-    return TODO();
+    if (this.pinch) {
+      this.pinch = null;
+      return true;
+    }
+    const g = this.gesture;
+    if (!g) return false;
+    this.endGesture();
+    g.cancel();
+    this.refreshCursor();
+    return true;
   }
 
   pointerWorld(): Point | null {
-    return TODO();
+    return this.lastScreen ? screenToWorld(this.ctx.store.camera, this.lastScreen) : null;
   }
 
   destroy(): void {
-    TODO();
+    this.cancelGesture();
+    for (const d of this.disposers.splice(0)) d();
+  }
+
+  // ------------------------------------------------------------ plumbing
+  private listen(target: EventTarget, type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions): void {
+    target.addEventListener(type, fn, opts);
+    this.disposers.push(() => target.removeEventListener(type, fn, opts));
+  }
+
+  private sample(e: PointerEvent, withCoalesced = false): PointerSample | null {
+    const r = this.canvas.getBoundingClientRect();
+    const toScreen = (ev: { clientX: number; clientY: number }): Point => ({ x: ev.clientX - r.left, y: ev.clientY - r.top });
+    const screen = toScreen(e);
+    if (!Number.isFinite(screen.x) || !Number.isFinite(screen.y)) return null;
+    let coalesced: Point[] = [];
+    if (withCoalesced && typeof e.getCoalescedEvents === 'function') {
+      coalesced = e.getCoalescedEvents().map(toScreen).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+    }
+    if (coalesced.length === 0) coalesced = [screen];
+    return {
+      screen,
+      world: screenToWorld(this.ctx.store.camera, screen),
+      shift: e.shiftKey,
+      alt: e.altKey,
+      coalesced,
+    };
+  }
+
+  private begin(e: PointerEvent, g: Gesture, s: PointerSample): void {
+    this.gesture = g;
+    this.gesturePointer = e.pointerId;
+    this.lastSample = s;
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer already gone (synthetic or released): the gesture still ends on pointerup.
+    }
+    if (this.ctx.store.overlay.hoverId !== null) this.ctx.store.setOverlay({ hoverId: null });
+    this.refreshCursor();
+  }
+
+  /** Detach the gesture (before calling its up/cancel, which may change the tool). */
+  private endGesture(): void {
+    const id = this.gesturePointer;
+    this.gesture = null;
+    this.gesturePointer = null;
+    if (id !== null && this.canvas.hasPointerCapture(id)) {
+      try {
+        this.canvas.releasePointerCapture(id);
+      } catch {
+        // already released
+      }
+    }
+  }
+
+  private finish(s: PointerSample): void {
+    const g = this.gesture;
+    if (!g) return;
+    this.endGesture();
+    g.up(s);
+    this.refreshCursor();
+  }
+
+  // ------------------------------------------------------------- pointer
+  private onDown(e: PointerEvent): void {
+    if (e.button !== 0 && e.button !== 1) return;
+    const s = this.sample(e);
+    if (!s) return;
+    const { store } = this.ctx;
+    this.lastScreen = s.screen;
+    this.blurChrome();
+
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, s.screen);
+      if (this.touches.size === 2 && !this.pinch) {
+        this.cancelGesture();
+        this.startPinch();
+        return;
+      }
+      if (this.touches.size > 2 || this.pinch) return;
+    }
+    if (this.gesture) return;
+
+    if (e.button === 1) {
+      e.preventDefault(); // no autoscroll
+      this.begin(e, panGesture(this.ctx, s), s);
+      return;
+    }
+    if (store.editingId !== null) {
+      store.setEditing(null);
+      return;
+    }
+
+    let g: Gesture | null;
+    if (this.spaceDown || store.tool === 'hand') g = panGesture(this.ctx, s);
+    else if (store.mode === 'export') g = cropGesture(this.ctx, s);
+    else if (store.tool === 'select') g = selectGesture(this.ctx, s, this.isDoublePress(s.screen));
+    else g = creationGesture(this.ctx, s, store.tool);
+    if (g) this.begin(e, g, s);
+  }
+
+  private isDoublePress(screen: Point): boolean {
+    const now = performance.now();
+    const prev = this.lastPress;
+    const isDouble = prev !== null && now - prev.t < DOUBLE_MS && screenDist(prev.screen, screen) < DOUBLE_PX;
+    // A third press starts a new pair rather than counting as another double.
+    this.lastPress = isDouble ? null : { t: now, screen };
+    return isDouble;
+  }
+
+  private onMove(e: PointerEvent): void {
+    const s = this.sample(e, true);
+    if (!s) return;
+    this.lastScreen = s.screen;
+    if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, s.screen);
+    if (this.pinch) {
+      if (this.pinch.ids.includes(e.pointerId)) this.updatePinch();
+      return;
+    }
+    if (this.gesture) {
+      if (e.pointerId !== this.gesturePointer) return;
+      this.lastSample = s;
+      this.gesture.move(s);
+      this.refreshCursor();
+      return;
+    }
+    if (e.buttons === 0) this.hover(s.screen);
+  }
+
+  private onUp(e: PointerEvent): void {
+    this.touches.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.pinch.ids.includes(e.pointerId)) this.pinch = null;
+      return;
+    }
+    if (this.gesture && e.pointerId === this.gesturePointer) {
+      const s = this.sample(e) ?? this.lastSample;
+      if (s) this.finish(s);
+      else this.cancelGesture();
+    }
+  }
+
+  private onCancel(e: PointerEvent): void {
+    this.touches.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.pinch.ids.includes(e.pointerId)) this.pinch = null;
+      return;
+    }
+    if (this.gesture && e.pointerId === this.gesturePointer) this.cancelGesture();
+  }
+
+  /** Capture lost without a pointerup (e.g. the OS took the pointer): keep the work done so far. */
+  private onLostCapture(e: PointerEvent): void {
+    if (this.gesture && e.pointerId === this.gesturePointer && this.lastSample) this.finish(this.lastSample);
+  }
+
+  private onLeave(e: PointerEvent): void {
+    if (e.pointerType !== 'mouse' || this.gesture) return;
+    this.lastScreen = null;
+    if (this.ctx.store.overlay.hoverId !== null) this.ctx.store.setOverlay({ hoverId: null });
+  }
+
+  /** Let keyboard shortcuts reach the board after clicking a toolbar button (and keep Space from pressing it). */
+  private blurChrome(): void {
+    const ae = document.activeElement;
+    if (ae instanceof HTMLElement && ae !== document.body && !isEditable(ae)) ae.blur();
+  }
+
+  // --------------------------------------------------------------- pinch
+  private startPinch(): void {
+    const [a, b] = [...this.touches.entries()];
+    const d0 = screenDist(a[1], b[1]);
+    if (!(d0 > 0)) return;
+    const mid = { x: (a[1].x + b[1].x) / 2, y: (a[1].y + b[1].y) / 2 };
+    const cam = this.ctx.store.camera;
+    this.pinch = { ids: [a[0], b[0]], d0, world0: screenToWorld(cam, mid), z0: cam.z };
+  }
+
+  private updatePinch(): void {
+    const p = this.pinch;
+    if (!p) return;
+    const a = this.touches.get(p.ids[0]);
+    const b = this.touches.get(p.ids[1]);
+    if (!a || !b) return;
+    const z = clampZoom((p.z0 * screenDist(a, b)) / p.d0);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    // Keep the world point first under the fingers' midpoint under the current midpoint.
+    this.ctx.store.setCamera({ x: p.world0.x - mid.x / z, y: p.world0.y - mid.y / z, z });
+  }
+
+  // ------------------------------------------------------- wheel / keys
+  private onWheel(e: WheelEvent): void {
+    e.preventDefault();
+    const { store } = this.ctx;
+    const cam = store.camera;
+    const [dx, dy] = wheelPixels(e.deltaX, e.deltaY, e.deltaMode, store.viewport.h);
+    if (e.ctrlKey || e.metaKey) {
+      const r = this.canvas.getBoundingClientRect();
+      store.setCamera(zoomAt(cam, { x: e.clientX - r.left, y: e.clientY - r.top }, cam.z * wheelZoomFactor(dy)));
+      return;
+    }
+    // Shift + vertical wheel scrolls sideways (for mice without a horizontal wheel).
+    const [px, py] = e.shiftKey && dx === 0 ? [dy, 0] : [dx, dy];
+    store.setCamera(panBy(cam, -px, -py));
+  }
+
+  /** Safari trackpad pinch (it sends gesture events instead of ctrl+wheel). */
+  private onSafariGesture(e: Event, phase: 'start' | 'change' | 'end'): void {
+    e.preventDefault();
+    // iOS also emits these for touch pinches, which the pointer path already handles.
+    if (this.touches.size > 0 || this.pinch) return;
+    const { store } = this.ctx;
+    if (phase === 'start') this.safariZoom = store.camera.z;
+    else if (phase === 'end') this.safariZoom = null;
+    else if (this.safariZoom !== null) {
+      const ge = e as unknown as { scale?: unknown; clientX?: unknown; clientY?: unknown };
+      if (typeof ge.scale !== 'number' || !(ge.scale > 0)) return;
+      const r = this.canvas.getBoundingClientRect();
+      const anchor =
+        typeof ge.clientX === 'number' && typeof ge.clientY === 'number'
+          ? { x: ge.clientX - r.left, y: ge.clientY - r.top }
+          : { x: r.width / 2, y: r.height / 2 };
+      store.setCamera(zoomAt(store.camera, anchor, this.safariZoom * ge.scale));
+    }
+  }
+
+  private onKey(e: KeyboardEvent, down: boolean): void {
+    if (e.code === 'Space' || e.key === ' ') {
+      if (isEditable(e.target)) return;
+      e.preventDefault();
+      if (this.spaceDown !== down) {
+        this.spaceDown = down;
+        this.refreshCursor();
+      }
+      return;
+    }
+    // Re-apply the gesture so Shift / Alt take effect without moving the pointer.
+    if ((e.key === 'Shift' || e.key === 'Alt') && this.gesture && this.lastSample) {
+      if (e.key === 'Alt') e.preventDefault();
+      const s: PointerSample = {
+        ...this.lastSample,
+        world: screenToWorld(this.ctx.store.camera, this.lastSample.screen),
+        shift: e.shiftKey,
+        alt: e.altKey,
+        coalesced: [],
+      };
+      this.lastSample = s;
+      this.gesture.move(s);
+    }
+  }
+
+  // ------------------------------------------------------ hover / cursor
+  private hover(screen: Point): void {
+    const { store } = this.ctx;
+    const world = screenToWorld(store.camera, screen);
+    let cursor: string;
+    let hoverId: string | null = null;
+    if (this.spaceDown || store.tool === 'hand') cursor = 'grab';
+    else if (store.mode === 'export') cursor = cropCursor(store, screen, world);
+    else if (store.tool === 'select') ({ cursor, hoverId } = selectCursor(store, screen, world));
+    else cursor = toolCursor(store.tool);
+    if (store.overlay.hoverId !== hoverId) store.setOverlay({ hoverId });
+    this.setCursor(cursor);
+  }
+
+  private refreshCursor(): void {
+    const gc = this.gesture?.cursor?.() ?? null;
+    if (gc) this.setCursor(gc);
+    else if (this.gesture) this.setCursor(this.spaceDown ? 'grab' : toolCursor(this.ctx.store.tool));
+    else if (this.lastScreen) this.hover(this.lastScreen);
+    else this.setCursor(this.spaceDown ? 'grab' : toolCursor(this.ctx.store.tool));
+  }
+
+  private setCursor(cursor: string): void {
+    // Compare with what we set: the browser normalises style.cursor (url quoting).
+    if (this.cursor === cursor) return;
+    this.cursor = cursor;
+    this.canvas.style.cursor = cursor;
   }
 }

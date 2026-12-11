@@ -9,27 +9,277 @@
  * opacity to 0..1, negative w/h -> abs, rotation of lines -> 0, duplicate ids
  * -> re-id'd).
  */
-import type { Asset, Color, DocumentData, Style, WBElement } from './types';
+import { FILE_FORMAT_VERSION, MAX_ZOOM, MIN_ZOOM } from './constants';
+import type {
+  ArrowHead,
+  Asset,
+  Camera,
+  Color,
+  Dash,
+  DocumentData,
+  FontFamily,
+  Style,
+  TextAlign,
+  WBElement,
+} from './types';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
+const MAX_STRING = 1e6;
+const MAX_PATH_POINTS = 2e6;
+/** Far beyond any sane coordinate (zoom reaches 1e12), but safe from overflow in later maths. */
+const MAX_COORD = 1e30;
+const MAX_ID = 200;
+
+const DASHES: readonly Dash[] = ['solid', 'dashed', 'dotted'];
+const HEADS: readonly ArrowHead[] = ['none', 'arrow', 'triangle', 'dot'];
+const FAMILIES: readonly FontFamily[] = ['sans', 'serif', 'mono'];
+const ALIGNS: readonly TextAlign[] = ['left', 'center', 'right'];
+const SAFE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/svg+xml',
+  'image/bmp',
+  'image/avif',
+]);
+
+/** Used only when a stored element has no usable style fields at all. */
+const FALLBACK_STYLE: Style = {
+  stroke: 'ink',
+  fill: 'transparent',
+  strokeWidth: 2,
+  dash: 'solid',
+  opacity: 1,
+  fontSize: 24,
+  fontFamily: 'sans',
+  textAlign: 'left',
+  arrowStart: 'none',
+  arrowEnd: 'none',
 };
+
+type Rec = Record<string, unknown>;
+
+function isRec(v: unknown): v is Rec {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+/** Own-property read only, so inherited names (constructor, __proto__) are never picked up. */
+function get(o: Rec, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined;
+}
+function coord(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_COORD ? v : null;
+}
+function positive(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_COORD ? v : null;
+}
+function oneOf<T extends string>(v: unknown, list: readonly T[]): T | null {
+  return typeof v === 'string' && (list as readonly string[]).includes(v) ? (v as T) : null;
+}
+function randomId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let s = '';
+  for (const b of bytes) s += b.toString(16).padStart(2, '0');
+  return s;
+}
+
+const COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 /** True for 'ink', 'transparent', '#rgb', '#rrggbb', '#rrggbbaa' (case-insensitive). */
 export function isValidColor(value: unknown): value is Color {
-  return TODO();
+  return typeof value === 'string' && (value === 'ink' || value === 'transparent' || COLOR_RE.test(value));
 }
+
 /** Returns a valid Style built from `value`, falling back to `fallback` field by field. */
 export function sanitizeStyle(value: unknown, fallback: Style): Style {
-  return TODO();
+  const o: Rec = isRec(value) ? value : {};
+  const opacity = get(o, 'opacity');
+  return {
+    stroke: isValidColor(get(o, 'stroke')) ? (get(o, 'stroke') as Color) : fallback.stroke,
+    fill: isValidColor(get(o, 'fill')) ? (get(o, 'fill') as Color) : fallback.fill,
+    strokeWidth: positive(get(o, 'strokeWidth')) ?? fallback.strokeWidth,
+    dash: oneOf(get(o, 'dash'), DASHES) ?? fallback.dash,
+    opacity:
+      typeof opacity === 'number' && Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : fallback.opacity,
+    fontSize: positive(get(o, 'fontSize')) ?? fallback.fontSize,
+    fontFamily: oneOf(get(o, 'fontFamily'), FAMILIES) ?? fallback.fontFamily,
+    textAlign: oneOf(get(o, 'textAlign'), ALIGNS) ?? fallback.textAlign,
+    arrowStart: oneOf(get(o, 'arrowStart'), HEADS) ?? fallback.arrowStart,
+    arrowEnd: oneOf(get(o, 'arrowEnd'), HEADS) ?? fallback.arrowEnd,
+  };
 }
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' && v.length <= MAX_STRING ? v : null;
+}
+
+function flatPoints(v: unknown, allowed: (n: number) => boolean): number[] | null {
+  if (!Array.isArray(v) || v.length > MAX_PATH_POINTS * 2 || !allowed(v.length)) return null;
+  const out: number[] = new Array<number>(v.length);
+  for (let i = 0; i < v.length; i++) {
+    const n = coord(v[i]);
+    if (n === null) return null;
+    out[i] = n;
+  }
+  return out;
+}
+
+function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null {
+  if (!isRec(value)) return null;
+  const x = coord(get(value, 'x'));
+  const y = coord(get(value, 'y'));
+  const w = coord(get(value, 'w'));
+  const h = coord(get(value, 'h'));
+  if (x === null || y === null || w === null || h === null) return null;
+
+  let id = get(value, 'id');
+  if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID || usedIds.has(id)) {
+    do id = randomId();
+    while (usedIds.has(id as string));
+  }
+  const rot = coord(get(value, 'rotation'));
+  const base = {
+    id: id as string,
+    x,
+    y,
+    w: Math.abs(w),
+    h: Math.abs(h),
+    rotation: rot ?? 0,
+    style: sanitizeStyle(get(value, 'style'), FALLBACK_STYLE),
+  };
+
+  let el: WBElement | null = null;
+  switch (get(value, 'type')) {
+    case 'rect':
+    case 'ellipse':
+    case 'diamond':
+    case 'note': {
+      const text = get(value, 'text') === undefined ? '' : str(get(value, 'text'));
+      if (text === null) return null;
+      el = { ...base, type: get(value, 'type') as 'rect' | 'ellipse' | 'diamond' | 'note', text };
+      break;
+    }
+    case 'text': {
+      const text = get(value, 'text') === undefined ? '' : str(get(value, 'text'));
+      if (text === null) return null;
+      el = { ...base, type: 'text', text };
+      break;
+    }
+    case 'path': {
+      const points = flatPoints(get(value, 'points'), (n) => n >= 2 && n % 2 === 0);
+      if (!points) return null;
+      el = { ...base, type: 'path', points, highlighter: get(value, 'highlighter') === true };
+      break;
+    }
+    case 'line': {
+      const points = flatPoints(get(value, 'points'), (n) => n === 4 || n === 6);
+      if (!points) return null;
+      el = { ...base, rotation: 0, type: 'line', points };
+      break;
+    }
+    case 'image': {
+      const assetId = str(get(value, 'assetId'));
+      if (!assetId || assetId.length > MAX_ID) return null;
+      el = { ...base, type: 'image', assetId };
+      break;
+    }
+    case 'file': {
+      const assetId = str(get(value, 'assetId'));
+      const name = str(get(value, 'name'));
+      const mime = str(get(value, 'mime'));
+      const size = get(value, 'size');
+      if (!assetId || assetId.length > MAX_ID || name === null || mime === null) return null;
+      el = {
+        ...base,
+        type: 'file',
+        assetId,
+        name,
+        mime,
+        size: typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : 0,
+      };
+      break;
+    }
+    default:
+      return null;
+  }
+  usedIds.add(el.id);
+  return el;
+}
+
 /** Keeps only well-formed elements (see file comment). Never throws. */
 export function sanitizeElements(value: unknown): WBElement[] {
-  return TODO();
+  if (!Array.isArray(value)) return [];
+  const used = new Set<string>();
+  const out: WBElement[] = [];
+  try {
+    for (const v of value) {
+      const el = sanitizeElement(v, used);
+      if (el) out.push(el);
+    }
+  } catch {
+    // Hostile getters / exotic objects: keep what was validated so far.
+  }
+  return out;
 }
+
+function sanitizeCamera(value: unknown): Camera | undefined {
+  if (!isRec(value)) return undefined;
+  const x = coord(get(value, 'x'));
+  const y = coord(get(value, 'y'));
+  const z = positive(get(value, 'z'));
+  if (x === null || y === null || z === null) return undefined;
+  return { x, y, z: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) };
+}
+
 /** Never throws; returns an empty document for garbage input. */
 export function sanitizeDocument(value: unknown): DocumentData {
-  return TODO();
+  if (!isRec(value)) return { elements: [] };
+  const elements = sanitizeElements(get(value, 'elements'));
+  const camera = sanitizeCamera(get(value, 'camera'));
+  return camera ? { elements, camera } : { elements };
+}
+
+// ------------------------------------------------------------ base64
+const B64_CHUNK = 3 * 10922; // multiple of 3 so chunks concatenate without padding
+
+async function toBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += B64_CHUNK) {
+    const chunk = bytes.subarray(i, i + B64_CHUNK);
+    let bin = '';
+    for (let j = 0; j < chunk.length; j++) bin += String.fromCharCode(chunk[j]);
+    parts.push(btoa(bin));
+  }
+  return parts.join('');
+}
+
+const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const B64_DECODE_CHUNK = 4 * 8192;
+
+function fromBase64(data: string): Uint8Array<ArrayBuffer> | null {
+  if (data.length % 4 !== 0 || !B64_RE.test(data)) return null;
+  const pad = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((data.length / 4) * 3 - pad);
+  let pos = 0;
+  try {
+    for (let i = 0; i < data.length; i += B64_DECODE_CHUNK) {
+      const bin = atob(data.slice(i, i + B64_DECODE_CHUNK));
+      for (let j = 0; j < bin.length; j++) out[pos++] = bin.charCodeAt(j);
+    }
+  } catch {
+    return null;
+  }
+  return out;
+}
+
+/** Ids of the assets referenced by image/file elements. */
+export function referencedAssetIds(elements: readonly WBElement[]): Set<string> {
+  const ids = new Set<string>();
+  for (const el of elements) {
+    if (el.type === 'image' || el.type === 'file') ids.add(el.assetId);
+  }
+  return ids;
 }
 
 /**
@@ -41,8 +291,25 @@ export function sanitizeDocument(value: unknown): DocumentData {
  * }
  */
 export async function serializeBoard(doc: DocumentData, assets: readonly Asset[]): Promise<Blob> {
-  return TODO();
+  const used = referencedAssetIds(doc.elements);
+  const parts: string[] = [
+    `{"app":"quickwb","version":${FILE_FORMAT_VERSION},"document":${JSON.stringify({
+      elements: doc.elements,
+      camera: doc.camera,
+    })},"assets":[`,
+  ];
+  let first = true;
+  for (const a of assets) {
+    if (!used.has(a.id)) continue;
+    const head = JSON.stringify({ id: a.id, name: a.name, mime: a.mime });
+    // Splice the data field in by hand so large payloads never pass through JSON.stringify.
+    parts.push(`${first ? '' : ','}${head.slice(0, -1)},"data":"`, await toBase64(a.blob), '"}');
+    first = false;
+  }
+  parts.push(']}');
+  return new Blob(parts, { type: 'application/json' });
 }
+
 /**
  * Parse a .qwb file. Rejects (throws Error with a user-presentable message)
  * when the file is not JSON or not a QuickWB board; otherwise sanitises.
@@ -50,10 +317,47 @@ export async function serializeBoard(doc: DocumentData, assets: readonly Asset[]
  * kept as 'application/octet-stream'.
  */
 export async function deserializeBoard(file: Blob): Promise<{ doc: DocumentData; assets: Asset[] }> {
-  return TODO();
-}
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    throw new Error('This file is not a QuickWB board.');
+  }
+  if (!isRec(parsed) || get(parsed, 'app') !== 'quickwb' || !isRec(get(parsed, 'document'))) {
+    throw new Error('This file is not a QuickWB board.');
+  }
+  const version = get(parsed, 'version');
+  if (typeof version !== 'number' || !Number.isFinite(version) || version < 1) {
+    throw new Error('This file is not a QuickWB board.');
+  }
+  if (version > FILE_FORMAT_VERSION) {
+    throw new Error('This board was saved by a newer version of QuickWB.');
+  }
 
-/** Ids of the assets referenced by image/file elements. */
-export function referencedAssetIds(elements: readonly WBElement[]): Set<string> {
-  return TODO();
+  const doc = sanitizeDocument(get(parsed, 'document'));
+  const wanted = referencedAssetIds(doc.elements);
+  const assets: Asset[] = [];
+  const seen = new Set<string>();
+  const rawAssets = get(parsed, 'assets');
+  if (Array.isArray(rawAssets)) {
+    for (const a of rawAssets) {
+      if (!isRec(a)) continue;
+      const id = get(a, 'id');
+      const data = get(a, 'data');
+      if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID || seen.has(id)) continue;
+      if (!wanted.has(id) || typeof data !== 'string') continue;
+      const bytes = fromBase64(data);
+      if (!bytes) continue;
+      const rawMime = get(a, 'mime');
+      const mime =
+        typeof rawMime === 'string' && SAFE_IMAGE_MIMES.has(rawMime.toLowerCase())
+          ? rawMime.toLowerCase()
+          : 'application/octet-stream';
+      const rawName = get(a, 'name');
+      const name = typeof rawName === 'string' && rawName.length <= 1000 && rawName ? rawName : 'file';
+      seen.add(id);
+      assets.push({ id, name, mime, blob: new Blob([bytes], { type: mime }) });
+    }
+  }
+  return { doc, assets };
 }

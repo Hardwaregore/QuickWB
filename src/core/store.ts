@@ -11,6 +11,8 @@
  *   Keep at most 200 undo steps.
  */
 import { AssetStore } from './assets';
+import { clampZoom } from './camera';
+import { defaultPrefs } from './elements';
 import type {
   Camera,
   ChangeKind,
@@ -24,175 +26,438 @@ import type {
   WBElement,
 } from './types';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
-
 export type StoreListener = (changed: ReadonlySet<ChangeKind>) => void;
 export type AppMode = 'board' | 'export';
+
+const MAX_UNDO_STEPS = 200;
+
+interface Snapshot {
+  readonly elements: readonly WBElement[];
+  readonly selection: ReadonlySet<string>;
+}
+
+/** A fresh, empty Overlay value. */
+export function emptyOverlay(): Overlay {
+  return { marquee: null, draft: null, eraserTrail: null, erasing: new Set(), hoverId: null };
+}
+
+function isOverlayEmpty(o: Overlay): boolean {
+  return !o.marquee && !o.draft && !o.eraserTrail && o.erasing.size === 0 && o.hoverId === null;
+}
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const v of a) if (!b.has(v)) return false;
+  return true;
+}
+
+function sameRect(a: Rect | null, b: Rect | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
 
 export class Store {
   readonly assets = new AssetStore();
 
+  private _elements: readonly WBElement[] = [];
+  private _selection: ReadonlySet<string> = new Set();
+  private _camera: Camera = { x: 0, y: 0, z: 1 };
+  private _viewport: Viewport = { w: 0, h: 0 };
+  private _tool: ToolId = 'select';
+  private _toolLocked = false;
+  private _prefs: Style = defaultPrefs();
+  private _theme: ThemeName = 'light';
+  private _editingId: string | null = null;
+  private _overlay: Overlay = emptyOverlay();
+  private _mode: AppMode = 'board';
+  private _crop: Rect | null = null;
+
+  /** states[index] is the last committed state; undo steps back, redo forward. */
+  private states: Snapshot[] = [{ elements: this._elements, selection: this._selection }];
+  private index = 0;
+
+  private listeners = new Set<StoreListener>();
+
   constructor() {
-    // Initial state: no elements, camera {x:0,y:0,z:1}, viewport {w:0,h:0},
-    // tool 'select', prefs = defaultPrefs(), theme 'light', mode 'board'.
-    // Subscribes to assets.onChange and re-emits it as an 'assets' change.
+    this.assets.onChange = () => this.emit(['assets']);
   }
 
   // ------------------------------------------------------------ reading
   /** Z-ordered: later elements are drawn on top. */
   get elements(): readonly WBElement[] {
-    return TODO();
+    return this._elements;
   }
   get selection(): ReadonlySet<string> {
-    return TODO();
+    return this._selection;
   }
   get camera(): Camera {
-    return TODO();
+    return this._camera;
   }
   get viewport(): Viewport {
-    return TODO();
+    return this._viewport;
   }
   get tool(): ToolId {
-    return TODO();
+    return this._tool;
   }
   /** When true, creation tools stay active after creating an element. */
   get toolLocked(): boolean {
-    return TODO();
+    return this._toolLocked;
   }
   /** Defaults for new elements. strokeWidth / fontSize are SCREEN px. */
   get prefs(): Style {
-    return TODO();
+    return this._prefs;
   }
   get theme(): ThemeName {
-    return TODO();
+    return this._theme;
   }
   /** Id of the element whose text is being edited in the text editor overlay, or null. */
   get editingId(): string | null {
-    return TODO();
+    return this._editingId;
   }
   get overlay(): Overlay {
-    return TODO();
+    return this._overlay;
   }
   /** 'export' while the user is choosing a crop for export; tools are disabled then. */
   get mode(): AppMode {
-    return TODO();
+    return this._mode;
   }
   /** Export crop rectangle in world units (only meaningful in 'export' mode). */
   get crop(): Rect | null {
-    return TODO();
+    return this._crop;
   }
   get canUndo(): boolean {
-    return TODO();
+    return this.index > 0 || this.hasUncommitted;
   }
   get canRedo(): boolean {
-    return TODO();
+    return this.index < this.states.length - 1;
   }
   /** True when there are element edits not yet commit()ed. */
   get hasUncommitted(): boolean {
-    return TODO();
+    return this._elements !== this.states[this.index].elements;
   }
 
   getElement(id: string): WBElement | undefined {
-    return TODO();
+    return this._elements.find((e) => e.id === id);
   }
   /** Selected elements in z-order. */
   selectedElements(): WBElement[] {
-    return TODO();
+    if (this._selection.size === 0) return [];
+    return this._elements.filter((e) => this._selection.has(e.id));
   }
 
   /** Returns an unsubscribe function. */
   subscribe(listener: StoreListener): () => void {
-    return TODO();
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   // ----------------------------------------------------- element edits
   /** Replace the whole element list (transient). Drops selected / editing ids that no longer exist. */
   setElements(next: readonly WBElement[]): void {
-    TODO();
+    if (next === this._elements) return;
+    this.mutateElements(() => {
+      this._elements = next;
+    });
   }
   /** Append on top (transient). With select: true the selection becomes exactly these elements. */
   addElements(els: readonly WBElement[], opts?: { select?: boolean }): void {
-    TODO();
+    const seen = new Set(this._elements.map((e) => e.id));
+    const fresh: WBElement[] = [];
+    for (const el of els) {
+      if (seen.has(el.id)) continue;
+      seen.add(el.id);
+      fresh.push(el);
+    }
+    this.mutateElements(
+      () => {
+        if (fresh.length > 0) this._elements = [...this._elements, ...fresh];
+      },
+      opts?.select ? new Set(fresh.map((e) => e.id)) : undefined,
+    );
   }
   /** Replace existing elements, matched by id (transient). Unknown ids are ignored. */
   updateElements(updated: readonly WBElement[]): void {
-    TODO();
+    if (updated.length === 0) return;
+    const byId = new Map(updated.map((e) => [e.id, e] as const));
+    let changed = false;
+    const next = this._elements.map((e) => {
+      const u = byId.get(e.id);
+      if (u && u !== e) {
+        changed = true;
+        return u;
+      }
+      return e;
+    });
+    if (!changed) return;
+    this.mutateElements(() => {
+      this._elements = next;
+    });
   }
   /** Remove by id (transient). Also removes them from the selection. */
   removeElements(ids: Iterable<string>): void {
-    TODO();
+    const drop = new Set(ids);
+    if (drop.size === 0) return;
+    const next = this._elements.filter((e) => !drop.has(e.id));
+    if (next.length === this._elements.length) return;
+    this.mutateElements(() => {
+      this._elements = next;
+    });
   }
 
   // ----------------------------------------------------------- history
   /** Record the current elements as one undo step (no-op if nothing changed since the last commit). Clears redo. */
   commit(): void {
-    TODO();
+    const before = this.historyKey();
+    if (this.pushState()) this.emitIf(before);
+  }
+  private pushState(): boolean {
+    if (!this.hasUncommitted) return false;
+    this.states = this.states.slice(0, this.index + 1);
+    this.states.push({ elements: this._elements, selection: this._selection });
+    if (this.states.length > MAX_UNDO_STEPS + 1) this.states.shift();
+    this.index = this.states.length - 1;
+    return true;
   }
   /** Discard uncommitted element edits. */
   rollback(): void {
-    TODO();
+    if (!this.hasUncommitted) return;
+    this.mutateElements(() => {
+      this._elements = this.states[this.index].elements;
+    });
   }
   /** Commits pending edits first, then steps back. Restores the selection of that step (existing ids only). Clears editingId. */
   undo(): void {
-    TODO();
+    this.pushState();
+    if (this.index === 0) return;
+    this.restore(this.index - 1);
   }
   redo(): void {
-    TODO();
+    if (this.index >= this.states.length - 1) return;
+    this.restore(this.index + 1);
   }
 
   // ---------------------------------------------------------- UI state
   setSelection(ids: Iterable<string>): void {
-    TODO();
+    const next = new Set(ids);
+    if (sameSet(next, this._selection)) return;
+    this._selection = next;
+    this.emit(['selection']);
   }
   /** Zoom is clamped with clampZoom; non-finite x/y are rejected (camera unchanged). */
   setCamera(camera: Camera): void {
-    TODO();
+    if (!Number.isFinite(camera.x) || !Number.isFinite(camera.y)) return;
+    if (!Number.isFinite(camera.z) || camera.z <= 0) return;
+    const next = { x: camera.x, y: camera.y, z: clampZoom(camera.z) };
+    const c = this._camera;
+    if (c.x === next.x && c.y === next.y && c.z === next.z) return;
+    this._camera = next;
+    this.emit(['camera']);
   }
   setViewport(viewport: Viewport): void {
-    TODO();
+    const { w, h } = viewport;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) return;
+    if (w === this._viewport.w && h === this._viewport.h) return;
+    this._viewport = { w, h };
+    this.emit(['viewport']);
   }
-  /** Switching tools away from 'select' clears the selection; always clears editingId... see setEditing. */
+  /** Always clears editingId; switching away from 'select' also clears the selection. */
   setTool(tool: ToolId): void {
-    TODO();
+    const kinds: ChangeKind[] = [];
+    if (tool !== this._tool) {
+      this._tool = tool;
+      kinds.push('tool');
+    }
+    if (this._editingId !== null) {
+      this._editingId = null;
+      kinds.push('editing');
+    }
+    if (tool !== 'select' && this._selection.size > 0) {
+      this._selection = new Set();
+      kinds.push('selection');
+    }
+    this.emit(kinds);
   }
   setToolLocked(locked: boolean): void {
-    TODO();
+    if (locked === this._toolLocked) return;
+    this._toolLocked = locked;
+    this.emit(['tool']);
   }
   setPrefs(patch: Partial<Style>): void {
-    TODO();
+    const next: Record<string, unknown> = { ...this._prefs };
+    let changed = false;
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || !(k in next) || next[k] === v) continue;
+      next[k] = v;
+      changed = true;
+    }
+    if (!changed) return;
+    this._prefs = next as unknown as Style;
+    this.emit(['prefs']);
   }
   setTheme(theme: ThemeName): void {
-    TODO();
+    if (theme === this._theme) return;
+    this._theme = theme;
+    this.emit(['theme']);
   }
   /** Start (id) or stop (null) text editing. Starting selects only that element. */
   setEditing(id: string | null): void {
-    TODO();
+    const kinds: ChangeKind[] = [];
+    if (id !== null) {
+      if (!this.getElement(id)) return;
+      const sel = new Set([id]);
+      if (!sameSet(sel, this._selection)) {
+        this._selection = sel;
+        kinds.push('selection');
+      }
+    }
+    if (id !== this._editingId) {
+      this._editingId = id;
+      kinds.push('editing');
+    }
+    this.emit(kinds);
   }
   /** Shallow-merge into the overlay. */
   setOverlay(patch: Partial<Overlay>): void {
-    TODO();
+    const cur = this._overlay;
+    let changed = false;
+    for (const k of Object.keys(patch) as (keyof Overlay)[]) {
+      if (patch[k] !== undefined && patch[k] !== cur[k]) changed = true;
+    }
+    if (!changed) return;
+    const next: Overlay = { ...cur };
+    for (const k of Object.keys(patch) as (keyof Overlay)[]) {
+      const v = patch[k];
+      if (v !== undefined) (next as unknown as Record<string, unknown>)[k] = v;
+    }
+    this._overlay = next;
+    this.emit(['overlay']);
   }
   /** Entering 'export' clears editingId and the overlay; leaving it clears crop. */
   setMode(mode: AppMode): void {
-    TODO();
+    if (mode === this._mode) return;
+    this._mode = mode;
+    const kinds: ChangeKind[] = ['mode'];
+    if (mode === 'export') {
+      if (this._editingId !== null) {
+        this._editingId = null;
+        kinds.push('editing');
+      }
+      if (!isOverlayEmpty(this._overlay)) {
+        this._overlay = emptyOverlay();
+        kinds.push('overlay');
+      }
+    } else if (this._crop !== null) {
+      this._crop = null;
+      kinds.push('crop');
+    }
+    this.emit(kinds);
   }
   setCrop(crop: Rect | null): void {
-    TODO();
+    if (sameRect(crop, this._crop)) return;
+    this._crop = crop ? { x: crop.x, y: crop.y, w: crop.w, h: crop.h } : null;
+    this.emit(['crop']);
   }
 
   // ---------------------------------------------------------- document
   /** Replace the board. Resets history, selection, editing; applies doc.camera if present. */
   loadDocument(doc: DocumentData): void {
-    TODO();
+    const kinds: ChangeKind[] = ['elements', 'history'];
+    this._elements = [...doc.elements];
+    this.states = [{ elements: this._elements, selection: new Set() }];
+    this.index = 0;
+    if (this._selection.size > 0) {
+      this._selection = new Set();
+      kinds.push('selection');
+    }
+    if (this._editingId !== null) {
+      this._editingId = null;
+      kinds.push('editing');
+    }
+    const c = doc.camera;
+    if (c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z) && c.z > 0) {
+      const next = { x: c.x, y: c.y, z: clampZoom(c.z) };
+      if (next.x !== this._camera.x || next.y !== this._camera.y || next.z !== this._camera.z) {
+        this._camera = next;
+        kinds.push('camera');
+      }
+    }
+    this.emit(kinds);
   }
   toDocument(): DocumentData {
-    return TODO();
+    return { elements: this._elements, camera: this._camera };
   }
-}
 
-/** A fresh, empty Overlay value. */
-export function emptyOverlay(): Overlay {
-  return TODO();
+  // ---------------------------------------------------------- internals
+  private historyKey(): string {
+    return `${this.canUndo}|${this.canRedo}|${this.hasUncommitted}`;
+  }
+
+  private emitIf(historyBefore: string): void {
+    if (this.historyKey() !== historyBefore) this.emit(['history']);
+  }
+
+  /**
+   * Runs an element mutation, then prunes selection / editing ids that
+   * vanished and emits one notification covering everything that changed.
+   */
+  private mutateElements(fn: () => void, selectOverride?: ReadonlySet<string>): void {
+    const before = this._elements;
+    const historyBefore = this.historyKey();
+    fn();
+    const kinds: ChangeKind[] = [];
+    if (this._elements !== before) kinds.push('elements');
+    this.reconcile(kinds, selectOverride);
+    if (this.historyKey() !== historyBefore) kinds.push('history');
+    this.emit(kinds);
+  }
+
+  private reconcile(kinds: ChangeKind[], selectOverride?: ReadonlySet<string>): void {
+    const ids = new Set(this._elements.map((e) => e.id));
+    const wanted = selectOverride ?? this._selection;
+    const pruned = new Set([...wanted].filter((id) => ids.has(id)));
+    if (!sameSet(pruned, this._selection)) {
+      this._selection = pruned;
+      kinds.push('selection');
+    }
+    if (this._editingId !== null && !ids.has(this._editingId)) {
+      this._editingId = null;
+      kinds.push('editing');
+    }
+  }
+
+  private restore(target: number): void {
+    const before = this._elements;
+    const kinds: ChangeKind[] = [];
+    this.index = target;
+    const snap = this.states[target];
+    this._elements = snap.elements;
+    if (this._elements !== before) kinds.push('elements');
+    const ids = new Set(this._elements.map((e) => e.id));
+    const sel = new Set([...snap.selection].filter((id) => ids.has(id)));
+    if (!sameSet(sel, this._selection)) {
+      this._selection = sel;
+      kinds.push('selection');
+    }
+    if (this._editingId !== null) {
+      this._editingId = null;
+      kinds.push('editing');
+    }
+    kinds.push('history');
+    this.emit(kinds);
+  }
+
+  private emit(kinds: readonly ChangeKind[]): void {
+    if (kinds.length === 0) return;
+    const set: ReadonlySet<ChangeKind> = new Set(kinds);
+    for (const l of [...this.listeners]) {
+      try {
+        l(set);
+      } catch (err) {
+        console.error('store listener failed', err);
+      }
+    }
+  }
 }

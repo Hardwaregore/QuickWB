@@ -1,0 +1,130 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clipPolygon,
+  clipPolyline,
+  clipSegment,
+  exceedsLimit,
+  flattenArc,
+  flattenQuad,
+  type Box,
+} from '../src/render/clip';
+
+const VIEW: Box = { x0: 0, y0: 0, x1: 100, y1: 100 };
+
+describe('clipSegment', () => {
+  it('returns the full range for a segment inside', () => {
+    expect(clipSegment(10, 10, 90, 90, VIEW)).toEqual([0, 1]);
+  });
+  it('clips a segment crossing the box', () => {
+    const r = clipSegment(-100, 50, 200, 50, VIEW);
+    expect(r).not.toBeNull();
+    if (!r) return;
+    expect(-100 + 300 * r[0]).toBeCloseTo(0);
+    expect(-100 + 300 * r[1]).toBeCloseTo(100);
+  });
+  it('rejects a segment outside', () => {
+    expect(clipSegment(-10, -10, -5, 200, VIEW)).toBeNull();
+    expect(clipSegment(200, 0, 300, 100, VIEW)).toBeNull();
+  });
+  it('handles astronomically long segments', () => {
+    const r = clipSegment(-1e15, 40, 1e15, 40, VIEW);
+    expect(r).not.toBeNull();
+  });
+});
+
+describe('clipPolyline', () => {
+  it('chains consecutive visible segments and tracks dash offsets', () => {
+    const pieces = clipPolyline([-50, 50, 50, 50, 50, 150, 50, 300, 150, 300, 50, 20, -40, 20], false, VIEW);
+    expect(pieces.length).toBe(2);
+    expect(pieces[0].pts).toEqual([0, 50, 50, 50, 50, 100]);
+    expect(pieces[0].offset).toBeCloseTo(50);
+    // The diagonal enters the box and continues into the last (chained) segment.
+    expect(pieces[1].pts.length).toBe(6);
+    expect(pieces[1].pts.slice(-2)).toEqual([0, 20]);
+  });
+  it('returns nothing for an invisible polyline', () => {
+    expect(clipPolyline([-1e9, -1e9, 1e9, -1e9], false, VIEW)).toEqual([]);
+  });
+  it('clips the closing edge of a closed polyline', () => {
+    const pieces = clipPolyline([-1e12, 50, -1e12, -1e12, 1e12, -1e12, 1e12, 50], true, VIEW);
+    expect(pieces.length).toBe(1);
+    expect(pieces[0].pts[1]).toBe(50);
+    expect(pieces[0].pts[3]).toBe(50);
+  });
+});
+
+describe('clipPolygon', () => {
+  it('keeps a polygon inside untouched', () => {
+    expect(clipPolygon([10, 10, 90, 10, 50, 90], VIEW)).toEqual([10, 10, 90, 10, 50, 90]);
+  });
+  it('turns a huge covering polygon into the box', () => {
+    const out = clipPolygon([-1e15, -1e15, 1e15, -1e15, 1e15, 1e15, -1e15, 1e15], VIEW);
+    const xs = out.filter((_, i) => i % 2 === 0);
+    const ys = out.filter((_, i) => i % 2 === 1);
+    expect(Math.min(...xs)).toBe(0);
+    expect(Math.max(...xs)).toBe(100);
+    expect(Math.min(...ys)).toBe(0);
+    expect(Math.max(...ys)).toBe(100);
+  });
+  it('produces exactly straight edges for a huge rect whose edge crosses the view', () => {
+    const out = clipPolygon([-1e15, 37.25, 1e15, 37.25, 1e15, 1e15, -1e15, 1e15], VIEW);
+    const ys = out.filter((_, i) => i % 2 === 1);
+    expect(Math.min(...ys)).toBe(37.25);
+  });
+  it('returns [] when the polygon misses the box', () => {
+    expect(clipPolygon([200, 200, 300, 200, 300, 300], VIEW)).toEqual([]);
+  });
+});
+
+describe('flattening', () => {
+  it('flattens a small circle within tolerance', () => {
+    const out: number[] = [];
+    const r = 40;
+    flattenArc(out, 50, 50, r, 0, 0, r, 0, Math.PI * 2, VIEW, 0.25);
+    expect(out.length / 2).toBeGreaterThan(16);
+    for (let i = 0; i < out.length; i += 2) {
+      expect(Math.hypot(out[i] - 50, out[i + 1] - 50)).toBeCloseTo(r, 6);
+    }
+    expect(out[out.length - 2]).toBeCloseTo(90);
+  });
+  it('only refines the visible part of a gigantic ellipse', () => {
+    const out: number[] = [];
+    const R = 1e12;
+    // Circle whose leftmost edge passes through the view at x = 50.
+    flattenArc(out, 50 + R, 50, R, 0, 0, R, 0, Math.PI * 2, VIEW, 0.25);
+    expect(out.length / 2).toBeLessThan(1000);
+    // Near the view, consecutive points must be close to the true circle.
+    for (let i = 0; i < out.length; i += 2) {
+      const x = out[i];
+      const y = out[i + 1];
+      if (Math.abs(y - 50) < 1000 && Math.abs(x) < 1000) {
+        expect(Math.abs(x - 50)).toBeLessThan(1);
+      }
+    }
+  });
+  it('flattens a quadratic curve and ends at its end point', () => {
+    const out: number[] = [];
+    flattenQuad(out, 0, 0, 50, 100, 100, 0, VIEW, 0.25);
+    expect(out.length / 2).toBeGreaterThan(4);
+    expect(out.slice(-2)).toEqual([100, 0]);
+  });
+  it('uses a single chord for an invisible curve', () => {
+    const out: number[] = [];
+    flattenQuad(out, 1e9, 1e9, 2e9, 3e9, 3e9, 1e9, VIEW, 0.25);
+    expect(out).toEqual([3e9, 1e9]);
+  });
+  it('survives non-finite input', () => {
+    const out: number[] = [];
+    flattenArc(out, NaN, 0, 1, 0, 0, 1, 0, Math.PI, VIEW);
+    flattenQuad(out, NaN, 0, 1, 1, 2, 2, VIEW);
+    expect(out.length).toBeGreaterThan(0);
+  });
+});
+
+describe('exceedsLimit', () => {
+  it('detects huge and non-finite coordinates', () => {
+    expect(exceedsLimit([0, 1, 2, 3])).toBe(false);
+    expect(exceedsLimit([0, 2e5])).toBe(true);
+    expect(exceedsLimit([0, NaN])).toBe(true);
+  });
+});

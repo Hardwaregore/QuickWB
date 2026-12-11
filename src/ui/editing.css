@@ -1,1 +1,213 @@
 /* Styles for the text editor overlay and the export bar. Owner: ui-editing agent. Uses the tokens from styles.css. */
+
+/* ---------- text editor overlay ---------- */
+
+/* Positioned, sized and rotated from JS so the textarea coincides with the canvas text. */
+#ui > .text-editor-layer {
+  position: absolute;
+  inset: 0;
+  z-index: -1; /* above the canvas, below every piece of chrome */
+  overflow: clip;
+  pointer-events: none;
+}
+.text-editor {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+}
+.text-editor-input {
+  position: absolute;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  letter-spacing: normal;
+  tab-size: 4;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scrollbar-width: none;
+}
+.text-editor-input.nowrap {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.text-editor-input:focus-visible {
+  outline: none;
+}
+
+/* ---------- export bar ---------- */
+
+.export-bar {
+  top: calc(var(--gap) + var(--safe-t));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 2 * var(--gap) - var(--safe-l) - var(--safe-r));
+  padding: var(--pad) 8px var(--pad) 14px;
+}
+.eb-hint {
+  flex: none;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.eb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.export-bar .btn,
+.export-bar .eb-switch {
+  height: var(--btn);
+}
+.export-bar .seg {
+  flex: none;
+}
+.eb-seg-btn {
+  min-width: 38px;
+  padding: 0 8px;
+}
+.eb-seg-btn:disabled {
+  cursor: default;
+}
+.eb-auto .icon {
+  color: var(--ink-2);
+}
+.eb-auto:disabled .icon {
+  color: var(--ink-3);
+}
+
+.eb-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.eb-switch:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.eb-switch:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.eb-track {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--surface-3);
+  transition: background-color 0.12s;
+}
+.eb-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(15, 17, 23, 0.3);
+  transition: transform 0.12s var(--ease);
+}
+.eb-switch.on .eb-track {
+  background: var(--ink);
+}
+.eb-switch.on .eb-thumb {
+  transform: translateX(12px);
+}
+
+.eb-size {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 112px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.eb-max {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.eb-actions {
+  gap: 8px;
+}
+.export-bar.busy .eb-export {
+  cursor: progress;
+}
+.export-bar .btn.primary:disabled {
+  background: var(--accent);
+  color: var(--accent-ink);
+  opacity: 0.5;
+}
+
+/* Narrower: two rows, never wider than the viewport. Phones dock it at the bottom. */
+@media (max-width: 1099.98px) {
+  .export-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: max-content;
+    padding: 8px;
+  }
+  .eb-hint {
+    display: none;
+  }
+  .eb-row {
+    justify-content: space-between;
+  }
+  .eb-size {
+    flex: 1;
+    min-width: 0;
+  }
+  .eb-actions {
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 639.98px) {
+  .export-bar {
+    top: auto;
+    bottom: calc(var(--gap) + var(--safe-b));
+  }
+}
+@media (max-width: 479.98px) {
+  .eb-switch-label {
+    display: none;
+  }
+  .eb-switch {
+    padding: 0 4px;
+  }
+  .export-bar .btn {
+    padding: 0 10px;
+  }
+  .eb-seg-btn {
+    min-width: 32px;
+    padding: 0 6px;
+  }
+  .eb-max {
+    display: none;
+  }
+}

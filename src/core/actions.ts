@@ -3,32 +3,76 @@
  * committed state (calls store.commit() when it changed elements).
  * Owner: store agent.
  */
+import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
+import { cloneElement, contentBounds, elementsAABB, relayout, translateElement } from './elements';
 import type { Store } from './store';
 import type { Point, Rect, Style, WBElement } from './types';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
+/** Highlighter strokes are this many times wider than the chosen stroke width. */
+const HIGHLIGHTER_FACTOR = 5;
+const FIT_PADDING_PX = 64;
+/** Content smaller than this fraction of the viewport at 100% is zoomed to fit fully. */
+const DEEP_ZOOM_FRACTION = 1 / 20;
 
 export function deleteSelection(store: Store): void {
-  TODO();
+  if (store.selection.size === 0) return;
+  store.removeElements([...store.selection]);
+  store.commit();
 }
 /** Duplicate the selection, offset by 16 screen px down-right, and select the copies. */
 export function duplicateSelection(store: Store): void {
-  TODO();
+  const sel = store.selectedElements();
+  if (sel.length === 0) return;
+  const d = 16 / store.camera.z;
+  store.addElements(
+    sel.map((el) => cloneElement(el, d, d)),
+    { select: true },
+  );
+  store.commit();
 }
 /** Select every element (switches to the select tool). */
 export function selectAll(store: Store): void {
-  TODO();
+  store.setTool('select');
+  store.setSelection(store.elements.map((e) => e.id));
 }
 export type ReorderDirection = 'front' | 'back' | 'forward' | 'backward';
 /** Change z-order of the selection, preserving the relative order of the selected elements. */
 export function reorderSelection(store: Store, direction: ReorderDirection): void {
-  TODO();
+  const sel = store.selection;
+  if (sel.size === 0) return;
+  const cur = store.elements;
+  let next: WBElement[];
+  if (direction === 'front') {
+    next = [...cur.filter((e) => !sel.has(e.id)), ...cur.filter((e) => sel.has(e.id))];
+  } else if (direction === 'back') {
+    next = [...cur.filter((e) => sel.has(e.id)), ...cur.filter((e) => !sel.has(e.id))];
+  } else {
+    // Hop each selected element over its nearest unselected neighbour; sweep away from the
+    // direction of travel so a selected block moves as one.
+    next = [...cur];
+    if (direction === 'forward') {
+      for (let i = next.length - 2; i >= 0; i--) {
+        if (sel.has(next[i].id) && !sel.has(next[i + 1].id)) [next[i], next[i + 1]] = [next[i + 1], next[i]];
+      }
+    } else {
+      for (let i = 1; i < next.length; i++) {
+        if (sel.has(next[i].id) && !sel.has(next[i - 1].id)) [next[i], next[i - 1]] = [next[i - 1], next[i]];
+      }
+    }
+  }
+  if (next.every((e, i) => e === cur[i])) return;
+  store.setElements(next);
+  store.commit();
 }
 /** Move the selection by a SCREEN px delta (arrow keys). */
 export function nudgeSelection(store: Store, dxScreen: number, dyScreen: number): void {
-  TODO();
+  if (!Number.isFinite(dxScreen) || !Number.isFinite(dyScreen)) return;
+  if (dxScreen === 0 && dyScreen === 0) return;
+  const sel = store.selectedElements();
+  if (sel.length === 0) return;
+  const z = store.camera.z;
+  store.updateElements(sel.map((el) => translateElement(el, dxScreen / z, dyScreen / z)));
+  store.commit();
 }
 
 /**
@@ -40,7 +84,28 @@ export function nudgeSelection(store: Store, dxScreen: number, dyScreen: number)
  *  - Highlighter paths keep their 5x width factor.
  */
 export function applyStyle(store: Store, patch: Partial<Style>): void {
-  TODO();
+  store.setPrefs(patch);
+  const sel = store.selectedElements();
+  if (sel.length === 0) return;
+  const z = store.camera.z;
+  const retext = patch.fontSize !== undefined || patch.fontFamily !== undefined;
+
+  const updated = sel.map((el): WBElement => {
+    const style: Record<string, unknown> = { ...el.style };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) style[k] = v;
+    }
+    if (patch.strokeWidth !== undefined) {
+      const factor = el.type === 'path' && el.highlighter ? HIGHLIGHTER_FACTOR : 1;
+      style.strokeWidth = (patch.strokeWidth * factor) / z;
+    }
+    if (patch.fontSize !== undefined) style.fontSize = patch.fontSize / z;
+    const next = { ...el, style: style as unknown as Style } as WBElement;
+    const hasText = 'text' in next && next.text !== '';
+    return retext || hasText ? relayout(next) : next;
+  });
+  store.updateElements(updated);
+  store.commit();
 }
 /**
  * The style the panel should display, in SCREEN px units: the first selected
@@ -48,37 +113,77 @@ export function applyStyle(store: Store, patch: Partial<Style>): void {
  * selection, store.prefs.
  */
 export function currentStyle(store: Store): Style {
-  return TODO();
+  const first = store.selectedElements()[0];
+  if (!first) return store.prefs;
+  const z = store.camera.z;
+  const factor = first.type === 'path' && first.highlighter ? HIGHLIGHTER_FACTOR : 1;
+  return {
+    ...first.style,
+    strokeWidth: (first.style.strokeWidth * z) / factor,
+    fontSize: first.style.fontSize * z,
+  };
 }
 
 /** Insert elements centred on a world point (or the viewport centre), select them, switch to select tool, commit. */
 export function insertElements(store: Store, els: readonly WBElement[], center?: Point): void {
-  TODO();
+  const box = elementsAABB(els);
+  if (!box) return;
+  const c = center ?? viewportCenter(store);
+  if (!Number.isFinite(c.x) || !Number.isFinite(c.y)) return;
+  const dx = c.x - (box.x + box.w / 2);
+  const dy = c.y - (box.y + box.h / 2);
+  store.setTool('select');
+  store.addElements(
+    els.map((el) => translateElement(el, dx, dy)),
+    { select: true },
+  );
+  store.commit();
 }
 
 /** Remove everything (undoable). */
 export function clearBoard(store: Store): void {
-  TODO();
+  if (store.elements.length === 0) return;
+  store.setElements([]);
+  store.commit();
 }
 
 // ------------------------------------------------------------ camera
+function viewportCenterScreen(store: Store): Point {
+  return { x: store.viewport.w / 2, y: store.viewport.h / 2 };
+}
 /** Zoom in/out one step around the viewport centre. */
 export function zoomStep(store: Store, direction: 1 | -1): void {
-  TODO();
+  const cam = store.camera;
+  store.setCamera(zoomAt(cam, viewportCenterScreen(store), stepZoom(cam.z, direction)));
 }
 /** Zoom to exactly 100% around the viewport centre. */
 export function zoomReset(store: Store): void {
-  TODO();
+  store.setCamera(zoomAt(store.camera, viewportCenterScreen(store), 1));
 }
-/** Fit all content (or, when empty, reset to origin at 100%). Padding 64 screen px, never zooming in past 100%... unless the content is smaller than 1/20 of the viewport at 100%, then it is fitted fully (deep-zoom content). */
+/**
+ * Fit all content (or, when empty, centre the origin at 100%). Padding 64
+ * screen px; never zooms in past 100% unless the content is under 1/20 of the
+ * viewport's smaller side at 100% (deep-zoom content), which is fitted fully.
+ */
 export function zoomToFit(store: Store): void {
-  TODO();
+  const vp = store.viewport;
+  const bounds = contentBounds(store.elements);
+  if (!bounds) {
+    store.setCamera({ x: -vp.w / 2, y: -vp.h / 2, z: 1 });
+    return;
+  }
+  if (!(vp.w > 0 && vp.h > 0)) return;
+  const fit = fitRect(bounds, vp, FIT_PADDING_PX);
+  const tiny = Math.max(bounds.w, bounds.h) < Math.min(vp.w, vp.h) * DEEP_ZOOM_FRACTION;
+  store.setCamera(fit.z > 1 && !tiny ? fitRect(bounds, vp, FIT_PADDING_PX, { maxZoom: 1 }) : fit);
 }
 /** Fit a world rect with padding (used by export auto-crop). */
 export function zoomToRect(store: Store, rect: Rect, paddingPx: number): void {
-  TODO();
+  const vp = store.viewport;
+  if (!(vp.w > 0 && vp.h > 0)) return;
+  store.setCamera(fitRect(rect, vp, paddingPx));
 }
 /** World point at the centre of the viewport. */
 export function viewportCenter(store: Store): Point {
-  return TODO();
+  return screenToWorld(store.camera, viewportCenterScreen(store));
 }

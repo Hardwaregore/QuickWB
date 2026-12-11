@@ -11,9 +11,245 @@
  * aria-label; the toolbar has role="toolbar". Hidden in export mode.
  */
 import type { App } from '../app';
+import type { ToolId } from '../core/types';
+import { h } from './dom';
+import { icon, type IconName } from './icons';
+import { TOOL_KEYS, TOOL_LABELS } from './shortcutlist';
+import { iconButton, setButtonIcon, setTip, type TipPos } from './widgets';
+
+interface Group {
+  readonly label: string;
+  readonly tools: readonly ToolId[];
+  last: ToolId;
+  readonly button: HTMLButtonElement;
+}
+
+const narrow = window.matchMedia('(max-width: 639.98px)');
 
 export function mountToolbar(app: App, root: HTMLElement): void {
-  void app;
-  void root;
-  console.warn('toolbar: not implemented yet');
+  const { store, actions } = app;
+  const tipPos = (): TipPos => (narrow.matches ? 'top' : 'bottom');
+
+  const bar = h('div', { class: 'chrome toolbar card', role: 'toolbar', 'aria-label': 'Tools', 'aria-orientation': 'horizontal' });
+  const scroller = h('div', { class: 'toolbar-scroll' });
+  bar.append(scroller);
+
+  const toolButtons = new Map<ToolId, HTMLButtonElement>();
+  const groups: Group[] = [];
+  let flyout: { el: HTMLElement; group: Group; close: (focusButton: boolean) => void } | null = null;
+
+  const toolButton = (tool: ToolId): HTMLButtonElement => {
+    const btn = iconButton({
+      icon: tool as IconName,
+      label: TOOL_LABELS[tool],
+      keys: TOOL_KEYS[tool],
+      tipPos: tipPos(),
+      onClick: () => actions.setTool(tool),
+    });
+    btn.setAttribute('aria-pressed', 'false');
+    toolButtons.set(tool, btn);
+    return btn;
+  };
+
+  const groupButton = (label: string, tools: readonly ToolId[]): HTMLButtonElement => {
+    const btn = iconButton({ icon: tools[0] as IconName, label, tipPos: tipPos(), className: 'has-flyout' });
+    btn.append(h('span', { class: 'flyout-caret', 'aria-hidden': 'true' }));
+    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    const group: Group = { label, tools, last: tools[0], button: btn };
+    groups.push(group);
+    btn.addEventListener('click', () => {
+      if (flyout?.group === group) {
+        flyout.close(false);
+        return;
+      }
+      if (!tools.includes(store.tool)) actions.setTool(group.last);
+      openFlyout(group);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        openFlyout(group, true);
+      }
+    });
+    return btn;
+  };
+
+  const sep = (): HTMLElement => h('div', { class: 'toolbar-sep', 'aria-hidden': 'true' });
+
+  const imageBtn = iconButton({
+    icon: 'image',
+    label: 'Insert image or file',
+    keys: 'I',
+    tipPos: tipPos(),
+    onClick: () => actions.insertFiles(),
+  });
+  const lockBtn = iconButton({
+    icon: 'unlock',
+    label: 'Keep tool active',
+    keys: 'Q',
+    tipPos: tipPos(),
+    className: 'lock-btn',
+    onClick: () => actions.toggleToolLock(),
+  });
+  lockBtn.setAttribute('aria-pressed', 'false');
+
+  scroller.append(
+    toolButton('select'),
+    toolButton('hand'),
+    sep(),
+    toolButton('pen'),
+    toolButton('highlighter'),
+    toolButton('eraser'),
+    sep(),
+    groupButton('Shapes', ['rect', 'ellipse', 'diamond']),
+    groupButton('Lines', ['arrow', 'line']),
+    toolButton('text'),
+    toolButton('note'),
+    imageBtn,
+    sep(),
+    lockBtn,
+  );
+  root.append(bar);
+
+  // Only rendered buttons (the lock button is hidden on narrow screens).
+  const allButtons = (): HTMLButtonElement[] =>
+    Array.from(scroller.querySelectorAll<HTMLButtonElement>('button.icon-btn')).filter((b) => b.getClientRects().length > 0);
+
+  // ARIA toolbar pattern: one tab stop, arrow keys move between buttons.
+  const setRoving = (focusTarget?: HTMLButtonElement): void => {
+    const buttons = allButtons();
+    const active = focusTarget ?? buttons.find((b) => b.getAttribute('aria-pressed') === 'true' && !b.classList.contains('lock-btn')) ?? buttons[0];
+    for (const b of buttons) b.tabIndex = b === active ? 0 : -1;
+  };
+  scroller.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    const buttons = allButtons();
+    const cur = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (cur < 0) return;
+    let next = cur;
+    if (e.key === 'ArrowLeft') next = (cur - 1 + buttons.length) % buttons.length;
+    else if (e.key === 'ArrowRight') next = (cur + 1) % buttons.length;
+    else if (e.key === 'Home') next = 0;
+    else next = buttons.length - 1;
+    e.preventDefault();
+    e.stopPropagation();
+    setRoving(buttons[next]);
+    buttons[next].focus();
+    buttons[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  scroller.addEventListener('focusin', (e) => {
+    if (e.target instanceof HTMLButtonElement) setRoving(e.target);
+  });
+  bar.addEventListener('focusout', (e) => {
+    if (!(e.relatedTarget instanceof Node) || !bar.contains(e.relatedTarget)) setRoving();
+  });
+
+  function openFlyout(group: Group, focusFirst = false): void {
+    flyout?.close(false);
+    const el = h('div', { class: 'flyout card', role: 'menu', 'aria-label': group.label });
+    const items: HTMLButtonElement[] = group.tools.map((tool) => {
+      const item = h(
+        'button',
+        { type: 'button', class: 'icon-btn', role: 'menuitemradio', tabindex: '-1', 'aria-checked': String(store.tool === tool) },
+        icon(tool as IconName),
+      );
+      setTip(item, TOOL_LABELS[tool], TOOL_KEYS[tool], tipPos());
+      item.addEventListener('click', () => {
+        actions.setTool(tool);
+        close(true);
+      });
+      return item;
+    });
+    el.append(...items);
+
+    const close = (focusButton: boolean): void => {
+      if (flyout?.el !== el) return;
+      flyout = null;
+      el.remove();
+      document.removeEventListener('pointerdown', onOutside, true);
+      group.button.setAttribute('aria-expanded', 'false');
+      if (focusButton) group.button.focus({ preventScroll: true });
+    };
+    const onOutside = (e: PointerEvent): void => {
+      if (e.target instanceof Node && (el.contains(e.target) || group.button.contains(e.target))) return;
+      close(false);
+    };
+    el.addEventListener('keydown', (e) => {
+      const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') items[(cur + 1) % items.length].focus();
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') items[(cur - 1 + items.length) % items.length].focus();
+      else if (e.key === 'Escape' || e.key === 'Tab') close(true);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    root.append(el);
+    flyout = { el, group, close };
+    group.button.setAttribute('aria-expanded', 'true');
+    positionFlyout();
+    document.addEventListener('pointerdown', onOutside, true);
+    const checked = items.find((i) => i.getAttribute('aria-checked') === 'true');
+    if (focusFirst) (checked ?? items[0]).focus();
+  }
+
+  function positionFlyout(): void {
+    if (!flyout) return;
+    const b = flyout.group.button.getBoundingClientRect();
+    const w = flyout.el.offsetWidth;
+    const hgt = flyout.el.offsetHeight;
+    const left = Math.max(8, Math.min(b.left + b.width / 2 - w / 2, window.innerWidth - w - 8));
+    const barRect = bar.getBoundingClientRect();
+    const top = narrow.matches ? barRect.top - hgt - 8 : barRect.bottom + 8;
+    flyout.el.style.left = `${left}px`;
+    flyout.el.style.top = `${top}px`;
+  }
+
+  const sync = (): void => {
+    const tool = store.tool;
+    for (const [t, btn] of toolButtons) {
+      const on = t === tool;
+      btn.setAttribute('aria-pressed', String(on));
+      btn.classList.toggle('active', on);
+    }
+    for (const g of groups) {
+      const on = g.tools.includes(tool);
+      if (on && g.last !== tool) {
+        g.last = tool;
+        setButtonIcon(g.button, tool as IconName);
+      }
+      const name = TOOL_LABELS[g.last];
+      setTip(g.button, `${g.label} — ${name}`, TOOL_KEYS[g.last]);
+      g.button.setAttribute('aria-pressed', String(on));
+      g.button.classList.toggle('active', on);
+    }
+    if (flyout) {
+      for (const item of Array.from(flyout.el.querySelectorAll('button'))) {
+        const t = flyout.group.tools[Array.from(flyout.el.children).indexOf(item)];
+        item.setAttribute('aria-checked', String(t === tool));
+      }
+    }
+    lockBtn.setAttribute('aria-pressed', String(store.toolLocked));
+    lockBtn.classList.toggle('on', store.toolLocked);
+    setButtonIcon(lockBtn, store.toolLocked ? 'lock' : 'unlock');
+    setTip(lockBtn, store.toolLocked ? 'Tool stays active' : 'Keep tool active', 'Q');
+    bar.hidden = store.mode === 'export';
+    if (bar.hidden) flyout?.close(false);
+    if (!bar.contains(document.activeElement)) setRoving();
+  };
+
+  const updateTipPos = (): void => {
+    for (const b of Array.from(scroller.querySelectorAll<HTMLButtonElement>('button.icon-btn'))) b.dataset.tipPos = tipPos();
+    flyout?.close(false);
+  };
+  narrow.addEventListener('change', updateTipPos);
+  window.addEventListener('resize', positionFlyout);
+
+  sync();
+  store.subscribe((changed) => {
+    if (changed.has('tool') || changed.has('mode')) sync();
+  });
 }

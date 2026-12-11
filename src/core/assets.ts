@@ -4,36 +4,50 @@
  */
 import type { Asset } from './types';
 
-const TODO = (): never => {
-  throw new Error('not implemented');
-};
-
 export class AssetStore {
   /** Called with the asset id whenever an asset is added or removed. */
   onChange: ((id: string) => void) | null = null;
 
+  private readonly map = new Map<string, Asset>();
+
   get(id: string): Asset | undefined {
-    return TODO();
+    return this.map.get(id);
   }
   has(id: string): boolean {
-    return TODO();
+    return this.map.has(id);
   }
   /** Add (or replace) an asset. */
   put(asset: Asset): void {
-    TODO();
+    this.map.set(asset.id, asset);
+    this.onChange?.(asset.id);
   }
   delete(id: string): void {
-    TODO();
+    if (this.map.delete(id)) this.onChange?.(id);
   }
   all(): Asset[] {
-    return TODO();
+    return [...this.map.values()];
   }
   clear(): void {
-    TODO();
+    const ids = [...this.map.keys()];
+    this.map.clear();
+    for (const id of ids) this.onChange?.(id);
   }
+}
+
+function freshId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let s = '';
+  for (const b of bytes) s += b.toString(16).padStart(2, '0');
+  return s;
 }
 
 /** Create an Asset with a fresh id from a Blob/File. */
 export function assetFromBlob(blob: Blob, name: string, mime?: string): Asset {
-  return TODO();
+  return {
+    id: freshId(),
+    blob,
+    mime: mime || blob.type || 'application/octet-stream',
+    name,
+  };
 }
