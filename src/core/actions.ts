@@ -140,6 +140,18 @@ export function insertElements(store: Store, els: readonly WBElement[], center?:
   store.commit();
 }
 
+/** Lock every selected element (see BaseElement.locked), clear the selection, commit. */
+export function lockSelection(store: Store): void {
+  void store;
+  throw new Error('not implemented');
+}
+/** Unlock one element, select it (switching to the select tool), commit. No-op for unknown / unlocked ids. */
+export function unlockElement(store: Store, id: string): void {
+  void store;
+  void id;
+  throw new Error('not implemented');
+}
+
 /** Remove everything (undoable). */
 export function clearBoard(store: Store): void {
   if (store.elements.length === 0) return;

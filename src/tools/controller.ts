@@ -196,6 +196,10 @@ export class ToolController implements ToolsApi {
     this.refreshCursor();
   }
 
+  isBusy(): boolean {
+    return this.gesture !== null;
+  }
+
   cancelGesture(): boolean {
     if (this.pinch) {
       this.pinch = null;

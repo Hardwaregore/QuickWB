@@ -97,6 +97,14 @@ interface BaseElement {
   readonly h: number;
   readonly rotation: number;
   readonly style: Style;
+  /**
+   * Locked elements are part of the picture but out of the way: the pointer
+   * cannot select, hover, move, resize, erase or text-edit them, marquee and
+   * "select all" skip them, so the user can draw / annotate on top (typical
+   * for an uploaded image or PDF page). They are unlocked from the context
+   * menu (right-click the element -> Unlock). Absent = not locked.
+   */
+  readonly locked?: boolean;
 }
 
 /**

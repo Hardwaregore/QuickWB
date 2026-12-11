@@ -19,6 +19,10 @@ export interface Actions {
   deleteSelection(): void;
   duplicateSelection(): void;
   selectAll(): void;
+  /** Lock the selected elements so they stay put while drawing on top of them. */
+  lockSelection(): void;
+  /** Unlock a locked element (context menu). */
+  unlockElement(id: string): void;
   /** Programmatic clipboard commands (menus / context menu). Keyboard copy/paste is handled natively by io/clipboard.ts. */
   copy(): void;
   cut(): void;
@@ -56,6 +60,8 @@ export interface Actions {
 export interface ToolsApi {
   /** Abort the gesture in progress (drag, draw, marquee). Returns true if there was one. */
   cancelGesture(): boolean;
+  /** True while a pointer gesture (draw, drag, pinch, pan) is in progress. */
+  isBusy(): boolean;
   /** Last known pointer position over the board in world units, or null. */
   pointerWorld(): Point | null;
 }

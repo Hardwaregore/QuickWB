@@ -80,6 +80,8 @@ async function start(): Promise<void> {
     deleteSelection: () => act.deleteSelection(store),
     duplicateSelection: () => act.duplicateSelection(store),
     selectAll: () => act.selectAll(store),
+    lockSelection: () => act.lockSelection(store),
+    unlockElement: (id) => act.unlockElement(store, id),
     copy: () => copySelection(app),
     cut: () => cutSelection(app),
     paste: () => pasteFromMenu(app),
