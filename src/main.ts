@@ -7,6 +7,8 @@ import './ui/editing.css';
 
 import type { Actions, App } from './app';
 import * as act from './core/actions';
+import { contentBounds } from './core/elements';
+import { expandRect } from './core/geometry';
 import { Store } from './core/store';
 import { copySelection, cutSelection, initClipboard, pasteFromMenu } from './io/clipboard';
 import { beginExport, endExport } from './io/export';
@@ -21,6 +23,7 @@ import {
 import { initPersistence, mountOtherTabNotice, type PersistenceInit } from './io/persist';
 import { Board } from './render/board';
 import { ImageCache } from './render/images';
+import { SolveSession } from './solve/session';
 import { ToolController } from './tools/controller';
 import { mountContextMenu } from './ui/contextmenu';
 import { confirmDialog, initHelp, initToasts } from './ui/dialogs';
@@ -28,6 +31,7 @@ import { chromeFreeArea } from './ui/dom';
 import { mountExportBar } from './ui/exportbar';
 import { mountMenu } from './ui/menu';
 import { initShortcuts } from './ui/shortcuts';
+import { mountSolveBar, openSolveSettingsDialog } from './ui/solvebar';
 import { mountStylePanel } from './ui/stylepanel';
 import { initTextEditor } from './ui/texteditor';
 import { mountToolbar } from './ui/toolbar';
@@ -70,6 +74,8 @@ async function start(): Promise<void> {
     toast,
     confirm: (opts) => confirmDialog(ui, opts),
   } as App;
+
+  const solveSession = new SolveSession(app, { openSettings: () => openSolveSettingsDialog(ui) });
 
   const actions: Actions = {
     // Undo during a drag cancels just the drag (it holds pre-gesture originals).
@@ -121,6 +127,15 @@ async function start(): Promise<void> {
     cancelExport: () => endExport(store),
     downloadFile: (id) => downloadFileElement(app, id),
     showHelp,
+    solveRegion: (region) => void solveSession.start(region),
+    solveSelection: () => {
+      const box = contentBounds(store.selectedElements());
+      if (!box) return;
+      // A little air around the selection, relative to its size (zoom-independent).
+      void solveSession.start(expandRect(box, Math.max(box.w, box.h) * 0.04));
+    },
+    cancelSolve: () => solveSession.cancel(),
+    openSolveSettings: () => void openSolveSettingsDialog(ui),
   };
   (app as { actions: Actions }).actions = actions;
   (app as { tools: App['tools'] }).tools = new ToolController(canvas, app);
@@ -130,6 +145,7 @@ async function start(): Promise<void> {
   mountStylePanel(app, ui);
   mountZoomControls(app, ui);
   mountExportBar(app, ui);
+  mountSolveBar(app, ui);
   mountContextMenu(app, ui, canvas);
   initTextEditor(app, ui);
   initShortcuts(app);

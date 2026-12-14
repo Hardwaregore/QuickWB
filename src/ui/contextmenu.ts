@@ -87,6 +87,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
       entries.push(
         { label: 'Duplicate', icon: 'duplicate', keys: 'Mod+D', onSelect: actions.duplicateSelection },
         { label: 'Lock', icon: 'lock', keys: 'Mod+Shift+L', onSelect: actions.lockSelection },
+        { label: 'Solve selection', icon: 'solve', onSelect: actions.solveSelection },
         'separator',
         { label: 'Bring to front', icon: 'front', keys: 'Shift+]', onSelect: () => actions.reorder('front') },
         { label: 'Bring forward', icon: 'forward', keys: ']', onSelect: () => actions.reorder('forward') },

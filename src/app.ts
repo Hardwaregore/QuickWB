@@ -3,7 +3,7 @@
  */
 import type { ReorderDirection } from './core/actions';
 import type { Store } from './core/store';
-import type { Point, Style, ToolId } from './core/types';
+import type { Point, Rect, Style, ToolId } from './core/types';
 import type { Board } from './render/board';
 import type { ImageCache } from './render/images';
 
@@ -57,6 +57,14 @@ export interface Actions {
   /** Download the payload of a 'file' element. */
   downloadFile(elementId: string): void;
   showHelp(): void;
+  /** Solve what is inside a world rectangle (the solve tool's highlight): see solve/session.ts. */
+  solveRegion(region: Rect): void;
+  /** Solve the selected elements (their bounds, slightly padded). No-op without a selection. */
+  solveSelection(): void;
+  /** Cancel the solve in progress, if any. */
+  cancelSolve(): void;
+  /** Open the solve settings dialog (API key, model). */
+  openSolveSettings(): void;
 }
 
 export interface ToolsApi {

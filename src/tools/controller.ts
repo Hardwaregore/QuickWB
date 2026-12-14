@@ -92,6 +92,12 @@
  *    WITHOUT committing, and store.setEditing(id). The text editor commits or
  *    rolls back. Unless toolLocked, switch to the select tool.
  *
+ * SOLVE (tools/solve.ts)
+ *  - Drag a highlight rectangle (store.solve, phase 'selecting') over a
+ *    question; on release app.actions.solveRegion(rect) sends it off and the
+ *    answer is drawn next to it (solve/session.ts). Unless toolLocked the
+ *    select tool becomes active on release.
+ *
  * EXPORT MODE (store.mode === 'export'): tools are disabled; instead
  *  - press on a crop handle (cropHandles / hitHandle): resize (resizeCrop),
  *  - press inside the crop: move it,
@@ -113,6 +119,7 @@ import type { Gesture, PointerSample, ToolContext } from './gesture';
 import { screenDist } from './gesture';
 import { wheelPixels, wheelZoomFactor } from './math';
 import { selectCursor, selectGesture } from './select';
+import { solveGesture } from './solve';
 
 const DOUBLE_MS = 350;
 const DOUBLE_PX = 6;
@@ -372,6 +379,7 @@ export class ToolController implements ToolsApi {
     if (this.spaceDown || store.tool === 'hand') g = panGesture(this.ctx, s);
     else if (store.mode === 'export') g = cropGesture(this.ctx, s);
     else if (store.tool === 'select') g = selectGesture(this.ctx, s, this.isDoublePress(s.screen));
+    else if (store.tool === 'solve') g = solveGesture(this.ctx, s);
     else g = creationGesture(this.ctx, s, store.tool);
     if (g) this.begin(e, g, s);
   }

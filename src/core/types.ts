@@ -191,7 +191,9 @@ export type ToolId =
   | 'line'
   | 'arrow'
   | 'text'
-  | 'note';
+  | 'note'
+  /** Drag a highlight over a question on the board to have it solved (see src/solve/). */
+  | 'solve';
 
 /** Binary payload referenced by image / file elements. */
 export interface Asset {
@@ -224,6 +226,18 @@ export interface Overlay {
   readonly hoverId: string | null;
 }
 
+/**
+ * The solve tool's highlighted region (world units). Transient UI state, never
+ * persisted, never in history. Written by tools/solve.ts while dragging
+ * ('selecting') and by solve/session.ts while a request runs ('working').
+ */
+export interface SolveState {
+  readonly rect: Rect;
+  readonly phase: 'selecting' | 'working';
+  /** Short progress text for the status chip while 'working' (e.g. "Thinking…"). */
+  readonly message?: string;
+}
+
 /** What changed, passed to store subscribers. */
 export type ChangeKind =
   | 'elements'
@@ -238,7 +252,8 @@ export type ChangeKind =
   | 'overlay'
   | 'mode'
   | 'crop'
-  | 'assets';
+  | 'assets'
+  | 'solve';
 
 /** Oriented box around the current selection (see core/handles.ts). */
 export interface SelectionFrame {
