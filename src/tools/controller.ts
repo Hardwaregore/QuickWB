@@ -260,7 +260,7 @@ export class ToolController implements ToolsApi {
   }
 
   isBusy(): boolean {
-    return this.gesture !== null;
+    return this.gesture !== null || this.pinch !== null;
   }
 
   cancelGesture(): boolean {
