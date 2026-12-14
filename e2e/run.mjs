@@ -1814,6 +1814,935 @@ test('import frames the group clear of the toolbar and the style panel', async (
   assert.ok(fit.y >= bar.y + bar.height, `fit below the toolbar: ${fit.y}`);
 });
 
+// ================================================================ solve tool
+//
+// The Claude API is mocked at the network boundary (page.route), so the app's
+// real path runs: capture -> the official SDK in the browser -> a streamed
+// reply -> layout -> elements on the board.
+
+const CLAUDE_API = 'https://api.anthropic.com/';
+const SOLVE_KEY = 'sk-ant-api03-quickwb-e2e-0123456789abcdefghijklmnopqrstuvwxyz-AA';
+const SOLVE_HINT = 'Drag over a question to solve it';
+
+const curve = (kind, expr, over = {}) => ({ kind, expr, expr2: '', tMin: 0, tMax: 0, label: '', color: 'blue', dashed: false, ...over });
+const item = (kind, x1, y1, x2, y2, over = {}) => ({ kind, x1, y1, x2, y2, text: '', color: 'ink', dashed: false, filled: false, ...over });
+
+/** A plain worked answer: it becomes three text elements (problem, answer, solution). */
+const LINEAR_ANSWER = {
+  problem: 'Solve 2x + 3 = 11 for x',
+  answer: 'x = 4',
+  solution: '2x + 3 = 11\n2x = 8\nx = 4',
+  graphs: [],
+  diagrams: [],
+};
+
+/** Every curve kind, marked points and every diagram item kind. */
+const GRAPH_ANSWER = {
+  problem: 'Graph y = x² − 4 and the circle x² + y² = 9',
+  answer: '',
+  solution: 'The parabola meets the x axis at x = ±2.\nThe circle has radius 3.',
+  graphs: [
+    {
+      title: 'Parabola and circle',
+      xMin: -7,
+      xMax: 7,
+      yMin: -5,
+      yMax: 5,
+      xLabel: 'x',
+      yLabel: 'y',
+      curves: [
+        curve('function', 'x^2 - 4', { label: 'y = x² − 4' }),
+        curve('implicit', 'x^2 + y^2 = 9', { label: 'x² + y² = 9', color: 'red' }),
+        curve('parametric', '2cos(t)', { expr2: 'sin(t)', tMax: 6.2832, color: 'green' }),
+        curve('polar', '1 + cos(t)', { tMax: 6.2832, color: 'purple' }),
+        curve('function_of_y', '5', { color: 'gray', dashed: true }),
+        curve('function', 'tan(x)', { color: 'orange' }),
+      ],
+      points: [
+        { x: -2, y: 0, label: '(−2, 0)', color: 'red' },
+        { x: 2, y: 0, label: '(2, 0)', color: 'red' },
+        { x: 0, y: -4, label: 'vertex (0, −4)', color: 'blue' },
+      ],
+    },
+  ],
+  diagrams: [
+    {
+      title: 'Block on a table',
+      width: 100,
+      height: 70,
+      items: [
+        item('line', 5, 46, 95, 46),
+        item('rect', 35, 26, 65, 46, { text: 'm', color: 'blue', filled: true }),
+        item('arrow', 50, 46, 50, 66, { text: 'mg', color: 'red' }),
+        item('arrow', 50, 26, 50, 6, { text: 'N', color: 'green' }),
+        item('double_arrow', 35, 54, 65, 54, { text: '2 m', color: 'gray', dashed: true }),
+        item('ellipse', 78, 8, 94, 24),
+        item('diamond', 6, 8, 22, 24, { color: 'purple' }),
+        item('dot', 50, 36, 50, 36, { text: 'centre' }),
+        item('text', 86, 34, 86, 34, { text: 'μ = 0.2' }),
+      ],
+    },
+  ],
+};
+
+/**
+ * The body of a streamed Messages API reply (server-sent events): a thinking
+ * block, then `text` as one text block split over a few deltas.
+ */
+function sseMessage(text, stopReason = 'end_turn') {
+  const events = [];
+  const send = (data) => events.push(`event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`);
+  send({
+    type: 'message_start',
+    message: {
+      id: 'msg_test',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-opus-5-5',
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 10, output_tokens: 1 },
+    },
+  });
+  send({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } });
+  send({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Reading the board.' } });
+  send({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'c2lnbmF0dXJl' } });
+  send({ type: 'content_block_stop', index: 0 });
+  send({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+  const size = Math.max(1, Math.ceil(text.length / 4));
+  for (let i = 0; i < text.length; i += size) {
+    send({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: text.slice(i, i + size) } });
+  }
+  send({ type: 'content_block_stop', index: 1 });
+  send({ type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 50 } });
+  send({ type: 'message_stop' });
+  return events.join('');
+}
+
+/**
+ * Stand in for the Claude API. `api.reply` decides what the next
+ * POST /v1/messages gets:
+ *   { result }                           the answer, streamed
+ *   { text }                             this text streamed as the answer (for broken JSON)
+ *   { ..., stopReason }                  with that stop_reason instead of 'end_turn'
+ *   { status, type, message, headers }   an API error response
+ * `api.requests` records what the app sent, `api.failed` the requests the page
+ * gave up on (a cancelled solve), and `api.hold()` makes replies wait until
+ * the function it returns is called.
+ */
+async function mockClaude(page, reply = { result: LINEAR_ANSWER }) {
+  const api = { reply, requests: [], failed: [] };
+  let gate = null;
+  api.hold = () => {
+    let open;
+    gate = new Promise((resolve) => (open = resolve));
+    return () => {
+      gate = null;
+      open();
+    };
+  };
+  page.on('requestfailed', (r) => {
+    if (r.url().startsWith(CLAUDE_API) && r.method() === 'POST') api.failed.push(r.failure()?.errorText ?? '');
+  });
+  await page.route(`${CLAUDE_API}**`, async (route) => {
+    const request = route.request();
+    const cors = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-methods': 'POST, OPTIONS',
+      'access-control-allow-headers': request.headers()['access-control-request-headers'] ?? '*',
+      'access-control-expose-headers': 'request-id, retry-after, retry-after-ms, x-should-retry',
+      'access-control-max-age': '600',
+    };
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: cors });
+      return;
+    }
+    api.requests.push({ url: request.url(), method: request.method(), headers: request.headers(), body: request.postDataJSON() });
+    if (gate) await gate;
+    const r = api.reply;
+    const response = r.status
+      ? {
+          status: r.status,
+          headers: { ...cors, 'content-type': 'application/json', 'request-id': 'req_e2e', ...r.headers },
+          body: JSON.stringify({ type: 'error', error: { type: r.type, message: r.message }, request_id: 'req_e2e' }),
+        }
+      : {
+          status: 200,
+          headers: { ...cors, 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'request-id': 'req_e2e' },
+          body: sseMessage(r.text ?? JSON.stringify(r.result), r.stopReason),
+        };
+    // A cancelled solve has aborted its request: nobody is left to answer.
+    await route.fulfill(response).catch(() => {});
+  });
+  return api;
+}
+
+/** The API key a request carried, whichever of the API's two auth headers the SDK used. */
+const sentKey = (req) => req.headers['x-api-key'] ?? (req.headers.authorization ?? '').replace(/^Bearer /, '');
+
+/** Store an API key the way the settings dialog does, for tests that are not about the dialog. */
+const giveKey = (page, apiKey = SOLVE_KEY) =>
+  page.evaluate((v) => localStorage.setItem('quickwb.solve', JSON.stringify({ apiKey: v, model: 'claude-opus-5-5' })), apiKey);
+
+const solveState = (page) => page.evaluate(() => window.__quickwb.store.solve);
+const waitSolveIdle = (page) => page.waitForFunction(() => window.__quickwb.store.solve === null);
+const waitSolveWorking = (page) => page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'working');
+const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor();
+const settingsDialog = (page) => page.getByRole('dialog', { name: 'Solve settings' });
+
+/** Type a text element with the text tool; returns it. */
+async function typeText(page, x, y, text) {
+  const n = await count(page);
+  await useTool(page, 't', 'text');
+  await page.mouse.click(x, y);
+  await waitEditing(page);
+  await page.keyboard.type(text);
+  await key(page, 'Escape');
+  await waitNotEditing(page);
+  await waitCount(page, n + 1);
+  await key(page, 'Escape');
+  return (await els(page)).at(-1);
+}
+
+/** World bounds of the given elements (strokes included), by the app's own module. */
+async function boundsOf(page, ids) {
+  return page.evaluate(async (ids) => {
+    const { contentBounds } = await import('/src/core/elements.ts');
+    const wanted = new Set(ids);
+    return contentBounds(window.__quickwb.store.elements.filter((e) => wanted.has(e.id)));
+  }, ids);
+}
+
+const rectsTouch = (a, b) => a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+
+/** Pick the solve tool and drag a highlight around the given elements (`pad` screen px of air). Returns the highlight in world units. */
+async function solveOver(page, ids, pad = 14) {
+  const b = await boundsOf(page, ids);
+  const c = await cam(page);
+  const a = await toScreen(page, b.x, b.y);
+  const z = await toScreen(page, b.x + b.w, b.y + b.h);
+  await useTool(page, 's', 'solve');
+  await drag(page, a.x - pad, a.y - pad, z.x + pad, z.y + pad);
+  return { x: b.x - pad / c.z, y: b.y - pad / c.z, w: b.w + (2 * pad) / c.z, h: b.h + (2 * pad) / c.z };
+}
+
+/** Enter `apiKey` in the open settings dialog and save. */
+async function saveKey(page, apiKey = SOLVE_KEY) {
+  const dlg = settingsDialog(page);
+  await dlg.waitFor();
+  await dlg.getByLabel('Claude API key').fill(apiKey);
+  await dlg.getByRole('button', { name: 'Save' }).click();
+  await dlg.waitFor({ state: 'detached' });
+}
+
+/** The screen px sizes the layout draws a graph with. */
+const graphSizes = (page) =>
+  page.evaluate(async () => {
+    const m = await import('/src/solve/layout.ts');
+    return { GRAPH_W_PX: m.GRAPH_W_PX, GRAPH_H_PX: m.GRAPH_H_PX, AXIS_OVERHANG_PX: m.AXIS_OVERHANG_PX };
+  });
+
+/** Width and height from a PNG's IHDR chunk. */
+const pngSize = (bytes) => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) });
+
+/** The picture a recorded request carried, as bytes. */
+function sentImage(req) {
+  const block = req.body.messages[0].content[0];
+  assert.equal(block.type, 'image');
+  assert.deepEqual({ type: block.source.type, media_type: block.source.media_type }, { type: 'base64', media_type: 'image/png' });
+  const bytes = Buffer.from(block.source.data, 'base64');
+  assert.ok(isPng(bytes), 'the picture is a PNG');
+  return bytes;
+}
+
+/**
+ * The browser itself logs every failed HTTP response as a console error.
+ * Take exactly the expected ones out of `errors`, so that anything else that
+ * was logged still fails the test.
+ */
+function expectHttpErrors(errors, statuses) {
+  for (const status of statuses) {
+    const i = errors.findIndex((e) => e.includes('Failed to load resource') && e.includes(`status of ${status}`));
+    assert.ok(i >= 0, `the browser reported the ${status} response; logged: ${JSON.stringify(errors)}`);
+    errors.splice(i, 1);
+  }
+}
+
+test('solve tool: the toolbar button and S activate it, the hint chip shows, Escape returns to select', async ({ page }) => {
+  const api = await mockClaude(page);
+  const bar = page.locator('.solve-bar');
+  const chip = page.locator('.solve-chip');
+  assert.equal(await bar.isVisible(), false, 'no chip with the select tool');
+
+  await clickToolbar(page, 'Solve');
+  assert.equal(await tool(page), 'solve');
+  assert.equal(await page.locator('.toolbar button[aria-label="Solve"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.toolbar [aria-pressed="true"]:not(.lock-btn)').count(), 1, 'one active button');
+  await chip.waitFor({ state: 'visible' });
+  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+  assert.equal(await chip.getByRole('button', { name: 'Cancel' }).isVisible(), false, 'nothing to cancel');
+  // Below the toolbar, inside the window.
+  const cb = await chip.boundingBox();
+  const tb = await page.locator('.toolbar').boundingBox();
+  assert.ok(cb.y >= tb.y + tb.height, `chip below the toolbar: ${cb.y} vs ${tb.y + tb.height}`);
+  assert.ok(cb.x >= 0 && cb.x + cb.width <= DESKTOP.width, 'chip inside the window');
+
+  await key(page, 'Escape');
+  await page.waitForFunction(() => window.__quickwb.store.tool === 'select');
+  await bar.waitFor({ state: 'hidden' });
+
+  await useTool(page, 's', 'solve');
+  await chip.waitFor({ state: 'visible' });
+  // The chip's button opens the settings; Escape there closes the dialog, not the tool.
+  await chip.getByRole('button', { name: 'Solve settings' }).click();
+  const dlg = settingsDialog(page);
+  await dlg.waitFor();
+  assert.equal(await dlg.getByLabel('Claude API key').getAttribute('type'), 'password');
+  await key(page, 'Escape');
+  await dlg.waitFor({ state: 'detached' });
+  assert.equal(await tool(page), 'solve');
+  // A tap is not a highlight.
+  await page.mouse.click(700, 500);
+  await toast(page, 'Drag over a question to solve it.');
+  assert.equal(await solveState(page), null);
+  assert.equal(await tool(page), 'solve');
+  // The shortcut is in the help dialog.
+  await key(page, '?');
+  const help = page.getByRole('dialog');
+  await help.waitFor();
+  assert.match(await help.textContent(), /Solve/);
+  await key(page, 'Escape');
+  await help.waitFor({ state: 'detached' });
+  await key(page, 'Escape');
+  await page.waitForFunction(() => window.__quickwb.store.tool === 'select');
+  assert.equal(api.requests.length, 0);
+});
+
+test('solve without a key opens the settings dialog; cancelling clears the highlight and sends nothing', async ({ page }) => {
+  const api = await mockClaude(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  const dlg = settingsDialog(page);
+  const highlight = async () => {
+    const region = await solveOver(page, [q.id]);
+    await dlg.waitFor();
+    // The highlight stays behind the dialog while it asks for the key.
+    const s = await solveState(page);
+    assert.equal(s.phase, 'selecting');
+    approx(s.rect.x, region.x, 1, 'highlight x');
+    approx(s.rect.w, region.w, 2, 'highlight w');
+  };
+
+  await highlight();
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  await waitSolveIdle(page);
+
+  await highlight();
+  await key(page, 'Escape');
+  await dlg.waitFor({ state: 'detached' });
+  await waitSolveIdle(page);
+
+  // Saved, but still without a key: told once, not asked again.
+  await highlight();
+  await dlg.getByRole('button', { name: 'Save' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  await toast(page, 'Add your Claude API key in Solve settings.');
+  await waitSolveIdle(page);
+  assert.equal(await dlg.count(), 0, 'the dialog is not reopened');
+
+  assert.equal(api.requests.length, 0, 'nothing was sent');
+  assert.deepEqual(await els(page), [q], 'the board is untouched');
+  assert.equal(await page.evaluate(() => window.__quickwb.store.canRedo), false);
+});
+
+test('solve happy path: one request, the answer lands beside the question as one undo step, the key stays in this browser', async ({ page }) => {
+  const api = await mockClaude(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  await useTool(page, 'p', 'pen');
+  await stroke(page, wave(520, 380, 180, 8));
+  await waitCount(page, 2);
+  await key(page, 'Escape');
+  const question = await els(page);
+  const ids = question.map((e) => e.id);
+
+  const region = await solveOver(page, ids);
+  await saveKey(page);
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+
+  // ---- what was sent
+  assert.equal(api.requests.length, 1, 'exactly one request');
+  const [req] = api.requests;
+  const url = new URL(req.url);
+  assert.equal(req.method, 'POST');
+  assert.equal(url.origin + url.pathname, 'https://api.anthropic.com/v1/messages');
+  assert.equal(sentKey(req), SOLVE_KEY, 'the entered key authenticates the request');
+  assert.ok(req.headers['anthropic-version'], 'anthropic-version header');
+  assert.ok(req.headers['anthropic-beta'].includes('server-side-fallback-2026-07-01'), `beta header: ${req.headers['anthropic-beta']}`);
+  assert.equal(req.headers['anthropic-dangerous-direct-browser-access'], 'true');
+  const body = req.body;
+  assert.equal(body.model, 'claude-opus-5-5');
+  assert.equal(body.stream, true);
+  assert.equal(body.fallbacks, 'default');
+  assert.ok(body.max_tokens >= 4096, `max_tokens ${body.max_tokens}`);
+  assert.ok(typeof body.system === 'string' && body.system.includes('QuickWB') && body.system.length > 500, 'system prompt');
+  assert.equal(body.output_config.effort, 'high');
+  assert.equal(body.output_config.format.type, 'json_schema');
+  const schema = body.output_config.format.schema;
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ['problem', 'answer', 'solution', 'graphs', 'diagrams']);
+  assert.deepEqual(Object.keys(schema.properties), schema.required);
+  for (const absent of ['thinking', 'temperature', 'top_p', 'top_k', 'tools', 'tool_choice']) {
+    assert.ok(!(absent in body), `no ${absent} in the request`);
+  }
+  assert.equal(body.messages.length, 1);
+  assert.equal(body.messages[0].role, 'user');
+  assert.equal(body.messages[0].content.length, 2);
+  const textBlock = body.messages[0].content[1];
+  assert.equal(textBlock.type, 'text');
+  assert.ok(textBlock.text.includes('2x + 3 = 11'), `typed text is repeated: ${textBlock.text}`);
+  // The picture: the highlighted area (plus a small margin), light background, the ink in it.
+  const png = sentImage(req);
+  const size = pngSize(png);
+  assert.ok(size.width >= 200 && size.width <= 1568 && size.height >= 64 && size.height <= 1568, `picture size ${size.width} x ${size.height}`);
+  approx(size.width / size.height, (region.w * 1.08) / (region.h + region.w * 0.08), 0.1, 'picture aspect ratio');
+  const pic = await decodePng(page, png);
+  assert.ok(nearColor(pic.px(2, 2), [255, 255, 255], 8), `light background: ${pic.px(2, 2)}`);
+  let ink = 0;
+  for (let y = 4; y < pic.height; y += 4) for (let x = 4; x < pic.width; x += 4) if (dark(pic.px(x, y))) ink++;
+  assert.ok(ink > 20, `the question is in the picture (${ink} dark samples)`);
+
+  // ---- what came back
+  const after = await els(page);
+  const answer = after.slice(question.length);
+  assert.deepEqual(after.slice(0, question.length), question, 'the question is untouched');
+  assert.deepEqual(answer.map((e) => e.type), ['text', 'text', 'text']);
+  assert.deepEqual(answer.map((e) => e.text), ['Solve 2x + 3 = 11 for x', 'Answer: x = 4', '2x + 3 = 11\n2x = 8\nx = 4']);
+  assert.ok(answer.every(finiteEl), 'finite geometry');
+  assert.deepEqual((await selection(page)).sort(), answer.map((e) => e.id).sort(), 'the answer is selected');
+  assert.equal(await tool(page), 'select');
+  assert.equal(await solveState(page), null, 'highlight gone');
+  assert.equal(await page.locator('.solve-bar').isVisible(), false, 'chip gone');
+  const block = await boundsOf(page, answer.map((e) => e.id));
+  const asked = await boundsOf(page, ids);
+  assert.ok(!rectsTouch(block, region) && !rectsTouch(block, asked), 'the answer does not cover the question');
+  approx(block.x, region.x, 2, 'left edges aligned');
+  const gap = block.y - (region.y + region.h);
+  assert.ok(gap > 10 && gap < 60, `just below the highlight: ${gap}`);
+  const onScreen = await selectionScreenBox(page);
+  assert.ok(onScreen.y >= 0 && onScreen.y + onScreen.h <= DESKTOP.height && onScreen.x >= 0, 'the answer is in view');
+
+  // ---- one undo step
+  assert.equal(await page.evaluate(() => window.__quickwb.store.hasUncommitted), false);
+  await key(page, 'Control+z');
+  await waitCount(page, question.length);
+  assert.deepEqual(await els(page), question, 'undo removes the whole answer and nothing else');
+  await key(page, 'Control+Shift+z');
+  await waitCount(page, after.length);
+  assert.deepEqual(await els(page), after, 'redo restores it');
+
+  // ---- the key lives in localStorage only
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('quickwb.solve') ?? 'null'));
+  assert.deepEqual(await stored(), { apiKey: SOLVE_KEY, model: 'claude-opus-5-5' });
+  await until(async () => (await savedBoard(page))?.document.elements.length === after.length);
+  assert.ok(!JSON.stringify(await savedBoard(page)).includes(SOLVE_KEY), 'the key is not in the autosaved board');
+  const saved = await download(page, () => menu(page, 'Save to file'));
+  const fileText = Buffer.from(saved.bytes).toString('utf8');
+  assert.ok(fileText.includes('"app":"quickwb"') && fileText.includes('Answer: x = 4'), 'the .qwb holds the board');
+  assert.ok(!fileText.includes(SOLVE_KEY) && !fileText.includes('sk-ant'), 'the key is not in the .qwb file');
+
+  await reload(page);
+  assert.deepEqual(await stored(), { apiKey: SOLVE_KEY, model: 'claude-opus-5-5' }, 'the key survives a reload');
+  assert.deepEqual(await els(page), after);
+  await menu(page, 'Solve settings');
+  const dlg = settingsDialog(page);
+  await dlg.waitFor();
+  assert.equal(await dlg.getByLabel('Claude API key').inputValue(), SOLVE_KEY);
+  assert.match(await dlg.textContent(), /Saved in this browser: sk-ant-…z-AA/);
+  await key(page, 'Escape');
+  await dlg.waitFor({ state: 'detached' });
+  // With a stored key the next solve goes straight out.
+  await solveOver(page, ids);
+  await until(() => api.requests.length === 2);
+  await toast(page, 'Solved.');
+  assert.equal(await dlg.count(), 0, 'no dialog this time');
+  assert.equal(sentKey(api.requests[1]), SOLVE_KEY);
+  assert.equal(await count(page), after.length + 3);
+});
+
+test('solve result with a graph and a diagram becomes paths, lines, shapes and text inside the plot area', async ({ page }) => {
+  const api = await mockClaude(page, { result: GRAPH_ANSWER });
+  await giveKey(page);
+  const q = await typeText(page, 420, 130, 'graph y = x^2 - 4 and x^2 + y^2 = 9');
+  await solveOver(page, [q.id]);
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  const answer = (await els(page)).slice(1);
+  assert.ok(answer.every(finiteEl), 'finite geometry');
+  assert.ok(answer.every((e) => e.rotation === 0 && e.w >= 0 && e.h >= 0));
+  const types = new Set(answer.map((e) => e.type));
+  for (const t of ['path', 'line', 'rect', 'ellipse', 'diamond', 'text']) assert.ok(types.has(t), `${t} elements were created`);
+
+  // The plot area, from the axes: they are the 1.5 px arrows; the x axis is the flat one.
+  const { GRAPH_W_PX, GRAPH_H_PX, AXIS_OVERHANG_PX } = await graphSizes(page);
+  const axes = answer.filter((e) => e.type === 'line' && e.style.arrowEnd === 'arrow' && e.style.strokeWidth === 1.5);
+  assert.equal(axes.length, 2, 'two axes');
+  const xAxis = axes.find((e) => e.h < 1);
+  const yAxis = axes.find((e) => e.w < 1);
+  approx(xAxis.w, GRAPH_W_PX + AXIS_OVERHANG_PX, 0.5, 'x axis length');
+  approx(yAxis.h, GRAPH_H_PX + AXIS_OVERHANG_PX, 0.5, 'y axis length');
+  const plot = { x: xAxis.x, y: yAxis.y + AXIS_OVERHANG_PX, w: GRAPH_W_PX, h: GRAPH_H_PX };
+  // The window is -7..7 by -5..5, so the axes cross in the middle of the plot.
+  approx(yAxis.x, plot.x + plot.w / 2, 0.5, 'y axis at x = 0');
+  approx(xAxis.y, plot.y + plot.h / 2, 0.5, 'x axis at y = 0');
+
+  const paths = answer.filter((e) => e.type === 'path');
+  assert.ok(paths.length >= 6, `a path per curve piece: ${paths.length}`);
+  for (const p of paths) {
+    assert.equal(p.highlighter, false);
+    assert.ok(p.points.length >= 4 && p.points.every(Number.isFinite), 'curve points');
+    assert.ok(
+      p.x >= plot.x - 1 && p.y >= plot.y - 1 && p.x + p.w <= plot.x + plot.w + 1 && p.y + p.h <= plot.y + plot.h + 1,
+      `curve inside the plot area: ${JSON.stringify({ x: p.x, y: p.y, w: p.w, h: p.h })} vs ${JSON.stringify(plot)}`,
+    );
+  }
+  // y = x² − 4 on this window: from the top edge down to the vertex at (0, −4).
+  const parabola = paths.find((p) => p.style.stroke === '#1971c2');
+  approx(parabola.y, plot.y, 1.5, 'parabola reaches the top of the window');
+  approx(parabola.y + parabola.h, plot.y + (9 / 10) * plot.h, 1.5, 'parabola vertex at y = -4');
+  approx(parabola.x + parabola.w / 2, plot.x + plot.w / 2, 1.5, 'parabola is centred on the y axis');
+  // The circle of radius 3 is drawn to scale in both directions.
+  const circle = paths.filter((p) => p.style.stroke === '#e03131');
+  const cb = await boundsOf(page, circle.map((p) => p.id));
+  approx(cb.w, (6 / 14) * plot.w, 6, 'circle width');
+  approx(cb.h, (6 / 10) * plot.h, 6, 'circle height');
+  // x = 5, dashed and grey; tan x is cut at its poles into several pieces.
+  const vertical = paths.find((p) => p.style.dash === 'dashed');
+  assert.ok(vertical && vertical.w < 1, 'the vertical line x = 5');
+  approx(vertical.x, plot.x + (12 / 14) * plot.w, 1.5, 'x = 5');
+  assert.ok(paths.filter((p) => p.style.stroke === '#f08c00').length >= 4, 'tan x is split at its asymptotes');
+  // Marked points: three dots with their labels.
+  const dots = answer.filter((e) => e.type === 'ellipse' && e.w < 10 && e.style.fill !== 'transparent');
+  assert.ok(dots.length >= 4, `dots for the points and the diagram: ${dots.length}`);
+  const texts = answer.filter((e) => e.type === 'text').map((e) => e.text);
+  const labels = ['(−2, 0)', '(2, 0)', 'vertex (0, −4)', 'Parabola and circle', 'x', 'y', '— y = x² − 4', '— x² + y² = 9', 'Block on a table', 'mg', 'N', '2 m', 'centre', 'μ = 0.2'];
+  for (const label of labels) {
+    assert.ok(texts.includes(label), `label "${label}"; got ${JSON.stringify(texts)}`);
+  }
+  // The diagram: a tinted block, arrows with heads, a dashed double arrow.
+  const blockShape = answer.find((e) => e.type === 'rect');
+  assert.equal(blockShape.style.fill, '#a5d8ff');
+  assert.ok(blockShape.text === 'm' || texts.includes('m'), 'the block is labelled');
+  const doubleArrow = answer.find((e) => e.type === 'line' && e.style.arrowStart === 'arrow' && e.style.arrowEnd === 'arrow');
+  assert.equal(doubleArrow.style.dash, 'dashed');
+  assert.ok(answer.filter((e) => e.type === 'line' && e.style.arrowEnd === 'arrow' && e.style.strokeWidth === 2).length >= 3, 'diagram arrows');
+
+  // The whole block was brought into view, clear of the chrome.
+  const box = await selectionScreenBox(page);
+  const tb = await page.locator('.toolbar').boundingBox();
+  assert.ok(box.y >= tb.y + tb.height && box.y + box.h <= DESKTOP.height && box.x >= 0 && box.x + box.w <= DESKTOP.width, `answer in view: ${JSON.stringify(box)}`);
+  assert.ok((await cam(page)).z >= 0.69, 'and is still readable: the view is not zoomed far out to fit it');
+  await key(page, 'Escape');
+  await page.mouse.move(1400, 880);
+  await page.screenshot({ path: path.join(OUT, 'solve-graph-diagram.png') });
+
+  // A curve that cannot be drawn is named in a toast; the rest of the answer still arrives.
+  const n = await count(page);
+  api.reply = {
+    result: { ...GRAPH_ANSWER, diagrams: [], graphs: [{ ...GRAPH_ANSWER.graphs[0], curves: [curve('function', 'x^2 - 4'), curve('function', 'foo(x) +', { label: 'y = foo(x)' })] }] },
+  };
+  await solveOver(page, [q.id]);
+  await toast(page, 'Could not graph "y = foo(x)"');
+  await waitSolveIdle(page);
+  const second = (await els(page)).slice(n);
+  assert.ok(second.length > 10 && second.every(finiteEl), 'the answer was still drawn');
+  assert.equal(second.filter((e) => e.type === 'path').length, 1, 'the good curve');
+});
+
+test('solve working state: progress chip with Cancel; cancelling aborts; drawing meanwhile still works', async ({ page }) => {
+  const api = await mockClaude(page);
+  await giveKey(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  const chip = page.locator('.solve-chip');
+  const cancel = chip.getByRole('button', { name: 'Cancel' });
+
+  let release = api.hold();
+  const region = await solveOver(page, [q.id]);
+  await waitSolveWorking(page);
+  await until(() => api.requests.length === 1);
+  assert.equal(await tool(page), 'select', 'the tool is handed back on release');
+  await chip.waitFor({ state: 'visible' });
+  await page.locator('.solve-text', { hasText: 'Sending…' }).waitFor();
+  assert.ok(await cancel.isVisible(), 'Cancel is offered');
+  assert.ok(await chip.locator('.solve-spinner').isVisible(), 'spinner');
+  assert.equal(await chip.getByRole('button', { name: 'Solve settings' }).isVisible(), false);
+  assert.equal(await page.locator('.solve-live').textContent(), 'Sending…', 'announced to screen readers');
+  // The highlight stays on the board while the answer is worked out: a yellow wash over the region.
+  const s = await solveState(page);
+  approx(s.rect.x, region.x, 1, 'highlight x');
+  approx(s.rect.h, region.h, 2, 'highlight h');
+  const corner = await toScreen(page, region.x + 4, region.y + 4);
+  await page.mouse.move(1400, 880);
+  const wash = (await decodePng(page, await page.screenshot({ clip: { x: Math.round(corner.x), y: Math.round(corner.y), width: 3, height: 3 } }))).px(1, 1);
+  assert.ok(wash[2] < wash[0] - 20 && wash[0] > 200, `highlighter wash: ${wash}`);
+  // One solve at a time.
+  await useTool(page, 's', 'solve');
+  await drag(page, 900, 500, 1100, 600);
+  await toast(page, 'Still solving the previous question.');
+  assert.equal(api.requests.length, 1);
+  approx((await solveState(page)).rect.x, region.x, 1, 'the running highlight is left alone');
+
+  await cancel.click();
+  await toast(page, 'Solve cancelled.');
+  await waitSolveIdle(page);
+  await until(() => api.failed.length === 1);
+  assert.match(api.failed[0], /ABORTED/i, 'the request was aborted');
+  // Back to the hint (the solve tool is still active).
+  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+  assert.equal(await cancel.isVisible(), false);
+  release();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(await els(page), [q], 'a cancelled solve adds nothing');
+  assert.equal(await page.locator('.toast', { hasText: 'Solved.' }).count(), 0);
+
+  // ---- keep drawing while the answer is on its way
+  release = api.hold();
+  await solveOver(page, [q.id]);
+  await until(() => api.requests.length === 2);
+  await useTool(page, 'p', 'pen');
+  await stroke(page, wave(520, 560, 200, 20));
+  await waitCount(page, 2);
+  assert.equal((await solveState(page)).phase, 'working', 'still solving');
+  // The answer arrives in the middle of a stroke: it waits for the pen to lift.
+  await page.mouse.move(520, 680);
+  await page.mouse.down();
+  await page.mouse.move(560, 700);
+  release();
+  await page.locator('.solve-text', { hasText: 'Answer ready' }).waitFor();
+  await page.mouse.move(640, 680);
+  await page.mouse.move(720, 700);
+  await page.mouse.up();
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  const list = await els(page);
+  assert.deepEqual(list.map((e) => e.type), ['text', 'path', 'path', 'text', 'text', 'text']);
+  assert.equal(await tool(page), 'pen', 'the pen stays');
+  assert.deepEqual(await selection(page), [], 'nothing gets selected under the pen');
+  assert.equal(await chip.isVisible(), false);
+  approx(list[2].w, 200, 6, 'the stroke drawn across the arrival is whole');
+  // The answer is its own undo step, after the stroke.
+  await key(page, 'Control+z');
+  await waitCount(page, 3);
+  assert.deepEqual((await els(page)).map((e) => e.type), ['text', 'path', 'path']);
+  await key(page, 'Control+z');
+  await waitCount(page, 2);
+
+  // ---- a tool kept active (Q) stays for the next question: the answer arrives unselected
+  await key(page, 'q');
+  await page.waitForFunction(() => window.__quickwb.store.toolLocked);
+  await solveOver(page, [q.id]);
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  await waitCount(page, 5);
+  assert.equal(await tool(page), 'solve', 'the kept solve tool stays');
+  assert.deepEqual(await selection(page), []);
+  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+});
+
+test('solve errors: a rejected key reopens the settings; rate limit, server error, refusal and unusable answers give an error toast', async ({ page, errors }) => {
+  const api = await mockClaude(page);
+  await giveKey(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  /** Solve with the mock answering `reply`; expects `message` as an error toast and an untouched board. Returns the number of requests made. */
+  const attempt = async (reply, message) => {
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+    const sent = api.requests.length;
+    api.reply = reply;
+    await solveOver(page, [q.id]);
+    await page.locator('.toast.error', { hasText: message }).waitFor();
+    await waitSolveIdle(page);
+    assert.deepEqual(await els(page), [q], `nothing is added: ${message}`);
+    assert.equal(await page.evaluate(() => window.__quickwb.store.canRedo || window.__quickwb.store.hasUncommitted), false);
+    assert.equal(await page.locator('.solve-chip').getByRole('button', { name: 'Cancel' }).isVisible(), false);
+    assert.equal(await tool(page), 'select');
+    return api.requests.length - sent;
+  };
+
+  // 401: told, and offered the settings with the stored key to correct.
+  assert.equal(
+    await attempt({ status: 401, type: 'authentication_error', message: 'invalid x-api-key' }, 'The API key was rejected. Check it in Solve settings.'),
+    1,
+  );
+  const dlg = settingsDialog(page);
+  await dlg.waitFor();
+  assert.equal(await dlg.getByLabel('Claude API key').inputValue(), SOLVE_KEY);
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  assert.equal(api.requests.length, 1, 'the solve is not retried by itself');
+
+  // 429: the SDK retries twice before giving up.
+  assert.equal(
+    await attempt(
+      { status: 429, type: 'rate_limit_error', message: 'slow down', headers: { 'retry-after-ms': '1' } },
+      'Rate limit reached. Wait a moment and try again.',
+    ),
+    3,
+  );
+  // 500 that says not to retry.
+  assert.equal(
+    await attempt(
+      { status: 500, type: 'api_error', message: 'boom', headers: { 'x-should-retry': 'false' } },
+      'The Claude API is busy right now. Try again shortly.',
+    ),
+    1,
+  );
+  // Any other API error is shown with the API's own words.
+  assert.equal(
+    await attempt(
+      { status: 400, type: 'invalid_request_error', message: 'max_tokens: must be at most 1000' },
+      'The Claude API returned an error (400): max_tokens: must be at most 1000',
+    ),
+    1,
+  );
+  assert.equal(await dlg.count(), 0, 'only a rejected key opens the settings');
+
+  assert.equal(await attempt({ text: '', stopReason: 'refusal' }, 'The model declined to answer this one.'), 1);
+  assert.equal(await attempt({ text: '{"problem": "Solve 2x + 3', stopReason: 'max_tokens' }, 'The answer was too long and got cut off.'), 1);
+  assert.equal(await attempt({ text: '{"problem": "Solve 2x + 3 = 11", "answer": ' }, 'The model did not return a usable answer. Try again.'), 1);
+  // Valid JSON with nothing in it to show.
+  assert.equal(
+    await attempt({ result: { problem: '', answer: '', solution: '', graphs: [], diagrams: [] } }, 'The model did not return a usable answer. Try again.'),
+    1,
+  );
+
+  // And after all that a good answer still goes through.
+  api.reply = { result: LINEAR_ANSWER };
+  await solveOver(page, [q.id]);
+  await toast(page, 'Solved.');
+  await waitCount(page, 4);
+
+  expectHttpErrors(errors, [401, 429, 429, 429, 500, 400]);
+});
+
+test('solve over an empty area: the "Nothing to solve there" toast and no request', async ({ page }) => {
+  const api = await mockClaude(page);
+  await giveKey(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  await useTool(page, 's', 'solve');
+  await drag(page, 800, 500, 1100, 700);
+  await toast(page, 'Nothing to solve there. Write or draw a question, then drag over it.');
+  await waitSolveIdle(page);
+  assert.equal(api.requests.length, 0, 'nothing was sent');
+  assert.deepEqual(await els(page), [q]);
+  assert.equal(await settingsDialog(page).count(), 0);
+  // Without a key the answer is the same: there is nothing to ask the key for.
+  await page.evaluate(() => localStorage.removeItem('quickwb.solve'));
+  await useTool(page, 's', 'solve');
+  await drag(page, 800, 500, 1100, 700);
+  await waitSolveIdle(page);
+  assert.equal(await settingsDialog(page).count(), 0, 'no settings dialog for an empty highlight');
+  assert.equal(api.requests.length, 0);
+});
+
+test('solve selection from the context menu sends the bounds of the selection', async ({ page }) => {
+  const api = await mockClaude(page);
+  await giveKey(page);
+  await typeText(page, 560, 300, 'area of this rectangle?');
+  const rect = await drawRect(page, 540, 360, 840, 480);
+  await typeText(page, 1050, 700, 'not part of the question');
+  // Select the first two (the text and the rectangle), not the third.
+  await useTool(page, 'v', 'select');
+  await drag(page, 500, 260, 900, 520);
+  const picked = await selection(page);
+  assert.equal(picked.length, 2);
+  const box = await boundsOf(page, picked);
+
+  const release = api.hold();
+  await page.mouse.click(540, 420, { button: 'right' });
+  const cm = page.getByRole('menu');
+  await cm.waitFor();
+  await cm.getByRole('menuitem', { name: 'Solve selection' }).click();
+  await waitSolveWorking(page);
+  // The highlight is the selection's box with a little air (4 % of its longer side).
+  const pad = Math.max(box.w, box.h) * 0.04;
+  const s = await solveState(page);
+  approx(s.rect.x, box.x - pad, 0.5, 'region x');
+  approx(s.rect.y, box.y - pad, 0.5, 'region y');
+  approx(s.rect.w, box.w + 2 * pad, 0.5, 'region w');
+  approx(s.rect.h, box.h + 2 * pad, 0.5, 'region h');
+  await until(() => api.requests.length === 1);
+  const [req] = api.requests;
+  const size = pngSize(sentImage(req));
+  const margin = Math.max(s.rect.w, s.rect.h) * 0.04;
+  approx(size.width / size.height, (s.rect.w + 2 * margin) / (s.rect.h + 2 * margin), 0.05, 'the picture has the shape of the selection');
+  const text = req.body.messages[0].content[1].text;
+  assert.ok(text.includes('area of this rectangle?'), 'selected text is sent');
+  assert.ok(!text.includes('not part of the question'), 'text outside the selection is not');
+  release();
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  const answer = (await els(page)).slice(3);
+  assert.equal(answer.length, 3);
+  const block = await boundsOf(page, answer.map((e) => e.id));
+  assert.ok(!rectsTouch(block, s.rect), 'the answer is beside the selection');
+  assert.ok(!rectsTouch(block, await boundsOf(page, [rect.id])));
+  // Nothing selected: no such entry.
+  await key(page, 'Escape');
+  await page.mouse.click(300, 700, { button: 'right' });
+  await cm.waitFor();
+  assert.equal(await cm.getByRole('menuitem', { name: 'Solve selection' }).count(), 0);
+  await key(page, 'Escape');
+});
+
+test('solve on a phone: the tool is reachable, the chip and the dialog fit, the answer is brought into view', async ({ page }) => {
+  const api = await mockClaude(page);
+  const inViewport = (b) => b.x >= 0 && b.y >= 0 && b.x + b.width <= MOBILE.width + 0.5 && b.y + b.height <= MOBILE.height + 0.5;
+  const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+  const toolbar = page.locator('.toolbar');
+  const bar = await toolbar.boundingBox();
+  // Every tool button, Solve included, is on screen without scrolling the toolbar.
+  const buttons = toolbar.locator('.toolbar-scroll > .icon-btn:visible');
+  assert.equal(await buttons.count(), 11);
+  for (const b of await buttons.all()) {
+    const bb = await b.boundingBox();
+    assert.ok(bb.x >= bar.x - 0.5 && bb.x + bb.width <= bar.x + bar.width + 0.5, `${await b.getAttribute('aria-label')} inside the toolbar`);
+    assert.ok(bb.width >= 28, `${await b.getAttribute('aria-label')} is wide enough to tap: ${bb.width}`);
+  }
+
+  const cdp = await page.context().newCDPSession(page);
+  const touch = async (type, points) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const swipe = async (x1, y1, x2, y2) => {
+    await touch('touchStart', [[x1, y1]]);
+    for (let i = 1; i <= 10; i++) await touch('touchMove', [[x1 + ((x2 - x1) * i) / 10, y1 + ((y2 - y1) * i) / 10]]);
+    await touch('touchEnd', []);
+  };
+  // Write something with a finger.
+  await page.locator('.toolbar button[aria-label="Pen"]').tap();
+  await touch('touchStart', [[90, 200]]);
+  for (let i = 1; i <= 12; i++) await touch('touchMove', [[90 + i * 15, 200 + Math.sin(i / 2) * 25]]);
+  await touch('touchEnd', []);
+  await waitCount(page, 1);
+
+  // Chrome swallows a tap that follows a fast touch stroke too closely (it only stops the fling), so tap until it takes.
+  await until(async () => {
+    await page.locator('.toolbar button[aria-label="Solve"]').tap();
+    return (await tool(page)) === 'solve';
+  });
+  const chip = page.locator('.solve-chip');
+  await chip.waitFor({ state: 'visible' });
+  const hint = await chip.boundingBox();
+  assert.ok(inViewport(hint), `hint chip inside the viewport: ${JSON.stringify(hint)}`);
+  assert.ok(hint.y + hint.height <= bar.y, 'hint chip above the toolbar');
+  for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.export-btn']) {
+    const other = page.locator(sel).first();
+    if (await other.isVisible()) assert.ok(apart(hint, await other.boundingBox()), `hint chip clear of ${sel}`);
+  }
+
+  const release = api.hold();
+  await swipe(60, 150, 310, 260);
+  const dlg = settingsDialog(page);
+  await dlg.waitFor();
+  const db = await dlg.boundingBox();
+  assert.ok(inViewport(db), `dialog inside the viewport: ${JSON.stringify(db)}`);
+  for (const name of ['Cancel', 'Save']) assert.ok(inViewport(await dlg.getByRole('button', { name }).boundingBox()), `${name} is on screen`);
+  await dlg.getByLabel('Claude API key').fill(SOLVE_KEY);
+  await until(async () => {
+    await dlg.getByRole('button', { name: 'Save' }).tap({ timeout: 1000 }).catch(() => {});
+    return (await dlg.count()) === 0;
+  });
+
+  await waitSolveWorking(page);
+  await until(() => api.requests.length === 1);
+  await page.locator('.solve-text', { hasText: 'Sending…' }).waitFor();
+  const working = await chip.boundingBox();
+  assert.ok(inViewport(working), `working chip inside the viewport: ${JSON.stringify(working)}`);
+  assert.ok(working.y + working.height <= bar.y, 'working chip above the toolbar');
+  assert.ok(inViewport(await chip.getByRole('button', { name: 'Cancel' }).boundingBox()), 'Cancel is on screen');
+  release();
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.equal(await count(page), 4);
+  assert.equal(await tool(page), 'select');
+  assert.equal(sentKey(api.requests[0]), SOLVE_KEY);
+  // The answer is selected and on screen, above the toolbar.
+  const box = await selectionScreenBox(page);
+  assert.ok(box.x >= 0 && box.x + box.w <= MOBILE.width && box.y >= 0 && box.y + box.h <= bar.y, `answer in view: ${JSON.stringify(box)}`);
+}, { mobile: true });
+
+test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size and nothing is NaN', async ({ page }) => {
+  const api = await mockClaude(page, {
+    result: {
+      ...LINEAR_ANSWER,
+      graphs: [{ title: '', xMin: -2, xMax: 6, yMin: -2, yMax: 14, xLabel: 'x', yLabel: 'y', curves: [curve('function', '2x + 3', { label: 'y = 2x + 3' }), curve('function', '11', { color: 'gray', dashed: true })], points: [{ x: 4, y: 11, label: '(4, 11)', color: 'red' }] }],
+    },
+  });
+  await giveKey(page);
+  const { GRAPH_W_PX, AXIS_OVERHANG_PX } = await graphSizes(page);
+  for (const z of [1e-6, 1e6]) {
+    await key(page, 'Control+a');
+    await key(page, 'Delete');
+    await waitCount(page, 0);
+    await page.evaluate((z) => window.__quickwb.store.setCamera({ x: 12345 / z, y: -6789 / z, z }), z);
+    const q = await typeText(page, 480, 200, '2x + 3 = 11');
+    approx(q.w * z, 90, 60, `question width on screen at ${z}`);
+    await useTool(page, 'p', 'pen');
+    await stroke(page, wave(480, 250, 160, 8));
+    await waitCount(page, 2);
+    await key(page, 'Escape');
+    const ids = (await els(page)).map((e) => e.id);
+    const sent = api.requests.length;
+    const region = await solveOver(page, ids);
+    await toast(page, 'Solved.');
+    await waitSolveIdle(page);
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+
+    // The picture does not depend on the zoom depth.
+    assert.equal(api.requests.length, sent + 1);
+    const png = sentImage(api.requests[sent]);
+    const size = pngSize(png);
+    assert.ok(size.width >= 300 && size.width <= 1568 && size.height >= 64 && size.height <= 1568, `picture ${size.width} x ${size.height} at ${z}`);
+    const pic = await decodePng(page, png);
+    let ink = 0;
+    for (let y = 4; y < pic.height; y += 4) for (let x = 4; x < pic.width; x += 4) if (dark(pic.px(x, y))) ink++;
+    assert.ok(ink > 20, `the question is in the picture at ${z} (${ink} dark samples)`);
+    assert.ok(api.requests[sent].body.messages[0].content[1].text.includes('2x + 3 = 11'));
+
+    const answer = (await els(page)).slice(2);
+    assert.ok(answer.length > 15, `answer elements at ${z}: ${answer.length}`);
+    assert.ok(answer.every(finiteEl), `finite geometry at ${z}`);
+    assert.ok(answer.every((e) => e.w >= 0 && e.h >= 0));
+    const c = await cam(page);
+    assert.ok([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0, 'finite camera');
+    // Sizes on screen, at the zoom the solve was started at.
+    const block = await boundsOf(page, answer.map((e) => e.id));
+    assert.ok(block.w * z > 300 && block.w * z < 700, `block width on screen at ${z}: ${block.w * z}`);
+    assert.ok(block.h * z > 300 && block.h * z < 900, `block height on screen at ${z}: ${block.h * z}`);
+    approx(answer.find((e) => e.text === 'Answer: x = 4').style.fontSize * z, 22, 0.01, `answer font size at ${z}`);
+    const xAxis = answer.find((e) => e.type === 'line' && e.style.arrowEnd === 'arrow' && e.h * z < 1);
+    approx(xAxis.w * z, GRAPH_W_PX + AXIS_OVERHANG_PX, 0.5, `graph width at ${z}`);
+    approx(xAxis.style.strokeWidth * z, 1.5, 0.001, `axis stroke at ${z}`);
+    const line = answer.find((e) => e.type === 'path' && e.style.stroke === '#1971c2');
+    approx(line.style.strokeWidth * z, 2.5, 0.001, `curve stroke at ${z}`);
+    assert.ok(line.w * z > 100 && line.h * z > 100, `the curve has its size at ${z}`);
+    const gap = (block.y - (region.y + region.h)) * z;
+    assert.ok(gap > 10 && gap < 60, `gap below the highlight at ${z}: ${gap}`);
+    // And it is drawn: ink under the answer text.
+    const a = answer.find((e) => e.text === 'Answer: x = 4');
+    const p = await toScreen(page, a.x, a.y);
+    const zNow = (await cam(page)).z;
+    await key(page, 'Escape');
+    await page.mouse.move(1400, 880);
+    const clip = { x: Math.round(p.x), y: Math.round(p.y), width: Math.ceil(a.w * zNow), height: Math.ceil(a.h * zNow) };
+    const shot = await decodePng(page, await page.screenshot({ clip }));
+    let painted = 0;
+    for (let y = 0; y < shot.height; y++) for (let x = 0; x < shot.width; x++) if (shot.px(x, y)[1] > shot.px(x, y)[0] + 40) painted++;
+    assert.ok(painted > 20, `the green answer is rendered at ${z} (${painted} px)`);
+  }
+});
+
 // ==================================================================== runner
 async function main() {
   await rm(OUT, { recursive: true, force: true });

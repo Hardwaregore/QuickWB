@@ -23,11 +23,13 @@ Text is drawn in a plain font with no formatting. Write maths with Unicode, neve
 
 Expressions in "expr" / "expr2" of a graph curve are evaluated by a small parser, so they must be plain ASCII in this syntax (labels and text may still use Unicode):
 - numbers, + - * / ^, parentheses, implicit multiplication (2x, 3(x+1), 2sin(x), xy)
+- always put a function's argument and a compound exponent in parentheses: sin(2x) and e^(2x), because sin 2x means sin(2)·x and e^2x means (e^2)·x. Write every power with ^: x^2, never x2
 - functions: sin cos tan sec csc cot asin acos atan atan2(y,x) sinh cosh tanh asinh acosh atanh sqrt cbrt root(x,n) abs exp ln log (base 10) log2 floor ceil round sign min max mod(a,b)
 - constants: pi, e
 - variables: x for kind "function"; y for "function_of_y"; t for "parametric" and "polar"; x and y for "implicit" (written as an equation, e.g. x^2/9 + y^2/4 = 1)
 - angles are in radians. There are no piecewise definitions, no inequalities, no sums or integrals: plot a piecewise function as several curves with windows chosen to suit, and plot a derivative or an integral by giving its closed form.
 Give the right-hand side only for "function" (x^2 - 4, not y = x^2 - 4). Use "function_of_y" for vertical lines (expr "3" draws x = 3). Use dashed grey curves for asymptotes and reference lines.
+The plot area is 7 wide by 5 high, and each axis is stretched to fill it. Where the true shape matters (circles, angles, perpendicular lines, geometry) give x and y ranges in that 7:5 ratio, for example x from -7 to 7 and y from -5 to 5, so that one unit is the same length on both axes.
 
 Diagram coordinates are your own units: choose a width and height (for example 100 by 70), x to the right, y downward, and place every item inside that box with room around the edges for labels.
 
@@ -38,16 +40,50 @@ export type SolveContentBlock =
   | { type: 'image'; source: { type: 'base64'; media_type: 'image/png'; data: string } }
   | { type: 'text'; text: string };
 
+/** Caps on the typed text repeated in the user turn (the picture still shows everything). */
+export const TYPED_TEXT_MAX_ENTRIES = 40;
+export const TYPED_TEXT_MAX_CHARS = 4000;
+
+const USER_REQUEST = 'This is the area I highlighted on my whiteboard. Solve it.';
+const TYPED_TEXT_HEADING = 'Typed text in the area, exactly as entered:';
+const TYPED_TEXT_OMITTED = '(more typed text omitted)';
+
 /**
  * The user turn: the image first, then one text block.
  * With typed text it reads
  *   "This is the area I highlighted on my whiteboard. Solve it.\n\nTyped text in the area, exactly as entered:\n1. …\n2. …"
  * (entries numbered from 1, each trimmed, internal newlines kept and indented
  * by three spaces so the numbering stays readable; entries that are empty
- * after trimming are skipped; at most 40 entries and 4000 characters in total,
- * the rest replaced by a final line "(more typed text omitted)"), and without
- * any typed text just the first sentence pair.
+ * after trimming are skipped; at most 40 entries and 4000 characters of entry
+ * text in total -- an entry that only partly fits is cut there and ends in
+ * "…" -- the rest replaced by a final line "(more typed text omitted)"), and
+ * without any typed text just the first sentence pair.
  */
 export function buildUserContent(capture: SolveCapture): SolveContentBlock[] {
-  throw new Error(`not implemented: buildUserContent(${capture.width})`);
+  const lines: string[] = [];
+  let budget = TYPED_TEXT_MAX_CHARS;
+  let omitted = false;
+  for (const raw of capture.typedText) {
+    let entry = raw.replace(/\r\n?/g, '\n').trim();
+    if (entry === '') continue;
+    if (lines.length === TYPED_TEXT_MAX_ENTRIES || budget === 0) {
+      omitted = true;
+      break;
+    }
+    if (entry.length > budget) {
+      // The cut may split a surrogate pair; half a character is not valid text for the request.
+      entry = `${entry.slice(0, budget).replace(/\p{Cs}$/u, '').trimEnd()}…`;
+      omitted = true;
+    }
+    budget = Math.max(0, budget - entry.length);
+    lines.push(`${lines.length + 1}. ${entry.replace(/\n/g, '\n   ')}`);
+    if (omitted) break;
+  }
+  if (omitted) lines.push(TYPED_TEXT_OMITTED);
+  const text = lines.length === 0 ? USER_REQUEST : `${USER_REQUEST}\n\n${TYPED_TEXT_HEADING}\n${lines.join('\n')}`;
+  return [
+    // A stray "data:image/png;base64," prefix would make the API reject the whole request.
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: capture.imageBase64.replace(/^data:[^,]*,/, '') } },
+    { type: 'text', text },
+  ];
 }

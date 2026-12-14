@@ -1,0 +1,273 @@
+/* Styles for the solve status chip and the solve settings dialog. Owner: solve-ui agent. Uses the tokens from styles.css. */
+
+/* ---------- status chip ---------- */
+
+/*
+ * The bar is a full-width, click-through row; its grid centres the chip in
+ * the window but never lets it start left of --solve-l or end right of
+ * --solve-r (the 1fr side columns have those minimums), so the chip slides
+ * aside instead of covering the style panel or the round style button.
+ */
+#ui > .solve-bar {
+  --solve-l: calc(var(--gap) + var(--safe-l));
+  --solve-r: calc(var(--gap) + var(--safe-r));
+  top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: minmax(var(--solve-l), 1fr) minmax(0, auto) minmax(var(--solve-r), 1fr);
+  pointer-events: none;
+}
+.solve-chip {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--bar);
+  padding: calc(var(--pad) - 1px) calc(var(--pad) - 1px) calc(var(--pad) - 1px) 14px;
+  border-radius: calc(var(--bar) / 2);
+  pointer-events: auto;
+  animation: pop-in 0.14s var(--ease);
+}
+.solve-text {
+  /* Two lines at most (long progress messages on phones); stays inside the pill's height. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  line-height: 16px;
+}
+.solve-chip.working .solve-text {
+  color: var(--ink);
+}
+.solve-chip .icon-btn,
+.solve-chip .btn {
+  flex: none;
+  height: var(--btn);
+  border-radius: calc(var(--btn) / 2);
+}
+.solve-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--surface-3);
+  border-top-color: var(--ink-2);
+  border-radius: 50%;
+  animation: solve-spin 0.8s linear infinite;
+}
+@keyframes solve-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A still ring: the text beside it says what is going on. */
+  .solve-spinner {
+    animation: none;
+  }
+}
+
+/* Announcements only (see solvebar.ts): present for screen readers, invisible and untouchable. */
+#ui > .solve-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Desktop: the style panel (236 px wide, styles.css) starts on the chip's row at the left edge. Keep clear of it
+   while it is shown; browsers without :has() always keep clear, which only matters in narrow windows. */
+@media (min-width: 640px) {
+  #ui > .solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l) + 236px + 8px);
+  }
+  #ui:not(:has(> .style-panel:not([hidden]))) > .solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l));
+  }
+}
+/* Phones: the toolbar is at the bottom, the chip sits on the row above it -- the row of the round style button. */
+@media (max-width: 639.98px) {
+  #ui > .solve-bar {
+    --solve-r: calc(var(--gap) + var(--safe-r) + var(--bar) + 8px);
+    top: auto;
+    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
+  }
+  #ui:not(:has(> .style-toggle:not([hidden]))) > .solve-bar {
+    --solve-r: calc(var(--gap) + var(--safe-r));
+  }
+  .solve-chip {
+    transform-origin: bottom center;
+  }
+}
+
+/* ---------- settings dialog ---------- */
+
+.solve-dialog {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.solve-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 16px;
+}
+.solve-label {
+  align-self: flex-start;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.solve-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: var(--btn);
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  transition: border-color 0.12s;
+}
+.solve-input:hover {
+  border-color: var(--ink-3);
+}
+.solve-input:focus-visible {
+  outline-offset: 0;
+}
+.solve-input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+.solve-key,
+.solve-select-wrap {
+  position: relative;
+}
+.solve-key-input {
+  /* Room for the Show / Hide button. */
+  padding-right: 60px;
+}
+.solve-reveal {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  bottom: 3px;
+  min-width: 50px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+.solve-reveal:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.solve-reveal:focus-visible {
+  outline-offset: 0;
+}
+.solve-select {
+  padding-right: 30px;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.solve-select-wrap::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border-right: 1.5px solid var(--ink-2);
+  border-bottom: 1.5px solid var(--ink-2);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.solve-note {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.solve-about {
+  margin: 16px 0 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.solve-about a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+}
+.solve-actions {
+  flex-wrap: wrap;
+}
+.solve-actions .btn {
+  height: var(--btn);
+}
+.btn.solve-remove {
+  margin-right: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger);
+}
+.btn.solve-remove:hover {
+  background: var(--surface-2);
+}
+
+@media (pointer: coarse) {
+  /* 16 px keeps iOS from zooming the page when the field is focused. */
+  .solve-input {
+    font-size: 16px;
+  }
+  .solve-key-input {
+    padding-right: 68px;
+  }
+  .solve-reveal {
+    /* The whole end of the field is the target. */
+    top: 1px;
+    right: 1px;
+    bottom: 1px;
+    min-width: 60px;
+    border-radius: calc(var(--radius-sm) - 1px);
+  }
+}
+/* Phones: start at the top, so the whole dialog (Save included) stays above the on-screen keyboard. */
+@media (max-width: 639.98px) {
+  .modal-backdrop:has(> .solve-dialog) {
+    align-items: flex-start;
+  }
+}
+
+@media (forced-colors: active) {
+  .solve-spinner {
+    border-color: GrayText;
+    border-top-color: CanvasText;
+  }
+  .solve-input {
+    border-color: ButtonText;
+  }
+}

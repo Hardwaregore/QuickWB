@@ -14,7 +14,20 @@
  * sanitizeSolveResult. Do not name a property after the model's reasoning
  * ("reasoning", "thinking", "steps_of_thought"): that can trigger a refusal.
  */
-import { CURVE_KINDS, DIAGRAM_ITEM_KINDS, SOLVE_COLORS, type SolveResult } from './types';
+import {
+  CURVE_KINDS,
+  DIAGRAM_ITEM_KINDS,
+  SOLVE_COLORS,
+  SOLVE_LIMITS,
+  type DiagramItem,
+  type DiagramItemKind,
+  type SolveColor,
+  type SolveCurve,
+  type SolveDiagram,
+  type SolveGraph,
+  type SolvePoint,
+  type SolveResult,
+} from './types';
 
 const str = (description: string) => ({ type: 'string', description }) as const;
 const num = (description: string) => ({ type: 'number', description }) as const;
@@ -100,26 +113,217 @@ export const SOLVE_RESULT_SCHEMA = object('The solution to the question highligh
   diagrams: { type: 'array', description: 'Diagrams to draw (at most 3); [] when a diagram would not help.', items: diagram },
 });
 
+type Json = Record<string, unknown>;
+
+/** Entries looked at per array: bounds the work on a huge array of junk. */
+const MAX_SCAN = 10_000;
+/** Numbers are clamped to this magnitude so that later arithmetic on them (spans, scaling) cannot overflow. */
+const MAX_MAGNITUDE = 1e100;
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Own properties only: nothing is ever read off a prototype, polluted or not. */
+function own(o: Json, key: string): unknown {
+  return Object.hasOwn(o, key) ? o[key] : undefined;
+}
+
 /**
- * Coerce untrusted JSON (the model's parsed output) into a SolveResult.
- * Never throws; for anything that is not an object returns the empty result.
+ * Newlines unified; control characters (C0 except '\n' and '\t', DEL, C1) and
+ * unpaired surrogates (what a "\ud83d"-style escape leaves behind) removed.
+ */
+function cleanText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, '')
+    .replace(/\p{Cs}/gu, '');
+}
+
+function text(value: unknown, max: number, multiline = false): string {
+  const s = cleanText(value);
+  const shaped = (multiline ? s.replace(/\n{3,}/g, '\n\n') : s.replace(/[\n\t]+/g, ' ')).trim();
+  if (shaped.length <= max) return shaped;
+  // The cut may land inside a surrogate pair: drop the half that is left.
+  return `${shaped.slice(0, max - 1).replace(/\p{Cs}$/u, '').trimEnd()}…`;
+}
+
+/**
+ * A curve expression. Never cut: a truncated expression could still compile
+ * and plot the WRONG curve, so one over the limit counts as missing.
+ */
+function expression(value: unknown): string {
+  const s = cleanText(value).replace(/[\n\t]+/g, ' ').trim();
+  return s.length > SOLVE_LIMITS.exprChars ? '' : s;
+}
+
+function label(value: unknown): string {
+  return text(value, SOLVE_LIMITS.labelChars);
+}
+
+function finite(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return 0;
+  return Math.max(-MAX_MAGNITUDE, Math.min(MAX_MAGNITUDE, value));
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
+  if (typeof value !== 'string') return null;
+  const wanted = value.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return allowed.find((a) => a === wanted) ?? null;
+}
+
+const COLOR_NAMES = [...SOLVE_COLORS, 'grey'] as const;
+
+function colorOf(value: unknown): SolveColor {
+  const named = oneOf(value, COLOR_NAMES);
+  return named === 'grey' ? 'gray' : (named ?? 'ink');
+}
+
+/** The first `max` entries that are objects and that `item` accepts. */
+function list<T>(value: unknown, max: number, item: (entry: Json) => T | null): T[] {
+  const out: T[] = [];
+  if (!Array.isArray(value)) return out;
+  const end = Math.min(value.length, MAX_SCAN);
+  for (let i = 0; i < end && out.length < max; i++) {
+    const entry: unknown = value[i];
+    if (!isRecord(entry)) continue;
+    const clean = item(entry);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+function sanitizeCurve(o: Json): SolveCurve | null {
+  const kind = oneOf(own(o, 'kind'), CURVE_KINDS);
+  if (!kind) return null;
+  const expr = expression(own(o, 'expr'));
+  const expr2 = kind === 'parametric' ? expression(own(o, 'expr2')) : '';
+  if (expr === '' || (kind === 'parametric' && expr2 === '')) return null;
+  const hasParameter = kind === 'parametric' || kind === 'polar';
+  return {
+    kind,
+    expr,
+    expr2,
+    tMin: hasParameter ? finite(own(o, 'tMin')) : 0,
+    tMax: hasParameter ? finite(own(o, 'tMax')) : 0,
+    label: label(own(o, 'label')),
+    color: colorOf(own(o, 'color')),
+    dashed: own(o, 'dashed') === true,
+  };
+}
+
+function sanitizePoint(o: Json): SolvePoint {
+  return { x: finite(own(o, 'x')), y: finite(own(o, 'y')), label: label(own(o, 'label')), color: colorOf(own(o, 'color')) };
+}
+
+function sanitizeGraph(o: Json): SolveGraph | null {
+  const curves = list(own(o, 'curves'), SOLVE_LIMITS.curvesPerGraph, sanitizeCurve);
+  const points = list(own(o, 'points'), SOLVE_LIMITS.pointsPerGraph, sanitizePoint);
+  if (curves.length === 0 && points.length === 0) return null;
+  return {
+    title: label(own(o, 'title')),
+    xMin: finite(own(o, 'xMin')),
+    xMax: finite(own(o, 'xMax')),
+    yMin: finite(own(o, 'yMin')),
+    yMax: finite(own(o, 'yMax')),
+    xLabel: label(own(o, 'xLabel')),
+    yLabel: label(own(o, 'yLabel')),
+    curves,
+    points,
+  };
+}
+
+const BOX_KINDS: readonly DiagramItemKind[] = ['rect', 'ellipse', 'diamond'];
+const POINT_KINDS: readonly DiagramItemKind[] = ['text', 'dot'];
+
+function sanitizeItem(o: Json, width: number, height: number): DiagramItem | null {
+  const kind = oneOf(own(o, 'kind'), DIAGRAM_ITEM_KINDS);
+  if (!kind) return null;
+  const inX = (v: unknown) => Math.max(0, Math.min(width, finite(v)));
+  const inY = (v: unknown) => Math.max(0, Math.min(height, finite(v)));
+  const atPoint = POINT_KINDS.includes(kind);
+  const isBox = BOX_KINDS.includes(kind);
+  const x1 = inX(own(o, 'x1'));
+  const y1 = inY(own(o, 'y1'));
+  const x2 = atPoint ? x1 : inX(own(o, 'x2'));
+  const y2 = atPoint ? y1 : inY(own(o, 'y2'));
+  const itemText = text(own(o, 'text'), SOLVE_LIMITS.labelChars, true);
+  // Nothing to draw: a label without text, a box without area, a line without length.
+  if (kind === 'text' && itemText === '') return null;
+  if (isBox && (x1 === x2 || y1 === y2)) return null;
+  if (!isBox && !atPoint && x1 === x2 && y1 === y2) return null;
+  return {
+    kind,
+    x1,
+    y1,
+    x2,
+    y2,
+    text: itemText,
+    color: colorOf(own(o, 'color')),
+    dashed: own(o, 'dashed') === true,
+    filled: isBox && own(o, 'filled') === true,
+  };
+}
+
+function sanitizeDiagram(o: Json): SolveDiagram | null {
+  const width = finite(own(o, 'width'));
+  const height = finite(own(o, 'height'));
+  if (!(width > 0) || !(height > 0)) return null;
+  const items = list(own(o, 'items'), SOLVE_LIMITS.itemsPerDiagram, (item) => sanitizeItem(item, width, height));
+  if (items.length === 0) return null;
+  return { title: label(own(o, 'title')), width, height, items };
+}
+
+function emptyResult(): SolveResult {
+  return { problem: '', answer: '', solution: '', graphs: [], diagrams: [] };
+}
+
+/**
+ * Coerce untrusted JSON (the model's parsed output) into a SolveResult: a
+ * fresh object holding only known fields with known types. Never throws; for
+ * anything that is not an object returns the empty result. Only OWN
+ * properties of the input are read.
  *  - strings: non-strings become ''; control characters other than '\n' and
- *    '\t' are removed, '\r\n' / '\r' become '\n'; trimmed; cut to the
- *    SOLVE_LIMITS length for that field (problem / answer / label / title /
- *    axis names are single-line: '\n' becomes ' ').
- *  - numbers: non-finite or non-number becomes 0.
- *  - enums (kind, color): compared case-insensitively; an unknown colour
+ *    '\t' are removed (unpaired surrogates too), '\r\n' / '\r' become '\n';
+ *    trimmed; cut to the SOLVE_LIMITS length for that field, the cut marked
+ *    with a final '…' (problem / answer / label / title / axis names are
+ *    single-line: '\n' and '\t' become ' '; the solution and the text of a
+ *    diagram item keep their lines, with runs of blank lines collapsed to one).
+ *  - expressions (expr / expr2): single-line like the above, but one longer
+ *    than SOLVE_LIMITS.exprChars counts as EMPTY instead of being cut (a cut
+ *    expression could plot the wrong curve).
+ *  - numbers: non-finite or non-number becomes 0; clamped to +-1e100.
+ *  - enums (kind, color): compared case-insensitively (surrounding space
+ *    ignored, '-' / ' ' read as '_', "grey" as 'gray'); an unknown colour
  *    becomes 'ink'; a curve or diagram item with an unknown kind is dropped.
  *  - booleans: only `true` is true.
- *  - arrays: non-arrays become []; cut to the SOLVE_LIMITS counts; entries that
- *    are not objects are dropped.
+ *  - arrays: non-arrays become []; entries that are not objects are dropped;
+ *    the first SOLVE_LIMITS-count entries that survive are kept.
  *  - curves with an empty expr are dropped ('parametric' also needs expr2);
- *    graphs with neither curves nor points are dropped.
+ *    expr2 and tMin / tMax are reset ('' / 0) for the kinds that do not use
+ *    them; graphs with neither curves nor points are dropped.
+ *  - diagram items are clamped into [0, width] x [0, height]; 'text' / 'dot'
+ *    get (x2, y2) = (x1, y1); `filled` is false except on rect / ellipse /
+ *    diamond; items with nothing to draw (a 'text' without text, a box
+ *    without area, a line without length) are dropped.
  *  - diagrams with no items or a non-positive / non-finite width or height
  *    are dropped.
  */
 export function sanitizeSolveResult(value: unknown): SolveResult {
-  throw new Error(`not implemented: sanitizeSolveResult(${typeof value})`);
+  if (!isRecord(value)) return emptyResult();
+  try {
+    return {
+      problem: text(own(value, 'problem'), SOLVE_LIMITS.problemChars),
+      answer: text(own(value, 'answer'), SOLVE_LIMITS.answerChars),
+      solution: text(own(value, 'solution'), SOLVE_LIMITS.solutionChars, true),
+      graphs: list(own(value, 'graphs'), SOLVE_LIMITS.graphs, sanitizeGraph),
+      diagrams: list(own(value, 'diagrams'), SOLVE_LIMITS.diagrams, sanitizeDiagram),
+    };
+  } catch {
+    // Only reachable with exotic input (a throwing getter or proxy), never with JSON.parse output.
+    return emptyResult();
+  }
 }
 
 export const EMPTY_SOLVE_RESULT: SolveResult = { problem: '', answer: '', solution: '', graphs: [], diagrams: [] };
