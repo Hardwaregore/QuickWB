@@ -52,7 +52,7 @@ export function clear(el: Element): void {
 /** True when keyboard events from this target should NOT trigger app shortcuts (inputs, textareas, selects, contenteditable). */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
+  if (target.isContentEditable || target.tagName === 'MATH-FIELD') return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   if (target instanceof HTMLInputElement) {
     // Buttons-like inputs do not consume typing.

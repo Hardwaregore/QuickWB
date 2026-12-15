@@ -3797,7 +3797,10 @@ test('graph: G inserts an interactive graph; the slider and the expression redra
   assert.deepEqual(await selection(page), [graph.id]);
   const panel = page.locator('#graph-panel');
   await panel.waitFor({ state: 'visible' });
-  assert.equal(await panel.getByRole('textbox', { name: 'Expression 1' }).inputValue(), 'y = a x^2');
+  // The expression is a math field (LaTeX, as in equation mode) once the editor has loaded.
+  const expression = panel.locator('[data-key="expr-0"]');
+  await page.waitForFunction(() => document.querySelector('#graph-panel math-field[data-key="expr-0"]'));
+  assert.equal(await expression.evaluate((e) => e.value), 'y=a x^{2}');
   const one = async () => (await els(page))[0];
   /** Mean screen height of the curve's blue, relative to the middle of the graph (positive = below). */
   const curveSide = async () => {
@@ -3829,8 +3832,11 @@ test('graph: G inserts an interactive graph; the slider and the expression redra
   await page.waitForFunction(() => window.__quickwb.store.elements[0].params[0].value === -1);
 
   if (!(await selection(page)).includes(graph.id)) await page.evaluate((id) => window.__quickwb.store.setSelection([id]), graph.id);
-  const input = panel.getByRole('textbox', { name: 'Expression 1' });
-  await input.fill('z = a x y');
+  await expression.click();
+  // MathLive takes the focus a moment after the press.
+  await page.waitForFunction(() => document.activeElement?.matches('math-field[data-key="expr-0"]'));
+  await key(page, 'ControlOrMeta+a');
+  await page.keyboard.type('z=a*x*y');
   await key(page, 'Enter');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].curves[0].kind === 'surface');
   const mode = await page.evaluate(async () => {

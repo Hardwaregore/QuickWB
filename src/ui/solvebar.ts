@@ -84,7 +84,7 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
     name: 'quickwb-solve-question',
     autocomplete: 'off',
     enterkeyhint: 'send',
-    rows: '2',
+    rows: '1',
     maxlength: String(QUESTION_MAX_CHARS),
     placeholder: SOLVE_QUESTION_LABEL,
     'aria-label': SOLVE_QUESTION_LABEL,
@@ -189,7 +189,16 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
     question.blur();
     app.toast('Drag over the board to add a selection.');
   });
-  question.addEventListener('input', () => setQuestionDraft(question.value));
+  /** One line high until the text needs more (CSS caps it). */
+  const fit = (): void => {
+    question.style.height = 'auto';
+    if (question.scrollHeight > question.clientHeight) question.style.height = `${question.scrollHeight}px`;
+    else question.style.height = '';
+  };
+  question.addEventListener('input', () => {
+    setQuestionDraft(question.value);
+    fit();
+  });
   question.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -207,7 +216,10 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
   let heldSelection: object | null = null;
   const syncDraft = (): void => {
     const draft = questionDraft();
-    if (question.value !== draft) question.value = draft;
+    if (question.value !== draft) {
+      question.value = draft;
+      fit();
+    }
     const selected = pendingSelection();
     // The selection is drawn on the board, as long as nothing else owns the highlight.
     if (selected) {
@@ -249,7 +261,8 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
     bar.hidden = !show;
     if (!show) return;
 
-    chip.classList.toggle('working', working);
+    // Just a status (working, or the thinking toggle): the small pill, not the card with the question box.
+    chip.classList.toggle('working', working || !solving);
     spinner.hidden = !working;
     cancelBtn.hidden = !working;
     questionBox.hidden = working || !solving;

@@ -3,6 +3,7 @@
  * polylines for 2D, height grids for 3D, the legend. Cached per content, so
  * moving an element or panning the board never samples again. Pure; no DOM.
  */
+import { lineToTex } from './tex';
 import type { Color, GraphCurve, GraphElement, GraphParam, GraphPoint, GraphWindow, Point } from '../core/types';
 import { compileExpr, stripAssignment } from '../solve/expr';
 import { resolveWindow, resolveXRange, sampleCurve, type PlotScope, type PlotWindow } from '../solve/plot';
@@ -22,6 +23,8 @@ export interface LegendEntry {
   readonly color: Color;
   readonly dashed: boolean;
   readonly text: string;
+  /** The line as LaTeX for the typeset legend; null for a label or what does not read. */
+  readonly tex: string | null;
 }
 
 export interface Box3D extends PlotWindow {
@@ -146,7 +149,7 @@ function build(curves: readonly GraphCurve[], stored: readonly GraphParam[], win
   const scope = scopeOf(params);
   const legend = curves
     .filter((c) => c.color !== 'transparent')
-    .map((c) => ({ color: c.color, dashed: c.dashed, text: c.label || curveToLine(c) }))
+    .map((c) => ({ color: c.color, dashed: c.dashed, text: c.label || curveToLine(c), tex: c.label ? null : lineToTex(curveToLine(c)) }))
     .filter((e) => e.text !== '');
   const paramText = params.map((p) => `${p.name} = ${formatNumber(p.value)}`).join(',  ');
   const base = { points, legend, paramText };

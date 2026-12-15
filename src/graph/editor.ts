@@ -14,12 +14,14 @@ import { defaultGraphContent, elementCorners } from '../core/elements';
 import { GRAPH_LIMITS } from '../core/serialize';
 import type { ChangeKind, Color, GraphCurve, GraphElement, GraphParam, GraphWindow } from '../core/types';
 import { resolveColor } from '../render/renderer';
+import { createEquationField, equationValue, loadEquationField, setUpEquationField } from '../ui/equationfield';
 import { clear, h, isMac, keyBelongsToControl } from '../ui/dom';
 import { icon } from '../ui/icons';
 import { iconButton } from '../ui/widgets';
 import { onGraphInteractRequest } from './bus';
 import { createInteraction } from './interact';
-import { cleanParam, CURVE_COLORS, curveError, curveFromLine, curveToLine, formatNumber, newCurve, parseNumber, syncParams, TWO_PI } from './model';
+import { cleanParam, CURVE_COLORS, curveError, curveFromLine, curveToLine, formatNumber, newCurve, parseNumber, plainMath, syncParams, TWO_PI } from './model';
+import { lineToTex } from './tex';
 import { type GraphPatch, setParams, squareGraph, zoomGraph } from './ops';
 import { is3D } from './scene';
 
@@ -229,6 +231,75 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
     return input;
   };
 
+  /** The expression of one curve as a math field (LaTeX, as in equation mode); null until the field is loaded. */
+  const mathLine = (
+    index: number,
+    errorId: string,
+    read: (el: GraphElement) => string,
+    write: (el: GraphElement, text: string) => void,
+  ): HTMLElement | null => {
+    const mf = createEquationField();
+    if (!mf) return null;
+    mf.className = 'graph-input graph-expr graph-math';
+    mf.setAttribute('aria-label', `Expression ${index + 1}`);
+    mf.setAttribute('aria-describedby', errorId);
+    mf.dataset.key = `expr-${index}`;
+    // A press puts the cursor in the field (MathLive takes the focus itself only after a delay or not at all in a panel).
+    mf.addEventListener('pointerdown', () => {
+      if (document.activeElement !== mf) requestAnimationFrame(() => mf.focus());
+    });
+    const id = builtId;
+    let dirty = false;
+    let shown: string | null = null;
+    /** What the field holds, as the plain line the graph reads. */
+    const typed = (): string => plainMath(equationValue(mf));
+    const commit = (): void => {
+      dirty = false;
+      const el = graph(id);
+      if (el) write(el, typed());
+      // What was typed stays as it is, in the user's own LaTeX; only another change to the curve replaces it.
+      const after = graph(id);
+      shown = after ? read(after) : shown;
+      schedule();
+    };
+    const show = (line: string): void => {
+      shown = line;
+      mf.setValue(lineToTex(line) ?? line, { silenceNotifications: true });
+    };
+    // MathLive only takes some options once the field is in the document.
+    queueMicrotask(() => {
+      const el = graph(id);
+      const line = el ? read(el) : '';
+      setUpEquationField(mf, lineToTex(line) ?? line);
+      shown = line;
+      mf.addEventListener('input', () => {
+        dirty = true;
+      });
+      mf.addEventListener('change', commit);
+      mf.addEventListener('keydown', (e) => {
+        if (e.isComposing) return;
+        if (e.key === 'Enter' && mf.mode !== 'latex') {
+          e.preventDefault();
+          e.stopPropagation();
+          commit();
+        } else if (e.key === 'Escape' && mf.mode !== 'latex') {
+          e.preventDefault();
+          e.stopPropagation();
+          dirty = false;
+          const now = graph(id);
+          if (now) show(read(now));
+          mf.blur();
+        }
+      });
+    });
+    updaters.push((el) => {
+      if (dirty || shown === null) return;
+      const line = read(el);
+      if (line !== shown && document.activeElement !== mf) show(line);
+    });
+    return mf;
+  };
+
   /** Replace the curves, adding and dropping sliders to match. */
   const setCurves = (el: GraphElement, curves: readonly GraphCurve[]): void => {
     change(el.id, { curves, params: syncParams(curves, el.params) });
@@ -244,23 +315,28 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
       const at = (CURVE_COLORS as readonly Color[]).indexOf(el.curves[index].color);
       setCurves(el, el.curves.map((c, i) => (i === index ? { ...c, color: CURVE_COLORS[(at + 1) % CURVE_COLORS.length] } : c)));
     });
-    const input = field(
-      {
-        class: 'graph-input graph-expr',
-        placeholder: 'y = sin(x)',
-        maxlength: String(GRAPH_LIMITS.exprChars),
-        'aria-label': `Expression ${n}`,
-        'aria-describedby': errorId,
-        dataset: { key: `expr-${index}` },
-      },
-      (el) => (el.curves[index] ? curveToLine(el.curves[index]) : ''),
-      (el, text) => {
-        const old = el.curves[index];
-        if (!old || text === curveToLine(old)) return;
-        const known = el.params.map((p) => p.name);
-        setCurves(el, el.curves.map((c, i) => (i === index ? curveFromLine(old, text, known) : c)));
-      },
-    );
+    const readLine = (el: GraphElement): string => (el.curves[index] ? curveToLine(el.curves[index]) : '');
+    const writeLine = (el: GraphElement, text: string): void => {
+      const old = el.curves[index];
+      if (!old || text === curveToLine(old)) return;
+      const known = el.params.map((p) => p.name);
+      setCurves(el, el.curves.map((c, i) => (i === index ? curveFromLine(old, text, known) : c)));
+    };
+    // Typeset like equation mode once the math field is loaded; a plain text field until then.
+    const input: HTMLElement =
+      mathLine(index, errorId, readLine, writeLine) ??
+      field(
+        {
+          class: 'graph-input graph-expr',
+          placeholder: 'y = sin(x)',
+          maxlength: String(GRAPH_LIMITS.exprChars),
+          'aria-label': `Expression ${n}`,
+          'aria-describedby': errorId,
+          dataset: { key: `expr-${index}` },
+        },
+        readLine,
+        writeLine,
+      );
     const remove = iconButton({
       icon: 'close',
       label: `Remove expression ${n}`,
@@ -519,6 +595,15 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
     panel.classList.toggle('dock-right', left > 0 && right < left);
   };
 
+  let fieldLoaded = createEquationField() !== null;
+  if (!fieldLoaded) {
+    void loadEquationField().then((ok) => {
+      if (!ok) return;
+      fieldLoaded = true;
+      render();
+    });
+  }
+
   function render(): void {
     const el = target();
     interaction.sync();
@@ -536,7 +621,7 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
     if (builtId !== el.id) stopAll();
     if (!homes.has(el.id)) homes.set(el.id, { window: el.window, yaw: el.yaw, pitch: el.pitch });
     const params = syncParams(el.curves, el.params);
-    const key = JSON.stringify([el.id, el.curves.map((c) => c.kind), params.map((p) => p.name), is3D(el.curves), collapsed()]);
+    const key = JSON.stringify([el.id, el.curves.map((c) => c.kind), params.map((p) => p.name), is3D(el.curves), collapsed(), fieldLoaded]);
     panel.hidden = false;
     if (key !== builtKey) {
       const active = document.activeElement;

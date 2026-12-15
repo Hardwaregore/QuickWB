@@ -44,3 +44,39 @@ describe('LaTeX in the expression list', () => {
     expect(curveToLine({ kind: 'implicit', expr: '$$\\left(x+6\\right)^2+y^2=41$$', expr2: '', tMin: 0, tMax: 0, color: 'ink', dashed: false, label: '' })).toBe('(x+6)^2+y^2=41');
   });
 });
+
+describe('a line as LaTeX', () => {
+  it('reads the usual lines', async () => {
+    const { lineToTex } = await import('../src/graph/tex');
+    expect(lineToTex('y = x^2')).toBe('y=x^{2}');
+    expect(lineToTex('y = 1/x')).toBe('y=\\frac{1}{x}');
+    expect(lineToTex('y = (x+1)/(x-1)')).toBe('y=\\frac{x+1}{x-1}');
+    expect(lineToTex('y = sin(x)')).toBe('y=\\sin\\left(x\\right)');
+    expect(lineToTex('y = sqrt(x)')).toBe('y=\\sqrt{x}');
+    expect(lineToTex('y = e^(-x^2)')).toBe('y=e^{-x^{2}}');
+    expect(lineToTex('y = a x^2 + b')).toBe('y=a x^{2}+b');
+    expect(lineToTex('r = 1 + cos(t)')).toBe('r=1+\\cos\\left(t\\right)');
+    expect(lineToTex('(cos(t), sin(t))')).toBe('\\left(\\cos\\left(t\\right),\\sin\\left(t\\right)\\right)');
+    expect(lineToTex('x^2 + y^2 = 9')).toBe('x^{2}+y^{2}=9');
+    expect(lineToTex('y = 2pi x')).toBe('y=2 \\pi x');
+  });
+
+  it('gives null for what it cannot read', async () => {
+    const { lineToTex } = await import('../src/graph/tex');
+    expect(lineToTex('')).toBeNull();
+    expect(lineToTex('y = (x')).toBeNull();
+    expect(lineToTex('y = x $ 2')).toBeNull();
+  });
+
+  it('round-trips through the plain form the graph reads', async () => {
+    const { lineToTex } = await import('../src/graph/tex');
+    const { parseLine, plainMath } = await import('../src/graph/model');
+    for (const line of ['y = x^2', 'y = (x+1)/(x-1)', 'y = sqrt(x)', 'x^2 + y^2 = 9', 'r = 1 + cos(t)', 'y = a x^2 + b', 'y = e^(-x^2)']) {
+      const tex = lineToTex(line) ?? '';
+      const back = parseLine(plainMath(tex));
+      const direct = parseLine(line);
+      expect(back.ok, line).toBe(true);
+      expect(back.ok && direct.ok && back.body.kind).toBe(direct.ok && direct.body.kind);
+    }
+  });
+});
