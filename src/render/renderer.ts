@@ -30,11 +30,15 @@ import { visibleWorldRect } from '../core/camera';
 import { NOTE_TEXT_COLOR, REF_FONT_PX, THEMES } from '../core/constants';
 import { lineEnds, renderBounds } from '../core/elements';
 import { rectsIntersect } from '../core/geometry';
-import { fontCss, fontStack, labelPadding, layoutText, type TextLayout } from '../core/text';
+import { fontCss, fontStack, labelPadding, layoutText, measureLine, type TextLayout } from '../core/text';
+import { drawGraphic } from '../math/draw';
+import { mathGeneration } from '../math/engine';
+import type { MathRow } from '../math/layout';
 import type {
   Camera,
   Color,
   FileElement,
+  GraphElement,
   FontFamily,
   ImageElement,
   LineElement,
@@ -47,9 +51,13 @@ import type {
   Viewport,
   WBElement,
 } from '../core/types';
-import { type Box, CLIP_LIMIT, boxIntersects } from './clip';
+import { type Box, CLIP_LIMIT, boxIntersects, clipPolygon, exceedsLimit } from './clip';
+import { isPaper, paperUnder } from './paper';
 import type { ImageCache } from './images';
+import { type UnitRect, covers, visibleUnitRect } from '../pdf/geometry';
+import type { PdfLayer } from '../pdf/pages';
 import { PathBuilder, fillPath, fillStrokeOutline, strokePath, viewBox } from './path';
+import { drawGraph } from '../graph/render';
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -304,7 +312,7 @@ function fontMetrics(ctx: Ctx2D, font: string): FontMetrics {
 
 /** Width of a line at REF_FONT_PX using the shared (cached) layout measurer. */
 function refWidth(line: string, family: FontFamily): number {
-  return layoutText(line, { fontSize: REF_FONT_PX, fontFamily: family }, null).width;
+  return measureLine(line, family);
 }
 
 interface TextBlock {
@@ -322,6 +330,8 @@ interface TextBlock {
   readonly top: number;
   readonly lineHeight: number;
   readonly color: string;
+  /** Typeset lines of text with math markup, drawn instead of `lines`. */
+  readonly rows?: readonly MathRow[];
 }
 
 /**
@@ -357,6 +367,10 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   const lh = block.lineHeight;
   if (!(lh > 0) || block.lines.length === 0) return;
   const view = viewBox(vp.w, vp.h, 2);
+  if (block.rows) {
+    drawMathRows(ctx, f, block, block.rows, view, pr);
+    return;
+  }
   let widths = block.font ? undefined : lineWidthCache.get(block.lines);
   if (!block.font && !widths) {
     widths = new Float64Array(block.lines.length).fill(NaN);
@@ -431,20 +445,99 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   ctx.restore();
 }
 
-const layoutCache = new WeakMap<WBElement, TextLayout>();
+/** Formula source that is not valid TeX, on light and on dark backgrounds. */
+const MATH_ERROR = { light: '#c92a2a', dark: '#ff8787' } as const;
+
+/**
+ * Text with math: runs of text are filled like plain lines, formulas as paths
+ * in the same colour. Invalid TeX shows its source in red over a dashed line.
+ */
+function drawMathRows(ctx: Ctx2D, f: Frame, block: TextBlock, rows: readonly MathRow[], view: Box, pr: number): void {
+  const k = block.fontSize / REF_FONT_PX;
+  const s = k * f.z;
+  const screenPx = block.fontSize * f.z;
+  const font = fontCss(block.family, REF_FONT_PX);
+  const fm = fontMetrics(ctx, font);
+  // As in the plain path: where CSS puts the baseline of a normal line, in REF units.
+  const textBase = (block.lineHeight / k - (fm.ascent + fm.descent)) / 2 + fm.ascent;
+  // Dark text means a light background (and the other way round), in either theme.
+  const errorColor = lightness(block.color) > 0.5 ? MATH_ERROR.dark : MATH_ERROR.light;
+  const anchor = (lx: number, ly: number): boolean => {
+    const ax = sx(f, lx, ly);
+    const ay = sy(f, lx, ly);
+    if (!allFinite(pr * s * f.cos, pr * s * f.sin, pr * ax, pr * ay)) return false;
+    ctx.setTransform(pr * s * f.cos, pr * s * f.sin, -pr * s * f.sin, pr * s * f.cos, pr * ax, pr * ay);
+    return true;
+  };
+  const bars = new PathBuilder(view);
+  ctx.save();
+  for (const row of rows) {
+    const top = block.top + row.y * k;
+    const h = row.height * k;
+    const w = row.width * k;
+    const align = row.baseline !== null ? 'center' : block.align;
+    const x0 = block.left + (align === 'center' ? (block.width - w) / 2 : align === 'right' ? block.width - w : 0);
+    // A margin for glyphs that overhang their row.
+    const m = block.fontSize * 0.2;
+    const xs = [sx(f, x0 - m, top - m), sx(f, x0 + w + m, top - m), sx(f, x0 + w + m, top + h + m), sx(f, x0 - m, top + h + m)];
+    const ys = [sy(f, x0 - m, top - m), sy(f, x0 + w + m, top - m), sy(f, x0 + w + m, top + h + m), sy(f, x0 - m, top + h + m)];
+    if (row.parts.length === 0 || !boxIntersects(view, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys))) continue;
+    if (screenPx < MIN_TEXT_PX) {
+      const y0 = top + h * 0.3;
+      const y1 = top + h * 0.7;
+      bars.polygon([sx(f, x0, y0), sy(f, x0, y0), sx(f, x0 + w, y0), sy(f, x0 + w, y0), sx(f, x0 + w, y1), sy(f, x0 + w, y1), sx(f, x0, y1), sy(f, x0, y1)]);
+      continue;
+    }
+    const baseline = top + (row.baseline ?? row.above + textBase) * k;
+    for (const part of row.parts) {
+      if (!anchor(x0 + part.x * k, baseline)) continue;
+      if ('graphic' in part) {
+        ctx.scale(part.scale, part.scale);
+        drawGraphic(ctx, part.graphic, block.color);
+        continue;
+      }
+      ctx.font = font;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = part.error ? errorColor : block.color;
+      ctx.fillText(part.text, 0, 0);
+      if (part.error) {
+        ctx.strokeStyle = errorColor;
+        ctx.lineWidth = REF_FONT_PX * 0.05;
+        ctx.setLineDash([REF_FONT_PX * 0.12, REF_FONT_PX * 0.09]);
+        ctx.beginPath();
+        ctx.moveTo(0, REF_FONT_PX * 0.2);
+        ctx.lineTo(part.width, REF_FONT_PX * 0.2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+  }
+  ctx.restore();
+  if (screenPx < MIN_TEXT_PX && screenPx * 0.5 >= 0.05) {
+    ctx.save();
+    ctx.globalAlpha *= 0.3;
+    ctx.fillStyle = block.color;
+    fillPath(ctx, bars);
+    ctx.restore();
+  }
+}
+
+const layoutCache = new WeakMap<WBElement, { layout: TextLayout; generation: number }>();
 
 /** Label / text layout, cached per (immutable) element. */
 function elementLayout(el: ShapeElement | TextElement): TextLayout {
+  const generation = mathGeneration();
   const hit = layoutCache.get(el);
-  if (hit) return hit;
+  if (hit && hit.generation === generation) return hit.layout;
   let layout: TextLayout;
   if (el.type === 'text') {
     layout = layoutText(el.text, el.style, null);
   } else {
     const pad = labelPadding(el.style);
-    layout = layoutText(el.text, el.style, Math.max(0, finite(el.w) - 2 * pad));
+    layout = layoutText(el.text, el.style, Math.max(0, finite(el.w) - 2 * pad), { shrink: true });
   }
-  layoutCache.set(el, layout);
+  layoutCache.set(el, { layout, generation });
   return layout;
 }
 
@@ -490,6 +583,7 @@ function drawShape(ctx: Ctx2D, el: ShapeElement, f: Frame, vp: Viewport, opts: R
     f,
     {
       lines: layout.lines,
+      rows: layout.rows,
       fontSize: el.style.fontSize,
       family: el.style.fontFamily,
       align: isNote ? el.style.textAlign : 'center',
@@ -512,6 +606,7 @@ function drawTextElement(ctx: Ctx2D, el: TextElement, f: Frame, vp: Viewport, op
     f,
     {
       lines: layout.lines,
+      rows: layout.rows,
       fontSize: el.style.fontSize,
       family: el.style.fontFamily,
       align: el.style.textAlign,
@@ -525,6 +620,22 @@ function drawTextElement(ctx: Ctx2D, el: TextElement, f: Frame, vp: Viewport, op
     opts.pixelRatio,
   );
 }
+
+interface HighlightPass {
+  readonly blend: GlobalCompositeOperation;
+  readonly alpha: number;
+}
+const HIGHLIGHT_PASSES: Readonly<Record<'light' | 'dark', readonly HighlightPass[]>> = {
+  light: [
+    { blend: 'multiply', alpha: 0.4 },
+    // Enough to be seen over black areas of pictures, where multiply does nothing.
+    { blend: 'source-over', alpha: 0.2 },
+  ],
+  dark: [
+    { blend: 'source-over', alpha: 0.34 },
+    { blend: 'screen', alpha: 0.3 },
+  ],
+};
 
 function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, opts: RenderOptions): void {
   const color = resolveColor(el.style.stroke, opts.theme);
@@ -541,19 +652,29 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     ys[i] = sy(f, finite(pts[2 * i]), finite(pts[2 * i + 1]));
     if (xs[i] !== xs[0] || ys[i] !== ys[0]) same = false;
   }
-  ctx.save();
-  if (el.highlighter) {
-    // 'screen' on dark needs more alpha than 'multiply' on light to read as a highlight.
-    ctx.globalAlpha *= opts.theme === 'dark' ? 0.6 : 0.4;
-    ctx.globalCompositeOperation = opts.theme === 'dark' ? 'screen' : 'multiply';
-  }
+  // A highlighter is painted twice: a blend that keeps what is under it readable, and a
+  // faint ordinary wash so it still shows where that blend does nothing (multiply over
+  // black, screen over a white PDF page).
+  const passes: readonly (HighlightPass | null)[] = el.highlighter ? HIGHLIGHT_PASSES[opts.theme] : [null];
+  const paint = (draw: () => void): void => {
+    for (const pass of passes) {
+      ctx.save();
+      if (pass) {
+        ctx.globalAlpha *= pass.alpha;
+        ctx.globalCompositeOperation = pass.blend;
+      }
+      draw();
+      ctx.restore();
+    }
+  };
   if (same) {
     // Single point: a filled dot the size of the pen.
     const r = lw / 2;
     const p = new PathBuilder(viewBox(vp.w, vp.h, 8)).arc(xs[0], ys[0], r, 0, 0, r, 0, Math.PI * 2).close();
-    ctx.fillStyle = color;
-    fillPath(ctx, p);
-    ctx.restore();
+    paint(() => {
+      ctx.fillStyle = color;
+      fillPath(ctx, p);
+    });
     return;
   }
   // Smooth quadratic curve through the segment midpoints.
@@ -568,8 +689,7 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     }
     p.lineTo(xs[n - 1], ys[n - 1]);
   }
-  strokeAt(ctx, p, color, lw, el.highlighter ? 'solid' : el.style.dash);
-  ctx.restore();
+  paint(() => strokeAt(ctx, p, color, lw, el.highlighter ? 'solid' : el.style.dash));
 }
 
 /** Point on the quadratic s-c-e at t, and the sub-curve [t0, t1] control point (blossom). */
@@ -702,6 +822,74 @@ function allFinite(...ns: number[]): boolean {
 }
 
 /**
+ * A page of a PDF: white paper until its first bitmap arrives, then the
+ * whole-page bitmap and, when magnified beyond that, a sharp bitmap of the
+ * visible region over it (see pdf/pages.ts).
+ */
+function drawPdfPage(ctx: Ctx2D, el: ImageElement, f: Frame, w: number, h: number, vp: Viewport, opts: RenderOptions): void {
+  const visible = visibleUnitRect({ cx: f.cx, cy: f.cy, cos: f.cos, sin: f.sin, w: w * f.z, h: h * f.z }, vp);
+  if (!visible) return;
+  const pr = opts.pixelRatio;
+  const page = opts.images.getPage(el, w * f.z * pr, h * f.z * pr, visible);
+  if (!page) {
+    const view = viewBox(vp.w, vp.h, 8);
+    ctx.fillStyle = '#ffffff';
+    fillPath(ctx, roundRect(new PathBuilder(view), f, 0, 0, w, h, 0));
+    const size = Math.min(36, Math.min(w, h) * f.z * 0.35);
+    if (size >= 6) {
+      const status = opts.images.pageStatus(el);
+      drawImageGlyph(ctx, f, size, CARD.light.icon, status === 'error' || status === 'missing', view);
+    }
+    return;
+  }
+  const { base, detail } = page;
+  // Translucent pages must not be painted twice where the region covers everything in view.
+  if (base && !(detail && ctx.globalAlpha < 1 && covers(detail, visible))) drawPdfLayer(ctx, base, f, w, h, visible, pr);
+  if (detail) drawPdfLayer(ctx, detail, f, w, h, visible, pr);
+}
+
+/** The visible part of one page bitmap, in its place on the element. */
+function drawPdfLayer(ctx: Ctx2D, layer: PdfLayer, f: Frame, w: number, h: number, visible: UnitRect, pr: number): void {
+  const du = layer.u1 - layer.u0;
+  const dv = layer.v1 - layer.v0;
+  if (!(du > 0 && dv > 0 && layer.width > 0 && layer.height > 0)) return;
+  // Visible part in bitmap px.
+  const i0 = Math.max(0, Math.floor(((visible.u0 - layer.u0) / du) * layer.width));
+  const j0 = Math.max(0, Math.floor(((visible.v0 - layer.v0) / dv) * layer.height));
+  const i1 = Math.min(layer.width, Math.ceil(((visible.u1 - layer.u0) / du) * layer.width));
+  const j1 = Math.min(layer.height, Math.ceil(((visible.v1 - layer.v0) / dv) * layer.height));
+  if (!(i1 > i0 && j1 > j0)) return;
+  // Element-local world coordinates of its corners.
+  const lx0 = (layer.u0 + (du * i0) / layer.width) * w;
+  const ly0 = (layer.v0 + (dv * j0) / layer.height) * h;
+  const lx1 = (layer.u0 + (du * i1) / layer.width) * w;
+  const ly1 = (layer.v0 + (dv * j1) / layer.height) * h;
+  const x = sx(f, lx0, ly0);
+  const y = sy(f, lx0, ly0);
+  if (!allFinite(x, y)) return;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (f.sin === 0 && f.cos > 0) {
+    // Whole device pixels: text rendered at this very size stays crisp.
+    const left = Math.round(x * pr);
+    const top = Math.round(y * pr);
+    const right = Math.round(sx(f, lx1, ly1) * pr);
+    const bottom = Math.round(sy(f, lx1, ly1) * pr);
+    if (!allFinite(left, top, right, bottom)) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(layer.source, i0, j0, i1 - i0, j1 - j0, left, top, right - left, bottom - top);
+    return;
+  }
+  const a = (f.ux * (lx1 - lx0)) / (i1 - i0);
+  const b = (f.uy * (lx1 - lx0)) / (i1 - i0);
+  const c = (f.vx * (ly1 - ly0)) / (j1 - j0);
+  const d = (f.vy * (ly1 - ly0)) / (j1 - j0);
+  if (!allFinite(pr * a, pr * b, pr * c, pr * d, pr * x, pr * y)) return;
+  ctx.setTransform(pr * a, pr * b, pr * c, pr * d, pr * x, pr * y);
+  ctx.drawImage(layer.source, i0, j0, i1 - i0, j1 - j0, 0, 0, i1 - i0, j1 - j0);
+}
+
+/**
  * Images. The bitmap comes from the cache's level of detail for the
  * on-screen size (rasters: the smallest power-of-two downscale at least as
  * large as the device px drawn). Source-rect math is in NATURAL px and scaled
@@ -721,6 +909,10 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   const w = finite(el.w);
   const h = finite(el.h);
   if (!(w > 0) || !(h > 0)) return;
+  if (el.page !== undefined) {
+    drawPdfPage(ctx, el, f, w, h, vp, opts);
+    return;
+  }
   const pr = opts.pixelRatio;
   const wantW = w * f.z * pr;
   const wantH = h * f.z * pr;
@@ -1052,6 +1244,18 @@ function drawFileElement(ctx: Ctx2D, el: FileElement, f: Frame, vp: Viewport, op
   );
 }
 
+/** Hands src/graph/render.ts a context whose origin is the element's top-left, in CSS px. */
+function drawGraphElement(ctx: Ctx2D, el: GraphElement, f: Frame, opts: RenderOptions): void {
+  const w = finite(el.w) * f.z;
+  const h = finite(el.h) * f.z;
+  const x = sx(f, 0, 0);
+  const y = sy(f, 0, 0);
+  const pr = opts.pixelRatio;
+  if (!(w > 0 && h > 0) || !allFinite(w, h, x, y)) return;
+  ctx.setTransform(pr * f.cos, pr * f.sin, -pr * f.sin, pr * f.cos, pr * x, pr * y);
+  drawGraph(ctx, el, w, h, opts.theme);
+}
+
 /** Draw one element (no culling). Leaves the context state as it found it. */
 export function drawElement(ctx: Ctx2D, el: WBElement, camera: Camera, viewport: Viewport, opts: RenderOptions): void {
   const z = camera.z;
@@ -1083,6 +1287,9 @@ export function drawElement(ctx: Ctx2D, el: WBElement, camera: Camera, viewport:
         break;
       case 'file':
         drawFileElement(ctx, el, frameOf(el, camera), viewport, o);
+        break;
+      case 'graph':
+        drawGraphElement(ctx, el, frameOf(el, camera), o);
         break;
     }
   } finally {
@@ -1155,11 +1362,69 @@ export function renderScene(
 ): void {
   if (!(camera.z > 0) || !Number.isFinite(camera.z) || !(viewport.w > 0) || !(viewport.h > 0)) return;
   const visible = visibleWorldRect(camera, viewport);
+  const pages: ImageElement[] = [];
   for (const el of elements) {
     const bounds = finiteBounds(el);
     if (bounds && !rectsIntersect(bounds, visible)) continue;
-    drawElement(ctx, el, camera, viewport, opts);
+    drawOverPaper(ctx, el, pages, camera, viewport, opts);
+    if (opts.theme === 'dark' && isPaper(el)) pages.push(el);
   }
+}
+
+/** Add the outline of a PDF page to the current path (base transform). */
+function tracePage(ctx: Ctx2D, page: ImageElement, camera: Camera, view: Box): void {
+  const outline = boxPath(page, frameOf(page, camera), view).subs[0];
+  if (!outline) return;
+  const pts = exceedsLimit(outline.pts) ? clipPolygon(outline.pts, view) : outline.pts;
+  if (pts.length < 6) return;
+  ctx.moveTo(pts[0], pts[1]);
+  for (let i = 2; i + 1 < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+  ctx.closePath();
+}
+
+/**
+ * drawElement, given the PDF pages under the element: in the dark theme the
+ * part over a page is drawn in light colours (see paper.ts), the rest as usual.
+ */
+export function drawOverPaper(
+  ctx: Ctx2D,
+  el: WBElement,
+  pages: readonly ImageElement[],
+  camera: Camera,
+  viewport: Viewport,
+  opts: RenderOptions,
+): void {
+  const under = opts.theme === 'dark' ? paperUnder(el, pages) : null;
+  if (under === null) {
+    drawElement(ctx, el, camera, viewport, opts);
+    return;
+  }
+  const onPaper: RenderOptions = { ...opts, theme: 'light' };
+  if (under === 'whole') {
+    drawElement(ctx, el, camera, viewport, onPaper);
+    return;
+  }
+  const pr = opts.pixelRatio > 0 ? opts.pixelRatio : 1;
+  const view = viewBox(viewport.w, viewport.h, 8);
+  // Off the pages: everything outside each of them in turn.
+  ctx.save();
+  for (const page of under) {
+    ctx.setTransform(pr, 0, 0, pr, 0, 0);
+    ctx.beginPath();
+    ctx.rect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+    tracePage(ctx, page, camera, view);
+    ctx.clip('evenodd');
+  }
+  drawElement(ctx, el, camera, viewport, opts);
+  ctx.restore();
+  // On the pages.
+  ctx.save();
+  ctx.setTransform(pr, 0, 0, pr, 0, 0);
+  ctx.beginPath();
+  for (const page of under) tracePage(ctx, page, camera, view);
+  ctx.clip();
+  drawElement(ctx, el, camera, viewport, onPaper);
+  ctx.restore();
 }
 
 /** renderBounds, or null when it is not finite ("unknown": draw it and let clipping handle it). */

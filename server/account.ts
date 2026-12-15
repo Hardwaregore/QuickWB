@@ -18,14 +18,24 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { derivePasswordKeys, KEY_BYTES, randomId, SALT_BYTES, seal, unseal, type ScryptCost } from './crypto.ts';
 import type { Database, PasswordRecord, UserRow } from './db.ts';
 import { clientAddress, HttpError, invalid, rateLimitKey, isObject, readJson, sendEmpty, sendJson } from './http.ts';
-import { PASSWORD_MAX, PASSWORD_MIN, USERNAME_PATTERN, type AccountSettings, type SessionInfo, type User } from './protocol.ts';
+import {
+  INSTRUCTIONS_MAX,
+  PASSWORD_MAX,
+  PASSWORD_MIN,
+  USERNAME_PATTERN,
+  type AccountSettings,
+  type SessionInfo,
+  type User,
+} from './protocol.ts';
 import type { AttemptLimits, Gate, KnownAddresses, Limits, RateLimiter } from './ratelimit.ts';
 import type { Auth, Sessions } from './sessions.ts';
 
 const CREDENTIALS_BYTES = 4 * 1024;
-const SETTINGS_BYTES = 8 * 1024;
+/** Room for INSTRUCTIONS_MAX characters at their longest in JSON, plus the rest. */
+const SETTINGS_BYTES = 32 * 1024;
 const API_KEY_MAX = 1000;
 const MODEL_MAX = 200;
+const EFFORTS: ReadonlySet<unknown> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
 export interface AccountContext {
   readonly db: Database;
@@ -227,7 +237,15 @@ function parseSettings(value: unknown): AccountSettings | null {
   const { apiKey, model } = value;
   if (typeof apiKey !== 'string' || apiKey.length > API_KEY_MAX) return null;
   if (typeof model !== 'string' || model.length > MODEL_MAX) return null;
-  return { apiKey, model };
+  const { effort, showWork, visuals, instructions, showThinking } = value;
+  if (effort !== undefined && !EFFORTS.has(effort)) return null;
+  if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > INSTRUCTIONS_MAX)) return null;
+  for (const flag of [showWork, visuals, showThinking]) if (flag !== undefined && typeof flag !== 'boolean') return null;
+  // Only what was sent is stored: absent means the default.
+  const options = Object.fromEntries(
+    Object.entries({ effort, showWork, visuals, instructions, showThinking }).filter(([, v]) => v !== undefined),
+  );
+  return { apiKey, model, ...options };
 }
 
 export function getSettings(ctx: AccountContext, auth: Auth, res: ServerResponse): void {

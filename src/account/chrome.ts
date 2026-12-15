@@ -1,7 +1,8 @@
 /**
  * The account's floating chrome: the button beside Export (wide screens), the
- * save-status pill below Export (signed in) and the notice saying that the board
- * on screen is this browser's, not the account's.
+ * quiet save status beside the Home button (home/topbar.ts, also used for the
+ * browser's own boards) and the notice saying that the board on screen is this
+ * browser's, not the account's.
  */
 import { h } from '../ui/dom';
 import { icon } from '../ui/icons';
@@ -28,20 +29,49 @@ export const STATUS_TEXT: Record<SyncStatus, string> = {
   failed: 'Not saved',
 };
 
-export function mountSyncIndicator(root: HTMLElement, onClick: () => void): (status: SyncStatus, message: string) => void {
-  const text = h('span', { class: 'qwb-sync-text' });
-  const button = h('button', { type: 'button', class: 'qwb-sync-btn card', onclick: onClick }, h('span', { class: 'qwb-sync-dot', 'aria-hidden': 'true' }), text);
+/** 'busy' = work in progress; 'problem' = the user should know (announced, marked "!"). */
+export type StatusTone = 'ok' | 'busy' | 'problem';
+
+export interface StatusView {
+  readonly status: string;
+  readonly tone: StatusTone;
+  readonly text: string;
+  /** More about it (tooltip and accessible name); may be ''. */
+  readonly message: string;
+}
+
+/**
+ * A mark and a few words; `kind` prefixes the class names. On narrow screens
+ * only the mark shows (home.css), the button's name still says it all.
+ */
+export function mountStatus(slot: HTMLElement, kind: 'qwb-sync' | 'qwb-local', onClick: () => void): (view: StatusView) => void {
+  const text = h('span', { class: `qwb-status-text ${kind}-text` });
+  const button = h(
+    'button',
+    { type: 'button', class: `qwb-status-btn ${kind}-btn`, onclick: onClick },
+    h('span', { class: `qwb-status-dot ${kind}-dot`, 'aria-hidden': 'true' }),
+    text,
+  );
   // Only problems are announced; "Saving… / Saved" on every stroke would be noise.
   const live = h('span', { class: 'qwb-sr', role: 'status', 'aria-live': 'polite' });
-  const el = h('div', { class: 'qwb-sync' }, button, live);
-  root.append(el);
-  const set = (status: SyncStatus, message: string): void => {
-    el.dataset.status = status;
-    text.textContent = STATUS_TEXT[status];
-    button.title = message;
-    button.setAttribute('aria-label', message ? `${STATUS_TEXT[status]}. ${message}` : STATUS_TEXT[status]);
-    const problem = status === 'saved' || status === 'saving' ? '' : STATUS_TEXT[status];
+  const el = h('div', { class: `qwb-status ${kind === 'qwb-local' ? 'qwb-local-status' : kind}` }, button, live);
+  slot.append(el);
+  return (view) => {
+    el.dataset.status = view.status;
+    el.dataset.tone = view.tone;
+    text.textContent = view.text;
+    button.title = view.message || view.text;
+    button.setAttribute('aria-label', view.message ? `${view.text}. ${view.message}` : view.text);
+    const problem = view.tone === 'problem' ? view.text : '';
     if (live.textContent !== problem) live.textContent = problem;
+  };
+}
+
+export function mountSyncIndicator(slot: HTMLElement, onClick: () => void): (status: SyncStatus, message: string) => void {
+  const show = mountStatus(slot, 'qwb-sync', onClick);
+  const set = (status: SyncStatus, message: string): void => {
+    const tone = status === 'saved' ? 'ok' : status === 'saving' ? 'busy' : 'problem';
+    show({ status, tone, text: STATUS_TEXT[status], message });
   };
   set('saved', '');
   return set;

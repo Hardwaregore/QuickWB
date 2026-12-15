@@ -391,7 +391,10 @@ button {
 .menu {
   position: fixed;
   z-index: var(--z-popover);
-  width: 220px;
+  width: 236px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -451,6 +454,18 @@ button {
 }
 .menu-item:disabled .icon {
   color: var(--ink-3);
+}
+.menu-heading,
+.menu-note {
+  padding: 6px 8px 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.menu-heading {
+  font-weight: 600;
+}
+.menu-note {
+  line-height: 1.4;
 }
 .menu-check {
   display: inline-flex;
@@ -761,17 +776,6 @@ button {
   background: var(--surface-2);
 }
 
-.help-wrap {
-  bottom: calc(var(--gap) + var(--safe-b));
-  right: calc(var(--gap) + var(--safe-r));
-  padding: var(--pad);
-  display: flex;
-  border-radius: 999px;
-}
-.help-wrap .icon-btn {
-  border-radius: 999px;
-}
-
 /* ---------- toasts ---------- */
 
 .toasts {
@@ -884,19 +888,26 @@ button {
 }
 
 .help-dialog {
-  max-width: 640px;
+  max-width: 760px;
   display: flex;
   flex-direction: column;
-  padding: 20px 20px 8px;
+  padding: 20px 20px 0;
 }
 .help-nav {
-  margin: 4px 0 12px;
+  margin: 4px 0 0;
   color: var(--ink-2);
   line-height: 1.5;
 }
+.help-hint {
+  margin: 6px 0 12px;
+  font-weight: 500;
+}
 .help-body {
   display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  flex: 1 1 auto;
+  min-height: 120px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  align-content: start;
   gap: 0 28px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -906,8 +917,8 @@ button {
 }
 .help-group-title {
   margin: 14px 0 4px;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--ink-2);
 }
 .help-list {
@@ -915,41 +926,125 @@ button {
 }
 .help-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 28px;
+  gap: 0 12px;
+  min-height: 34px;
+  padding: 1px 0;
   border-bottom: 1px solid var(--surface-2);
 }
 .help-row:last-child {
   border-bottom: 0;
 }
 .help-row dt {
+  flex: 1 1 0;
   color: var(--ink);
 }
 .help-row dd {
-  margin: 0;
+  display: flex;
   flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin: 0;
 }
-.help-keys {
+/* Fixed keys line up with the key caps of the rebindable rows. */
+.help-row.fixed dd {
+  padding-right: 5px;
+}
+.help-bind {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: flex-end;
+  min-width: 44px;
+  min-height: 30px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.help-bind:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.help-bind.capturing {
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+}
+.help-wait,
+.help-unset {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.help-unset {
+  color: var(--ink-2);
+}
+.help-row .help-reset {
+  width: 28px;
+  height: 28px;
+}
+.help-row .help-reset .icon {
+  width: 16px;
+  height: 16px;
+}
+.help-row .help-conflict {
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0 6px;
+  font-size: 12px;
+}
+.help-conflict .btn {
+  height: 28px;
+  padding: 0 10px;
+}
+.help-keys,
+.help-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.help-keys {
+  gap: 5px;
 }
 .help-or {
   color: var(--ink-2);
-  font-size: 11px;
+  font-size: 12px;
+}
+.help-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 -20px;
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--border);
+}
+.help-status {
+  flex: 1 1 220px;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.4;
 }
 kbd {
   display: inline-block;
-  min-width: 20px;
+  min-width: 22px;
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-bottom-width: 2px;
   border-radius: 5px;
   background: var(--surface-2);
-  color: var(--ink-2);
-  font: 500 11px/16px var(--font);
+  color: var(--ink);
+  /* The UI font, not the browser's monospace default for <kbd>. */
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
   text-align: center;
   white-space: nowrap;
 }
@@ -1031,7 +1126,7 @@ kbd {
 /* ---------- windows just above the phone breakpoint ---------- */
 
 /* 44 px touch buttons + separators do not fit between the menu and Export: drop the separators and share the width. */
-@media (min-width: 640px) and (max-width: 759.98px) {
+@media (min-width: 640px) and (max-width: 799.98px) {
   .toolbar-sep {
     display: none;
   }
@@ -1039,7 +1134,7 @@ kbd {
     gap: 0;
   }
   .toolbar-scroll > .icon-btn {
-    width: min(var(--btn), calc((100vw - 2 * var(--gap) - 2 * (var(--bar) + 8px) - 2 * var(--pad) - 2px) / 12));
+    width: min(var(--btn), calc((100vw - 2 * var(--gap) - 2 * (var(--bar) + 8px) - 2 * var(--pad) - 2px) / 13));
   }
 }
 
@@ -1062,12 +1157,12 @@ kbd {
   .toolbar-scroll::-webkit-scrollbar {
     display: none;
   }
-  /* Eleven buttons share the width so every tool is reachable without scrolling. */
+  /* Twelve buttons share the width so every tool is reachable without scrolling. */
   .toolbar-scroll {
     gap: 0;
   }
   .toolbar-scroll > .icon-btn {
-    width: min(var(--btn), calc((100vw - 2 * var(--gap) - var(--safe-l) - var(--safe-r) - 2 * var(--pad) - 2px) / 11));
+    width: min(var(--btn), calc((100vw - 2 * var(--gap) - var(--safe-l) - var(--safe-r) - 2 * var(--pad) - 2px) / 12));
   }
   .toolbar-sep,
   .toolbar .lock-btn {
@@ -1122,10 +1217,6 @@ kbd {
     gap: 12px 20px;
   }
 
-  .help-wrap {
-    display: none;
-  }
-
   .toasts {
     /* Above the toolbar and the style button. */
     bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 20px);
@@ -1133,6 +1224,21 @@ kbd {
 
   .help-body {
     grid-template-columns: 1fr;
+  }
+  /* The message gets its own line, so Reset all and Done stay side by side. */
+  .help-status {
+    flex-basis: 100%;
+  }
+}
+
+/* Short windows: the whole dialog scrolls rather than squeezing the list away. */
+@media (max-height: 520px) {
+  .help-dialog {
+    display: block;
+    overflow-y: auto;
+  }
+  .help-body {
+    overflow: visible;
   }
 }
 

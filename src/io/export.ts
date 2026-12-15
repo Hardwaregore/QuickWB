@@ -10,9 +10,9 @@ import { zoomToRect } from '../core/actions';
 import { visibleWorldRect, worldRectToScreen } from '../core/camera';
 import { MAX_EXPORT_DIMENSION, MAX_EXPORT_PIXELS, THEMES } from '../core/constants';
 import { contentBounds } from '../core/elements';
-import { referencedAssetIds } from '../core/serialize';
 import type { Store } from '../core/store';
 import type { Camera, Rect, WBElement } from '../core/types';
+import { ensureMathReady } from '../math';
 import { renderScene } from '../render/renderer';
 import { downloadBlob, timestampedName } from './download';
 import { MAX_PAGE_PT, MIN_PAGE_PT, imageToPdf } from './pdf';
@@ -144,8 +144,9 @@ export function exportPixelSize(
 const TOO_LARGE = 'The export is too large for this browser. Try a smaller scale or crop.';
 
 /**
- * Render the crop to a canvas: waits for images (images.ensure), paints the
- * theme background if requested, then renderScene with a camera
+ * Render the crop to a canvas: paints the theme background if requested, then,
+ * once images and PDF pages are ready (images.renderWhenReady), renderScene
+ * with a camera
  * { x: crop.x, y: crop.y, z: scale } and pixelRatio 1. Text editing state
  * and overlays are never included.
  */
@@ -157,8 +158,9 @@ export async function renderExportCanvas(
   const { store, images } = app;
   const multiplier = Number.isFinite(settings.multiplier) && settings.multiplier > 0 ? settings.multiplier : 1;
   const { width, height, scale } = exportPixelSize(crop, exportBaseScale() * multiplier);
+  // First: loading the math engine re-measures elements (their objects change).
+  await ensureMathReady(store.elements);
   const elements = store.elements;
-  await images.ensure(referencedAssetIds(elements));
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -175,12 +177,11 @@ export async function renderExportCanvas(
     ctx.fillStyle = THEMES[store.theme].background;
     ctx.fillRect(0, 0, width, height);
   }
-  renderScene(ctx, elements, { x: crop.x, y: crop.y, z: scale }, { w: width, h: height }, {
-    theme: store.theme,
-    pixelRatio: 1,
-    images,
-    editingId: null,
-  });
+  const camera = { x: crop.x, y: crop.y, z: scale };
+  const size = { w: width, h: height };
+  await images.renderWhenReady(elements, camera, size, 1, () =>
+    renderScene(ctx, elements, camera, size, { theme: store.theme, pixelRatio: 1, images, editingId: null }),
+  );
   return canvas;
 }
 

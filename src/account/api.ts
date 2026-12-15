@@ -249,10 +249,11 @@ export function createApi(options: { fetch: FetchLike; base: string }): Api {
       const s = a.body.settings;
       if (s === null) return null;
       if (!isRec(s) || typeof s.apiKey !== 'string' || typeof s.model !== 'string') throw badResponse(a.status);
-      return { apiKey: s.apiKey, model: s.model };
+      // The options are optional; solve/settings.ts sanitises whatever is here.
+      return { ...s, apiKey: s.apiKey, model: s.model };
     },
     async putSettings(settings) {
-      await json('PUT', 'settings', { apiKey: settings.apiKey, model: settings.model });
+      await json('PUT', 'settings', { ...settings });
     },
     async listBoards() {
       const a = await json('GET', 'boards');

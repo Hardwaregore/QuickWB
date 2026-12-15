@@ -69,6 +69,7 @@ describe('buildSolveParams', () => {
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
       system: SOLVE_SYSTEM_PROMPT,
+      thinking: { type: 'adaptive', display: 'summarized' },
       output_config: { effort: 'high', format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
       messages: [
         {
@@ -99,9 +100,10 @@ describe('buildSolveParams', () => {
   });
 
   it('sends nothing the offered models reject', () => {
-    // Sampling parameters and explicit thinking settings are 400s on several of these models;
+    // Sampling parameters and thinking budgets are 400s on several of these models (adaptive thinking is not);
     // `output_format` is the deprecated spelling; `stream` is set by the SDK's stream() helper.
-    for (const key of ['thinking', 'temperature', 'top_p', 'top_k', 'output_format', 'stream', 'tools', 'tool_choice']) {
+    expect(params.thinking).not.toHaveProperty('budget_tokens');
+    for (const key of ['temperature', 'top_p', 'top_k', 'output_format', 'stream', 'tools', 'tool_choice']) {
       expect(params, key).not.toHaveProperty(key);
     }
     expect(Object.keys(params.output_config ?? {}).sort()).toEqual(['effort', 'format']);

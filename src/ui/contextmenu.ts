@@ -10,6 +10,8 @@
  * Bring forward, Send backward, Send to back, Select all, Delete. Always:
  * Paste, Select all; plus Unlock all whenever any element is locked (the
  * keyboard-opened menu never lands on a locked element).
+ * Over a PDF page (also a locked one, or one drawn on), or with one selected,
+ * the menu also offers "Export annotated PDF".
  * Suppresses the native menu on the canvas only. Closes on Escape, outside
  * click, scroll/zoom, or after running an item. Disabled in export mode and
  * while editing text. Positioned to stay inside the viewport.
@@ -26,6 +28,7 @@
 import type { App } from '../app';
 import { screenToWorld } from '../core/camera';
 import { hitTestAll } from '../core/elements';
+import { exportAnnotatedPdf, pdfPageAt, selectedPdfAsset } from '../pdf/export';
 import { openMenu, type MenuEntry, type MenuHandle } from './widgets';
 
 const LONG_PRESS_MS = 500;
@@ -54,11 +57,19 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     const hit = finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z) : null;
     // Locked elements are invisible to the pointer; the menu is the one place to unlock them.
     const lockedHit = !hit && finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z, { includeLocked: true }) : null;
+    // Pages are often locked to draw on them, or covered in drawings: look past both.
+    const pageUnder = finite ? pdfPageAt(store.elements, world, HIT_TOLERANCE_PX / z) : null;
+    const exportEntry = (assetId: string): MenuEntry => ({
+      label: 'Export annotated PDF',
+      icon: 'export',
+      onSelect: () => void exportAnnotatedPdf(app, assetId),
+    });
     if (lockedHit?.locked) {
       if (store.selection.size > 0) store.setSelection([]);
       const id = lockedHit.id;
       show(clientX, clientY, [
         { label: 'Unlock', icon: 'unlock', onSelect: () => actions.unlockElement(id) },
+        ...(pageUnder ? [exportEntry(pageUnder.assetId)] : []),
         'separator',
         { label: 'Paste', icon: 'paste', keys: 'Mod+V', onSelect: actions.paste },
         { label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll },
@@ -98,6 +109,8 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     } else {
       entries.push('separator');
     }
+    const pdf = pageUnder?.assetId ?? selectedPdfAsset(store);
+    if (pdf) entries.push(exportEntry(pdf));
     entries.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll });
     // Also reachable from a keyboard-opened menu (Shift+F10), which never lands on a locked element.
     if (store.elements.some((el) => el.locked)) entries.push({ label: 'Unlock all', icon: 'unlock', onSelect: actions.unlockAll });
@@ -181,6 +194,17 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     }
     cancelGesture();
     open(e.clientX, e.clientY);
+  });
+
+  // Shift+F10 opens the menu in the middle of the board. Windows and Linux browsers turn it into a
+  // contextmenu event themselves (stopped here); on macOS they do not.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'F10' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.target !== canvas && e.target !== document.body) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    cancelGesture();
+    open(r.left + r.width / 2, r.top + r.height / 2);
   });
 
   canvas.addEventListener('wheel', () => handle?.close(false), { passive: true });

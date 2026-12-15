@@ -26,6 +26,7 @@ import {
 import { labelPadding, layoutText } from './text';
 import type {
   FileElement,
+  GraphElement,
   HandleId,
   ImageElement,
   LineElement,
@@ -220,6 +221,43 @@ export function createFile(
   };
 }
 
+/** What a graph shows; see GraphElement. */
+export type GraphContent = Pick<
+  GraphElement,
+  'title' | 'xLabel' | 'yLabel' | 'curves' | 'points' | 'params' | 'window' | 'yaw' | 'pitch'
+>;
+
+export const DEFAULT_GRAPH_YAW = -Math.PI / 4;
+export const DEFAULT_GRAPH_PITCH = Math.PI / 7;
+
+export function defaultGraphContent(): GraphContent {
+  return {
+    title: '',
+    xLabel: 'x',
+    yLabel: 'y',
+    curves: [{ kind: 'function', expr: 'a x^2', expr2: '', tMin: 0, tMax: 0, color: '#1c7ed6', dashed: false, label: '' }],
+    points: [],
+    params: [{ name: 'a', value: 1, min: -5, max: 5, step: 0.1 }],
+    window: { xMin: -10, xMax: 10, yMin: -10, yMax: 10, zMin: 0, zMax: 0 },
+    yaw: DEFAULT_GRAPH_YAW,
+    pitch: DEFAULT_GRAPH_PITCH,
+  };
+}
+
+export function createGraph(rect: Rect, content: GraphContent, style: Style): GraphElement {
+  return {
+    ...content,
+    id: newId(),
+    type: 'graph',
+    x: finite(rect.x),
+    y: finite(rect.y),
+    w: Math.max(0, finite(rect.w)),
+    h: Math.max(0, finite(rect.h)),
+    rotation: 0,
+    style,
+  };
+}
+
 // ---------------------------------------------------------------- queries
 
 /** World centre of the element's box. */
@@ -291,7 +329,7 @@ function halfStroke(el: WBElement): number {
 function labelOverflow(el: ShapeElement): number {
   if (el.text === '' || el.type === 'note') return 0;
   const pad = labelPadding(el.style);
-  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad));
+  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
   return Math.max(0, (layout.height + 2 * pad - el.h) / 2);
 }
 
@@ -397,6 +435,7 @@ function isSolid(el: WBElement): boolean {
     case 'image':
     case 'file':
     case 'text':
+    case 'graph':
       return true;
     case 'rect':
     case 'ellipse':
@@ -563,12 +602,12 @@ export function segmentHitsElement(el: WBElement, a: Point, b: Point, tolerance:
 
 /**
  * Whether the eraser may remove the element. The eraser removes DRAWN content
- * only: never uploaded content ('image' / 'file': delete those with Select +
- * Delete, so annotations on a photo or PDF page can be erased on their own)
- * and never locked elements.
+ * only: never uploaded content or graphs ('image' / 'file' / 'graph': delete
+ * those with Select + Delete, so annotations on a photo, PDF page or graph can
+ * be erased on their own) and never locked elements.
  */
 export function isErasable(el: WBElement): boolean {
-  return !el.locked && el.type !== 'image' && el.type !== 'file';
+  return !el.locked && el.type !== 'image' && el.type !== 'file' && el.type !== 'graph';
 }
 
 // ------------------------------------------------------------- transforms
@@ -833,7 +872,7 @@ export function relayout<T extends WBElement>(el: T): T {
   if (el.type === 'note') {
     if (el.text === '') return el;
     const pad = labelPadding(el.style);
-    const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad));
+    const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
     const needed = layout.height + 2 * pad;
     return needed > el.h ? resizeKeepingTopLeft(el, el.w, needed) : el;
   }

@@ -1,4 +1,4 @@
-/* Styles for the solve status chip and the solve settings dialog. Owner: solve-ui agent. Uses the tokens from styles.css. */
+/* Styles for the solve status chip, the thinking panel and the solve settings dialog. Owner: solve-ui agent. Uses the tokens from styles.css. */
 
 /* ---------- status chip ---------- */
 
@@ -21,7 +21,9 @@
 .solve-chip {
   grid-column: 2;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   min-width: 0;
   min-height: var(--bar);
@@ -48,6 +50,29 @@
   flex: none;
   height: var(--btn);
   border-radius: calc(var(--btn) / 2);
+}
+.solve-question-box {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.solve-chip .solve-question {
+  flex: 1 1 auto;
+  width: 220px;
+  border-radius: calc(var(--btn) / 2);
+  padding: 0 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.solve-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .solve-spinner {
   flex: none;
@@ -106,6 +131,86 @@
   }
   .solve-chip {
     transform-origin: bottom center;
+  }
+  /* With a summary to show as well, the field takes a row of its own; its placeholder stands in for the hint. */
+  .solve-chip:not(.working):has(> .solve-thinking-toggle:not([hidden])) > .solve-text {
+    display: none;
+  }
+  .solve-chip:has(> .solve-thinking-toggle:not([hidden])) > .solve-question-box:not([hidden]) {
+    flex-basis: 100%;
+  }
+}
+
+/* ---------- thinking panel ---------- */
+
+#ui > .solve-thinking {
+  position: fixed;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* Under the toolbar row and the chip's row, above the zoom controls. */
+  top: calc(var(--gap) + var(--safe-t) + 2 * var(--bar) + 16px);
+  right: calc(var(--gap) + var(--safe-r));
+  width: min(340px, calc(100vw - 2 * var(--gap)));
+  max-height: calc(100% - 2 * var(--gap) - var(--safe-t) - var(--safe-b) - 3 * var(--bar) - 24px);
+  padding: 10px 6px 10px 12px;
+  animation: pop-in 0.14s var(--ease);
+}
+#ui > .solve-thinking.exporting {
+  display: none !important;
+}
+.solve-thinking-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 4px;
+}
+.solve-thinking-title {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.solve-thinking-head .btn,
+.solve-thinking-head .icon-btn {
+  flex: none;
+  height: var(--btn);
+}
+.solve-thinking-note {
+  margin: 0;
+  padding-right: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.solve-thinking-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  border-radius: var(--radius-sm);
+}
+.solve-thinking-body:focus-visible {
+  outline-offset: -2px;
+}
+/* Phones: a sheet above the chip and the toolbar. */
+@media (max-width: 639.98px) {
+  #ui > .solve-thinking {
+    top: auto;
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r));
+    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 16px);
+    width: auto;
+    max-height: 40vh;
   }
 }
 
@@ -203,6 +308,30 @@
   transform: rotate(45deg);
   pointer-events: none;
 }
+.solve-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.solve-checkbox {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.solve-option .solve-note {
+  padding-left: 24px;
+}
+.solve-textarea {
+  height: auto;
+  min-height: 72px;
+  padding: 8px 10px;
+  line-height: 1.45;
+  resize: vertical;
+}
 .solve-note {
   margin: 0;
   color: var(--ink-2);
@@ -242,6 +371,9 @@
   /* 16 px keeps iOS from zooming the page when the field is focused. */
   .solve-input {
     font-size: 16px;
+  }
+  .solve-check {
+    min-height: 44px;
   }
   .solve-key-input {
     padding-right: 68px;

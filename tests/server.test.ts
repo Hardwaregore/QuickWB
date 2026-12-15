@@ -322,7 +322,13 @@ describe('settings, boards and assets', () => {
     expect((await client.send('PUT', '/api/settings', { apiKey: 'sk-ant-1', model: 'claude', extra: 1 })).status).toBe(204);
     expect((await client.get('/api/settings')).body).toEqual({ settings: { apiKey: 'sk-ant-1', model: 'claude' } });
     expect(code(await client.send('PUT', '/api/settings', { apiKey: 5, model: 'm' }))).toEqual([400, 'invalid']);
-    expect(code(await client.send('PUT', '/api/settings', { apiKey: 'x'.repeat(9000), model: 'm' }))).toEqual([413, 'too_large']);
+    const options = { apiKey: 'sk-ant-1', model: 'claude', effort: 'max', showWork: false, visuals: true, showThinking: false, instructions: 'x'.repeat(4000) };
+    expect((await client.send('PUT', '/api/settings', options)).status).toBe(204);
+    expect((await client.get('/api/settings')).body).toEqual({ settings: options });
+    for (const bad of [{ effort: 'huge' }, { showWork: 1 }, { visuals: 'yes' }, { showThinking: null }, { instructions: 'x'.repeat(4001) }]) {
+      expect(code(await client.send('PUT', '/api/settings', { apiKey: 'k', model: 'm', ...bad })), Object.keys(bad)[0]).toEqual([400, 'invalid']);
+    }
+    expect(code(await client.send('PUT', '/api/settings', { apiKey: 'x'.repeat(40_000), model: 'm' }))).toEqual([413, 'too_large']);
   });
 
   it('creates, saves, lists, renames and deletes boards', async () => {

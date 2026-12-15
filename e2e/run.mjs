@@ -39,7 +39,14 @@ function freePort() {
 let browser;
 let baseUrl;
 
-/** Fresh browser context (= empty IndexedDB) with the app booted. */
+/** The board view: without a hash a first visit shows the home page. */
+const boardUrl = () => `${baseUrl}#board`;
+
+/**
+ * Fresh browser context (= empty IndexedDB) with the app booted on a board.
+ * The first-visit sign-in question is marked as already asked. `firstVisit`
+ * leaves the context as a browser that never saw the app, at the plain address.
+ */
 async function open(opts = {}) {
   const ctx = await browser.newContext({
     viewport: opts.viewport ?? (opts.mobile ? MOBILE : DESKTOP),
@@ -48,6 +55,7 @@ async function open(opts = {}) {
     acceptDownloads: true,
     deviceScaleFactor: 1,
   });
+  if (!opts.firstVisit) await ctx.addInitScript(skipSignInQuestion);
   const page = await ctx.newPage();
   page.__choosers = [];
   page.on('filechooser', (fc) => {
@@ -57,10 +65,23 @@ async function open(opts = {}) {
   });
   const errors = [];
   watchErrors(page, errors);
-  await page.goto(baseUrl);
-  await ready(page);
+  await page.goto(opts.firstVisit ? baseUrl : boardUrl());
+  if (opts.firstVisit) await appReady(page);
+  else await ready(page);
   return { ctx, page, errors };
 }
+
+/** Init script (runs before every page load of a context). */
+function skipSignInQuestion() {
+  try {
+    localStorage.setItem('quickwb.signin-prompted', '1');
+  } catch {
+    // about:blank has no storage.
+  }
+}
+
+/** The home page or a board is up. */
+const appReady = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === 'true');
 
 /** Collect console errors and uncaught exceptions of `page` into `errors`. */
 function watchErrors(page, errors) {
@@ -156,6 +177,8 @@ async function menu(page, item) {
 }
 
 const approx = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg ?? 'value'}: expected ${b} +/- ${tol}, got ${a}`);
+/** Finite box of any element (a graph's style has no stroke width of its own to check). */
+const finiteBox = (e) => [e.x, e.y, e.w, e.h, e.rotation, e.style.fontSize].every(Number.isFinite);
 const finiteEl = (e) => [e.x, e.y, e.w, e.h, e.rotation, e.style.strokeWidth, e.style.fontSize, ...(e.points ?? [])].every(Number.isFinite);
 
 /** Selection handles (screen px) computed by the app's own module. */
@@ -950,6 +973,7 @@ test('style panel while typing: the card moves out of the way of the text', asyn
   await key(page, 'Escape');
   await waitNotEditing(page);
   await key(page, 'Escape');
+  await settled(page); // the card is placed on the next frame
   assert.equal(await panel.evaluate((e) => e.style.left + e.style.right + e.style.top), '', 'back to the stylesheet');
 
   // Elsewhere it stays on the left.
@@ -970,7 +994,8 @@ test('style panel while typing: the card moves out of the way of the text', asyn
 
 for (const [width, height, visible, at, textStaysClear] of [
   [568, 320, 160, [200, 120], false],
-  [568, 320, 160, [40, 120], true],
+  // x = 76: just right of the Home / save-status card (x 12..66, y 72..154).
+  [568, 320, 160, [76, 120], true],
   [320, 568, 270, [60, 250], true],
 ]) {
   test(`phone ${width}x${height} with a keyboard, text at x=${at[0]}: the style sheet stays usable`, async ({ page }) => {
@@ -1079,16 +1104,32 @@ test('eraser removes what it touches', async ({ page }) => {
   await waitCount(page, 3);
 });
 
-test('pan with wheel, space-drag and hand tool', async ({ page }) => {
+/**
+ * A two-finger trackpad scroll: small steps with the slight sideways (or up and
+ * down) drift of two fingers, which adds up to nothing. Playwright's wheel
+ * events carry no device and look like mouse notches when they move along one
+ * axis only, so the two axes are what the app goes by (tools/math.ts).
+ */
+async function trackpadScroll(page, dx, dy) {
+  // A gap: the next event starts a new scroll (WHEEL_STREAM_MS).
+  await page.waitForTimeout(250);
+  const steps = 2 * Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 40));
+  for (let i = 0; i < steps; i++) {
+    const drift = i % 2 ? -1 : 1;
+    await page.mouse.wheel(dx / steps || drift, dy / steps || drift);
+  }
+}
+
+test('pan with trackpad scroll, space-drag, hand tool and middle drag', async ({ page }) => {
   await page.mouse.move(700, 450);
-  await page.mouse.wheel(0, 100);
-  await page.waitForFunction(() => window.__quickwb.store.camera.y > 0);
+  await trackpadScroll(page, 0, 100);
+  await page.waitForFunction(() => window.__quickwb.store.camera.y > 99);
   let c = await cam(page);
-  approx(c.y, 100, 1, 'wheel pan y');
+  approx(c.y, 100, 1, 'trackpad pan y');
   assert.equal(c.z, 1);
-  await page.mouse.wheel(80, 0);
-  await page.waitForFunction(() => window.__quickwb.store.camera.x > 0);
-  approx((await cam(page)).x, 80, 1, 'wheel pan x');
+  await trackpadScroll(page, 80, 0);
+  await page.waitForFunction(() => window.__quickwb.store.camera.x > 79);
+  approx((await cam(page)).x, 80, 1, 'trackpad pan x');
   c = await cam(page);
   await page.keyboard.down('Space');
   await drag(page, 700, 450, 600, 350);
@@ -1284,7 +1325,8 @@ test('persistence across reload: elements, image asset, theme, camera', async ({
   await menu(page, 'Dark theme');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await page.mouse.move(700, 450);
-  await page.mouse.wheel(0, 120);
+  await trackpadScroll(page, 0, 120);
+  await page.waitForFunction(() => window.__quickwb.store.camera.y > 0);
   const before = await els(page);
   const c = await cam(page);
   // Wait until the debounced autosave has written the current state to IndexedDB.
@@ -1868,7 +1910,7 @@ test('two tabs: the second tab does not overwrite the first tab\'s autosave', as
   await until(async () => (await savedBoard(page))?.document.elements.length === 2);
   const b = await ctx.newPage();
   watchErrors(b, errors);
-  await b.goto(baseUrl);
+  await b.goto(boardUrl());
   await ready(b);
   await b.locator('.qwb-tab-notice').waitFor({ state: 'visible' });
   assert.equal(await count(b), 2, 'second tab loads the saved board');
@@ -1908,7 +1950,7 @@ test('two tabs: the second tab does not overwrite the first tab\'s autosave', as
 test('two tabs: the other-tab notice is dismissed from the keyboard', async ({ page, ctx, errors }) => {
   const b = await ctx.newPage();
   watchErrors(b, errors);
-  await b.goto(baseUrl);
+  await b.goto(boardUrl());
   await ready(b);
   const notice = b.locator('.qwb-tab-notice');
   await notice.waitFor({ state: 'visible' });
@@ -1949,7 +1991,7 @@ test('phone 320x568: every export-bar control is inside the viewport', async ({ 
   const vw = 320;
   const vh = 568;
   await useTool(page, 'r', 'rect');
-  await drag(page, 60, 150, 220, 300);
+  await drag(page, 80, 180, 220, 300);
   await waitCount(page, 1);
   await page.locator('.export-btn').tap();
   await page.waitForFunction(() => window.__quickwb.store.mode === 'export');
@@ -2437,7 +2479,7 @@ async function saveKey(page, apiKey = SOLVE_KEY) {
 const graphSizes = (page) =>
   page.evaluate(async () => {
     const m = await import('/src/solve/layout.ts');
-    return { GRAPH_W_PX: m.GRAPH_W_PX, GRAPH_H_PX: m.GRAPH_H_PX, AXIS_OVERHANG_PX: m.AXIS_OVERHANG_PX };
+    return { GRAPH_W_PX: m.GRAPH_W_PX, GRAPH_H_PX: m.GRAPH_H_PX };
   });
 
 /** Width and height from a PNG's IHDR chunk. */
@@ -2591,7 +2633,8 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.required, ['problem', 'answer', 'solution', 'graphs', 'diagrams']);
   assert.deepEqual(Object.keys(schema.properties), schema.required);
-  for (const absent of ['thinking', 'temperature', 'top_p', 'top_k', 'tools', 'tool_choice']) {
+  assert.deepEqual(body.thinking, { type: 'adaptive', display: 'summarized' }, 'adaptive thinking, summarized for the side panel');
+  for (const absent of ['temperature', 'top_p', 'top_k', 'tools', 'tool_choice']) {
     assert.ok(!(absent in body), `no ${absent} in the request`);
   }
   assert.equal(body.messages.length, 1);
@@ -2621,7 +2664,10 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.deepEqual((await selection(page)).sort(), answer.map((e) => e.id).sort(), 'the answer is selected');
   assert.equal(await tool(page), 'select');
   assert.equal(await solveState(page), null, 'highlight gone');
-  assert.equal(await page.locator('.solve-bar').isVisible(), false, 'chip gone');
+  // The highlight's chip is gone; all that stays is the way to read this solve's thinking.
+  await page.locator('.solve-chip').getByRole('button', { name: 'Show thinking' }).waitFor();
+  assert.equal(await page.locator('.solve-chip .solve-text').isVisible(), false, 'no progress text');
+  assert.equal(await page.locator('.solve-chip').getByRole('button', { name: 'Cancel' }).isVisible(), false);
   const block = await boundsOf(page, answer.map((e) => e.id));
   const asked = await boundsOf(page, ids);
   assert.ok(!rectsTouch(block, region) && !rectsTouch(block, asked), 'the answer does not cover the question');
@@ -2669,7 +2715,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.equal(await count(page), after.length + 3);
 });
 
-test('solve result with a graph and a diagram becomes paths, lines, shapes and text inside the plot area', async ({ page }) => {
+test('solve result with a graph and a diagram becomes an interactive graph element and diagram shapes', async ({ page }) => {
   const api = await mockClaude(page, { result: GRAPH_ANSWER });
   await giveKey(page);
   const q = await typeText(page, 420, 130, 'graph y = x^2 - 4 and x^2 + y^2 = 9');
@@ -2677,55 +2723,73 @@ test('solve result with a graph and a diagram becomes paths, lines, shapes and t
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
   const answer = (await els(page)).slice(1);
-  assert.ok(answer.every(finiteEl), 'finite geometry');
+  assert.ok(answer.every(finiteBox), 'finite geometry');
   assert.ok(answer.every((e) => e.rotation === 0 && e.w >= 0 && e.h >= 0));
   const types = new Set(answer.map((e) => e.type));
-  for (const t of ['path', 'line', 'rect', 'ellipse', 'diamond', 'text']) assert.ok(types.has(t), `${t} elements were created`);
+  for (const t of ['graph', 'line', 'rect', 'ellipse', 'diamond', 'text']) assert.ok(types.has(t), `${t} elements were created`);
 
-  // The plot area, from the axes: they are the 1.5 px arrows; the x axis is the flat one.
-  const { GRAPH_W_PX, GRAPH_H_PX, AXIS_OVERHANG_PX } = await graphSizes(page);
-  const axes = answer.filter((e) => e.type === 'line' && e.style.arrowEnd === 'arrow' && e.style.strokeWidth === 1.5);
-  assert.equal(axes.length, 2, 'two axes');
-  const xAxis = axes.find((e) => e.h < 1);
-  const yAxis = axes.find((e) => e.w < 1);
-  approx(xAxis.w, GRAPH_W_PX + AXIS_OVERHANG_PX, 0.5, 'x axis length');
-  approx(yAxis.h, GRAPH_H_PX + AXIS_OVERHANG_PX, 0.5, 'y axis length');
-  const plot = { x: xAxis.x, y: yAxis.y + AXIS_OVERHANG_PX, w: GRAPH_W_PX, h: GRAPH_H_PX };
-  // The window is -7..7 by -5..5, so the axes cross in the middle of the plot.
-  approx(yAxis.x, plot.x + plot.w / 2, 0.5, 'y axis at x = 0');
-  approx(xAxis.y, plot.y + plot.h / 2, 0.5, 'x axis at y = 0');
+  const graphs = answer.filter((e) => e.type === 'graph');
+  assert.equal(graphs.length, 1, 'one graph element for the graph');
+  const [graph] = graphs;
+  const { GRAPH_W_PX, GRAPH_H_PX } = await graphSizes(page);
+  approx(graph.w, GRAPH_W_PX, 0.5, 'graph width');
+  approx(graph.h, GRAPH_H_PX, 0.5, 'graph height');
+  assert.equal(graph.title, 'Parabola and circle');
+  assert.deepEqual([graph.xLabel, graph.yLabel], ['x', 'y']);
+  assert.deepEqual([graph.window.xMin, graph.window.xMax, graph.window.yMin, graph.window.yMax], [-7, 7, -5, 5]);
+  assert.deepEqual(
+    graph.curves.map((c) => [c.kind, c.expr, c.color, c.dashed]),
+    [
+      ['function', 'x^2 - 4', '#1971c2', false],
+      ['implicit', 'x^2 + y^2 = 9', '#e03131', false],
+      ['parametric', '2cos(t)', '#2f9e44', false],
+      ['polar', '1 + cos(t)', '#9c36b5', false],
+      ['function_of_y', '5', '#868e96', true],
+      ['function', 'tan(x)', '#f08c00', false],
+    ],
+  );
+  assert.deepEqual(graph.points.map((p) => [p.x, p.y, p.label]), [[-2, 0, '(−2, 0)'], [2, 0, '(2, 0)'], [0, -4, 'vertex (0, −4)']]);
 
-  const paths = answer.filter((e) => e.type === 'path');
-  assert.ok(paths.length >= 6, `a path per curve piece: ${paths.length}`);
-  for (const p of paths) {
-    assert.equal(p.highlighter, false);
-    assert.ok(p.points.length >= 4 && p.points.every(Number.isFinite), 'curve points');
-    assert.ok(
-      p.x >= plot.x - 1 && p.y >= plot.y - 1 && p.x + p.w <= plot.x + plot.w + 1 && p.y + p.h <= plot.y + plot.h + 1,
-      `curve inside the plot area: ${JSON.stringify({ x: p.x, y: p.y, w: p.w, h: p.h })} vs ${JSON.stringify(plot)}`,
-    );
-  }
+  // What the graph draws, by the app's own modules: polylines in graph units, and the plot area.
+  const drawn = await page.evaluate(async (id) => {
+    const { graphScene } = await import('/src/graph/scene.ts');
+    const { designSize, layout2D } = await import('/src/graph/view.ts');
+    const el = window.__quickwb.store.elements.find((e) => e.id === id);
+    const scene = graphScene(el);
+    const size = designSize(el);
+    const { plot } = layout2D(size, el.title !== '', scene.win);
+    return { mode: scene.mode, series: scene.series.map((s) => ({ color: s.color, lines: s.lines })), plot: { w: plot.w, h: plot.h }, size };
+  }, graph.id);
+  assert.equal(drawn.mode, '2d');
+  assert.equal(drawn.series.length, 6, 'every curve is drawn');
+  const bounds = (color) => {
+    const pts = drawn.series.find((s) => s.color === color).lines.flat();
+    assert.ok(pts.length >= 2 && pts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)), `curve points (${color})`);
+    assert.ok(pts.every((p) => p.x >= -7.001 && p.x <= 7.001 && p.y >= -5.001 && p.y <= 5.001), `curve inside the window (${color})`);
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  };
   // y = x² − 4 on this window: from the top edge down to the vertex at (0, −4).
-  const parabola = paths.find((p) => p.style.stroke === '#1971c2');
-  approx(parabola.y, plot.y, 1.5, 'parabola reaches the top of the window');
-  approx(parabola.y + parabola.h, plot.y + (9 / 10) * plot.h, 1.5, 'parabola vertex at y = -4');
-  approx(parabola.x + parabola.w / 2, plot.x + plot.w / 2, 1.5, 'parabola is centred on the y axis');
-  // The circle of radius 3 is drawn to scale in both directions.
-  const circle = paths.filter((p) => p.style.stroke === '#e03131');
-  const cb = await boundsOf(page, circle.map((p) => p.id));
-  approx(cb.w, (6 / 14) * plot.w, 6, 'circle width');
-  approx(cb.h, (6 / 10) * plot.h, 6, 'circle height');
-  // x = 5, dashed and grey; tan x is cut at its poles into several pieces.
-  const vertical = paths.find((p) => p.style.dash === 'dashed');
-  assert.ok(vertical && vertical.w < 1, 'the vertical line x = 5');
-  approx(vertical.x, plot.x + (12 / 14) * plot.w, 1.5, 'x = 5');
-  assert.ok(paths.filter((p) => p.style.stroke === '#f08c00').length >= 4, 'tan x is split at its asymptotes');
-  // Marked points: three dots with their labels.
+  const parabola = bounds('#1971c2');
+  approx(parabola.y1, 5, 0.05, 'parabola reaches the top of the window');
+  approx(parabola.y0, -4, 0.02, 'parabola vertex at y = -4');
+  approx((parabola.x0 + parabola.x1) / 2, 0, 0.05, 'parabola is centred on the y axis');
+  // The circle of radius 3, drawn to scale: a unit is about as long on both axes.
+  const circle = bounds('#e03131');
+  approx(circle.x1 - circle.x0, 6, 0.1, 'circle width');
+  approx(circle.y1 - circle.y0, 6, 0.1, 'circle height');
+  approx(drawn.plot.w / 14 / (drawn.plot.h / 10), 1, 0.12, 'the circle is round on screen');
+  const vertical = bounds('#868e96');
+  approx(vertical.x0, 5, 1e-6, 'x = 5');
+  approx(vertical.x1, 5, 1e-6, 'x = 5');
+  assert.ok(drawn.series.find((s) => s.color === '#f08c00').lines.length >= 4, 'tan x is split at its asymptotes');
+
+  // The diagram's dot, and its texts.
   const dots = answer.filter((e) => e.type === 'ellipse' && e.w < 10 && e.style.fill !== 'transparent');
-  assert.ok(dots.length >= 4, `dots for the points and the diagram: ${dots.length}`);
+  assert.equal(dots.length, 1, 'the dot of the diagram');
   const texts = answer.filter((e) => e.type === 'text').map((e) => e.text);
-  const labels = ['(−2, 0)', '(2, 0)', 'vertex (0, −4)', 'Parabola and circle', 'x', 'y', '— y = x² − 4', '— x² + y² = 9', 'Block on a table', 'mg', 'N', '2 m', 'centre', 'μ = 0.2'];
-  for (const label of labels) {
+  for (const label of ['Block on a table', 'mg', 'N', '2 m', 'centre', 'μ = 0.2']) {
     assert.ok(texts.includes(label), `label "${label}"; got ${JSON.stringify(texts)}`);
   }
   // The diagram: a tinted block, arrows with heads, a dashed double arrow.
@@ -2745,6 +2809,21 @@ test('solve result with a graph and a diagram becomes paths, lines, shapes and t
   await page.mouse.move(1400, 880);
   await page.screenshot({ path: path.join(OUT, 'solve-graph-diagram.png') });
 
+  // And it is really painted: the colour of the parabola and of the circle shows inside the element.
+  const corner = await toScreen(page, graph.x, graph.y);
+  const z = (await cam(page)).z;
+  const shot = await decodePng(page, await page.screenshot({ clip: { x: Math.round(corner.x), y: Math.round(corner.y), width: Math.floor(graph.w * z), height: Math.floor(graph.h * z) } }));
+  let blue = 0;
+  let red = 0;
+  for (let y = 0; y < shot.height; y++) {
+    for (let x = 0; x < shot.width; x++) {
+      if (nearColor(shot.px(x, y), [0x19, 0x71, 0xc2], 40)) blue++;
+      if (nearColor(shot.px(x, y), [0xe0, 0x31, 0x31], 40)) red++;
+    }
+  }
+  assert.ok(blue > 50 && red > 50, `the curves are painted (${blue} blue, ${red} red pixels)`);
+
+
   // A curve that cannot be drawn is named in a toast; the rest of the answer still arrives.
   const n = await count(page);
   api.reply = {
@@ -2754,8 +2833,9 @@ test('solve result with a graph and a diagram becomes paths, lines, shapes and t
   await toast(page, 'Could not graph "y = foo(x)"');
   await waitSolveIdle(page);
   const second = (await els(page)).slice(n);
-  assert.ok(second.length > 10 && second.every(finiteEl), 'the answer was still drawn');
-  assert.equal(second.filter((e) => e.type === 'path').length, 1, 'the good curve');
+  assert.ok(second.length >= 3 && second.every(finiteBox), 'the answer was still drawn');
+  const [redrawn] = second.filter((e) => e.type === 'graph');
+  assert.deepEqual(redrawn.curves.map((c) => c.expr), ['x^2 - 4'], 'the good curve');
 });
 
 test('solve working state: progress chip with Cancel; cancelling aborts; drawing meanwhile still works', async ({ page }) => {
@@ -2827,7 +2907,12 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   assert.deepEqual(list.map((e) => e.type), ['text', 'path', 'path', 'text', 'text', 'text']);
   assert.equal(await tool(page), 'pen', 'the pen stays');
   assert.deepEqual(await selection(page), [], 'nothing gets selected under the pen');
-  assert.equal(await chip.isVisible(), false);
+  // Nothing left of the solve but the way to read (or dismiss) its thinking.
+  await chip.getByRole('button', { name: 'Show thinking' }).waitFor();
+  assert.equal(await chip.locator('.solve-text').isVisible(), false);
+  assert.equal(await cancel.isVisible(), false);
+  await chip.getByRole('button', { name: 'Dismiss thinking' }).click();
+  await chip.waitFor({ state: 'hidden' });
   approx(list[2].w, 200, 6, 'the stroke drawn across the arrival is whole');
   // The answer is its own undo step, after the stroke.
   await key(page, 'ControlOrMeta+z');
@@ -3001,7 +3086,8 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   const bar = await toolbar.boundingBox();
   // Every tool button, Solve included, is on screen without scrolling the toolbar.
   const buttons = toolbar.locator('.toolbar-scroll > .icon-btn:visible');
-  assert.equal(await buttons.count(), 11);
+  // 11 as before, and Insert graph.
+  assert.equal(await buttons.count(), 12);
   for (const b of await buttons.all()) {
     const bb = await b.boundingBox();
     assert.ok(bb.x >= bar.x - 0.5 && bb.x + bb.width <= bar.x + bar.width + 0.5, `${await b.getAttribute('aria-label')} inside the toolbar`);
@@ -3039,7 +3125,8 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   }
 
   const release = api.hold();
-  await swipe(60, 150, 310, 260);
+  // From right of the Home / save-status card, which covers the left edge up there.
+  await swipe(80, 170, 310, 260);
   const dlg = settingsDialog(page);
   await dlg.waitFor();
   const db = await dlg.boundingBox();
@@ -3077,7 +3164,7 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
     },
   });
   await giveKey(page);
-  const { GRAPH_W_PX, AXIS_OVERHANG_PX } = await graphSizes(page);
+  const { GRAPH_W_PX, GRAPH_H_PX } = await graphSizes(page);
   for (const z of [1e-6, 1e6]) {
     await key(page, 'ControlOrMeta+a');
     await key(page, 'Delete');
@@ -3108,8 +3195,8 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
     assert.ok(api.requests[sent].body.messages[0].content[1].text.includes('2x + 3 = 11'));
 
     const answer = (await els(page)).slice(2);
-    assert.ok(answer.length > 15, `answer elements at ${z}: ${answer.length}`);
-    assert.ok(answer.every(finiteEl), `finite geometry at ${z}`);
+    assert.deepEqual(answer.map((e) => e.type), ['text', 'text', 'text', 'graph'], `answer elements at ${z}`);
+    assert.ok(answer.every(finiteBox), `finite geometry at ${z}`);
     assert.ok(answer.every((e) => e.w >= 0 && e.h >= 0));
     const c = await cam(page);
     assert.ok([c.x, c.y, c.z].every(Number.isFinite) && c.z > 0, 'finite camera');
@@ -3118,12 +3205,22 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
     assert.ok(block.w * z > 300 && block.w * z < 700, `block width on screen at ${z}: ${block.w * z}`);
     assert.ok(block.h * z > 300 && block.h * z < 900, `block height on screen at ${z}: ${block.h * z}`);
     approx(answer.find((e) => e.text === 'Answer: x = 4').style.fontSize * z, 22, 0.01, `answer font size at ${z}`);
-    const xAxis = answer.find((e) => e.type === 'line' && e.style.arrowEnd === 'arrow' && e.h * z < 1);
-    approx(xAxis.w * z, GRAPH_W_PX + AXIS_OVERHANG_PX, 0.5, `graph width at ${z}`);
-    approx(xAxis.style.strokeWidth * z, 1.5, 0.001, `axis stroke at ${z}`);
-    const line = answer.find((e) => e.type === 'path' && e.style.stroke === '#1971c2');
-    approx(line.style.strokeWidth * z, 2.5, 0.001, `curve stroke at ${z}`);
-    assert.ok(line.w * z > 100 && line.h * z > 100, `the curve has its size at ${z}`);
+    const graph = answer.find((e) => e.type === 'graph');
+    approx(graph.w * z, GRAPH_W_PX, 0.5, `graph width at ${z}`);
+    approx(graph.h * z, GRAPH_H_PX, 0.5, `graph height at ${z}`);
+    approx(graph.style.fontSize * z, 13, 0.001, `graph text size at ${z}`);
+    assert.deepEqual(graph.curves.map((c) => c.expr), ['2x + 3', '11'], `curves at ${z}`);
+    // The curve is painted at its size whatever the zoom: its blue shows over much of the plot.
+    await key(page, 'Escape');
+    await page.mouse.move(1400, 880);
+    await page.waitForTimeout(150);
+    const at = await toScreen(page, graph.x, graph.y);
+    const size2 = (await cam(page)).z;
+    const plot = await decodePng(page, await page.screenshot({ clip: { x: Math.round(at.x), y: Math.round(at.y), width: Math.floor(graph.w * size2), height: Math.floor(graph.h * size2) } }));
+    const blue = [];
+    for (let y = 0; y < plot.height; y++) for (let x = 0; x < plot.width; x++) if (nearColor(plot.px(x, y), [0x19, 0x71, 0xc2], 40)) blue.push([x, y]);
+    const span = (i) => Math.max(...blue.map((p) => p[i])) - Math.min(...blue.map((p) => p[i]));
+    assert.ok(blue.length > 50 && span(0) > 100 && span(1) > 100, `the curve has its size at ${z}: ${blue.length} px`);
     const gap = (block.y - (region.y + region.h)) * z;
     assert.ok(gap > 10 && gap < 60, `gap below the highlight at ${z}: ${gap}`);
     // And it is drawn: ink under the answer text.
@@ -3141,6 +3238,527 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
 });
 
 // ==================================================================== runner
+// ------------------------------------------------ home, boards, wheel, PDF, math, graphs, keys, asking
+
+const viewIs = (page, view) => page.waitForFunction((v) => document.documentElement.dataset.ready === 'true' && document.documentElement.dataset.view === v, view);
+const cards = (page) => page.locator('.qwb-home-card .qwb-home-name').allTextContents();
+const card = (page, name) => page.locator('.qwb-home-card', { has: page.locator('.qwb-home-name', { hasText: name }) });
+const savedHere = (page) => page.locator('.qwb-local-status[data-status="saved"]').waitFor();
+/** Do what leaves the view and wait for the fresh page. */
+async function navigate(page, action, view) {
+  await page.evaluate(() => (window.__before = true));
+  await action();
+  await page.waitForFunction((v) => !window.__before && document.documentElement.dataset.ready === 'true' && document.documentElement.dataset.view === v, view, { timeout: 30000 });
+  if (view === 'board') await ready(page);
+}
+const goHome = (page) => navigate(page, () => page.getByRole('button', { name: 'All boards' }).click(), 'home');
+const openCard = (page, name) => navigate(page, () => card(page, name).locator('.qwb-home-open').click(), 'board');
+/** Pixels of the whole thumbnail that are not the paper. */
+const inked = (locator) =>
+  locator.evaluate((canvas) => {
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] + data[i + 1] + data[i + 2] < 450) n++;
+    return n;
+  });
+
+test('first visit: signing in is offered once, on the home page, and can be declined', async ({ page, ctx }) => {
+  await viewIs(page, 'home');
+  assert.equal(await page.locator('h1').textContent(), 'Your boards', 'the home page is the default view');
+  const dlg = page.locator('.qwb-auth-dialog');
+  await dlg.waitFor();
+  await dlg.getByText('Sign in to keep your boards on this server').waitFor();
+  await dlg.getByRole('button', { name: 'Continue without signing in' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => localStorage.getItem('quickwb.signin-prompted')), '1');
+
+  await page.reload();
+  await viewIs(page, 'home');
+  await page.waitForTimeout(500);
+  assert.equal(await dlg.count(), 0, 'not again after a reload');
+  const other = await ctx.newPage();
+  await other.goto(`${baseUrl}#board`);
+  await ready(other);
+  await other.waitForTimeout(500);
+  assert.equal(await other.locator('.qwb-auth-dialog').count(), 0, 'nor in another tab, on a board');
+  await other.close();
+
+  // Signing in is still there to ask for.
+  await page.locator('.qwb-home-signin').click();
+  await dlg.waitFor();
+  assert.equal(await dlg.getByRole('button', { name: 'Continue without signing in' }).count(), 0);
+  await key(page, 'Escape');
+  await dlg.waitFor({ state: 'detached' });
+}, { firstVisit: true });
+
+test('home page: every board with a thumbnail; new, open, rename, delete, import and the back button', async ({ page }) => {
+  await drawRect(page, 500, 300, 800, 500);
+  await savedHere(page);
+  await goHome(page);
+  assert.equal(await page.evaluate(() => location.hash), '#home');
+  assert.deepEqual(await cards(page), ['My board']);
+  assert.equal(await page.locator('.qwb-home-where').textContent(), 'Saved in this browser.');
+  const thumb = card(page, 'My board').locator('.qwb-home-thumb');
+  await page.locator('.qwb-home-thumb[data-state="ready"]').waitFor();
+  assert.ok((await inked(thumb)) > 20, 'the thumbnail shows the rectangle');
+
+  // A new board is empty and its own.
+  await navigate(page, () => page.locator('.qwb-home-new').click(), 'board');
+  assert.equal(await count(page), 0);
+  assert.equal(await page.locator('.qwb-board-title').textContent(), 'Untitled board');
+  await drawRect(page, 500, 300, 700, 500, 'o', 'ellipse');
+  await savedHere(page);
+  await navigate(page, () => menu(page, /Home/), 'home');
+  assert.deepEqual(await cards(page), ['Untitled board', 'My board'], 'newest first');
+
+  await page.getByRole('button', { name: 'Rename Untitled board' }).click();
+  await page.getByLabel('Board name').fill('Physics');
+  await key(page, 'Enter');
+  await card(page, 'Physics').waitFor();
+  await page.reload();
+  await viewIs(page, 'home');
+  await card(page, 'My board').waitFor();
+  assert.deepEqual(await cards(page), ['Physics', 'My board'], 'the name is kept');
+
+  await openCard(page, 'My board');
+  assert.deepEqual((await els(page)).map((e) => e.type), ['rect']);
+  await navigate(page, () => page.goBack(), 'home');
+  await openCard(page, 'Physics');
+  assert.deepEqual((await els(page)).map((e) => e.type), ['ellipse']);
+  assert.equal(await page.locator('.qwb-board-title').textContent(), 'Physics');
+  const saved = await download(page, () => menu(page, 'Save to file'));
+  await goHome(page);
+
+  // Delete: asks, Cancel keeps it.
+  await page.getByRole('button', { name: 'Delete Physics' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete this board?' });
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await confirm.waitFor({ state: 'detached' });
+  assert.deepEqual((await cards(page)).sort(), ['My board', 'Physics']);
+  await card(page, 'Physics').locator('.qwb-home-open').focus();
+  await key(page, 'Delete');
+  await confirm.getByRole('button', { name: 'Delete board' }).click();
+  await card(page, 'Physics').waitFor({ state: 'detached' });
+  assert.deepEqual(await cards(page), ['My board']);
+
+  // A saved file comes back as a new board; the others stay.
+  const file = path.join(OUT, 'Imported physics.qwb');
+  await writeFile(file, saved.bytes);
+  await chooseFiles(page, () => page.locator('.qwb-home-import').click(), [file]);
+  await card(page, 'Imported physics').waitFor();
+  assert.deepEqual(await cards(page), ['Imported physics', 'My board']);
+  await openCard(page, 'Imported physics');
+  assert.deepEqual((await els(page)).map((e) => e.type), ['ellipse']);
+  await goHome(page);
+  await openCard(page, 'My board');
+  assert.deepEqual((await els(page)).map((e) => e.type), ['rect'], 'the first board is as it was');
+});
+
+test('resume: the site opens on the board that was open when the tab closed, else on the home page', async ({ page, ctx, errors }) => {
+  await goHome(page);
+  await navigate(page, () => page.locator('.qwb-home-new').click(), 'board');
+  await drawRect(page, 500, 300, 700, 500, 'o', 'ellipse');
+  await savedHere(page);
+  const hash = await page.evaluate(() => location.hash);
+  assert.match(hash, /^#board\/[A-Za-z0-9_-]+$/);
+  await page.close();
+
+  const again = await ctx.newPage();
+  watchErrors(again, errors);
+  await again.goto(baseUrl);
+  await ready(again);
+  assert.equal(await again.evaluate(() => location.hash), hash, 'the same board');
+  assert.deepEqual((await els(again)).map((e) => e.type), ['ellipse']);
+  await goHome(again);
+  await again.close();
+
+  const third = await ctx.newPage();
+  watchErrors(third, errors);
+  await third.goto(baseUrl);
+  await viewIs(third, 'home');
+  assert.equal(await third.locator('.qwb-home-card').count(), 2);
+  await third.close();
+});
+
+test('wheel: a mouse wheel zooms at the pointer; Shift pans sideways; Menu > Scroll wheel can make it pan', async ({ page }) => {
+  await page.mouse.move(900, 600);
+  const under = async () => {
+    const c = await cam(page);
+    return { x: c.x + 900 / c.z, y: c.y + 600 / c.z, z: c.z };
+  };
+  const before = await under();
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => window.__quickwb.store.camera.z > 1);
+  const after = await under();
+  approx(after.x, before.x, 0.5, 'the point under the pointer stays (x)');
+  approx(after.y, before.y, 0.5, 'the point under the pointer stays (y)');
+  await page.waitForTimeout(250);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => Math.abs(window.__quickwb.store.camera.z - 1) < 0.01);
+
+  await page.waitForTimeout(250);
+  const flat = await cam(page);
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up('Shift');
+  await page.waitForFunction((x) => window.__quickwb.store.camera.x > x + 50, flat.x);
+  assert.equal((await cam(page)).z, flat.z);
+
+  await page.locator('.menu-btn').click();
+  await page.getByRole('menuitem', { name: /Scroll wheel/ }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Always pans' }).or(page.getByRole('menuitemradio', { name: 'Always pans' })).or(page.getByRole('menuitem', { name: 'Always pans' })).click();
+  await page.mouse.move(900, 600);
+  const panned = await cam(page);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction((y) => window.__quickwb.store.camera.y > y + 50, panned.y);
+  assert.equal((await cam(page)).z, panned.z, 'no zoom');
+  await reload(page);
+  await page.mouse.move(900, 600);
+  const kept = await cam(page);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction((y) => window.__quickwb.store.camera.y > y + 50, kept.y);
+  assert.equal((await cam(page)).z, kept.z, 'the setting is remembered');
+});
+
+/** A PDF of `n` letter pages: "Original page k" as real text, and a black block at x 100..300 pt, 100..200 pt from the top. */
+async function pagesPdf(n) {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let k = 1; k <= n; k++) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`Original page ${k}`, { x: 100, y: 732, size: 24, font });
+    p.drawRectangle({ x: 100, y: 592, width: 200, height: 100, color: rgb(0, 0, 0) });
+  }
+  return Buffer.from(await doc.save());
+}
+
+/** Import a PDF and wait until its first page is painted. */
+async function importPages(page, n) {
+  await chooseFiles(page, () => key(page, 'i'), [{ name: 'notes.pdf', mimeType: 'application/pdf', buffer: await pagesPdf(n) }]);
+  await waitCount(page, n);
+  await key(page, 'Escape');
+  return els(page);
+}
+
+/** The colour on screen at a world point. */
+async function pixelAt(page, x, y) {
+  const p = await toScreen(page, x, y);
+  const shot = await decodePng(page, await page.screenshot({ clip: { x: Math.round(p.x) - 1, y: Math.round(p.y) - 1, width: 3, height: 3 } }));
+  return shot.px(1, 1);
+}
+
+test('PDF: a mouse wheel scrolls down the pages and stops at the end; off the document it zooms', async ({ page }) => {
+  const pages = await importPages(page, 3);
+  assert.deepEqual(pages.map((e) => [e.type, e.page]), [['image', 1], ['image', 2], ['image', 3]]);
+  assert.equal(new Set(pages.map((e) => e.assetId)).size, 1, 'the original file is kept once');
+  const z = (await cam(page)).z;
+  const first = await toScreen(page, pages[0].x + pages[0].w / 2, pages[0].y);
+  assert.ok(first.y > 0 && first.y < 300, `the first page is shown from its top: ${first.y}`);
+
+  await page.mouse.move(720, 500);
+  const start = (await cam(page)).y;
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction((y) => window.__quickwb.store.camera.y > y, start);
+  approx(((await cam(page)).y - start) * z, 100, 1, 'scrolled by the wheel');
+  assert.equal((await cam(page)).z, z, 'not zoomed');
+  for (let i = 0; i < 80; i++) await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(150);
+  const bottom = await cam(page);
+  assert.equal(bottom.z, z, 'still not zoomed');
+  const end = await toScreen(page, pages[2].x, pages[2].y + pages[2].h);
+  assert.ok(end.y >= 500 && end.y <= 503, `stops at the end of the last page under the pointer: ${end.y}`);
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction((y) => window.__quickwb.store.camera.y < y, bottom.y);
+  assert.equal((await cam(page)).z, z, 'and back up');
+
+  // Beside the document the wheel zooms.
+  await page.mouse.move(60, 500);
+  await page.waitForTimeout(1100);
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction((v) => window.__quickwb.store.camera.z > v, z);
+});
+
+test('PDF: pages are sharp when magnified', async ({ page }) => {
+  const [p1] = await importPages(page, 1);
+  const k = p1.w / 612; // world units per point
+  // Look at the right edge of the black block, magnified.
+  const zoom = 12 / k;
+  await page.evaluate(([x, y, z]) => window.__quickwb.store.setCamera({ x: x - 720 / z, y: y - 450 / z, z }), [p1.x + 300 * k, p1.y + 150 * k, zoom]);
+  await page.mouse.move(1400, 880);
+  const soft = async () => {
+    const shot = await decodePng(page, await page.screenshot({ clip: { x: 690, y: 450, width: 60, height: 1 } }));
+    const row = Array.from({ length: shot.width }, (_, x) => shot.px(x, 0)[0]);
+    return { dark: row.filter((v) => v < 40).length, light: row.filter((v) => v > 215).length, between: row.filter((v) => v >= 40 && v <= 215).length };
+  };
+  let seen;
+  await until(async () => {
+    seen = await soft();
+    return seen.dark > 20 && seen.light > 20 && seen.between <= 2;
+  }).catch(() => assert.fail(`a sharp edge: ${JSON.stringify(seen)}`));
+});
+
+test('PDF: Export with a page selected downloads the original pages with the annotations on them', async ({ page }) => {
+  const pages = await importPages(page, 3);
+  const k = pages[0].w / 612;
+  // A red rectangle on page 1, right of the black block; nothing on the other pages.
+  const a = await toScreen(page, pages[0].x + 360 * k, pages[0].y + 120 * k);
+  const b = await toScreen(page, pages[0].x + 460 * k, pages[0].y + 180 * k);
+  await drawRect(page, a.x, a.y, b.x, b.y);
+  await page.evaluate(() => {
+    const s = window.__quickwb.store;
+    const rect = s.elements.at(-1);
+    s.updateElements([{ ...rect, style: { ...rect.style, stroke: '#e03131', fill: '#e03131', fillStyle: 'solid' } }]);
+    s.commit();
+  });
+  await key(page, 'v');
+  await key(page, 'Escape');
+  const text = await toScreen(page, pages[0].x + 100 * k, pages[0].y + 400 * k);
+  await page.mouse.click(text.x, text.y);
+  assert.deepEqual(await selection(page), [pages[0].id], 'the page is selected');
+  const out = await download(page, () => page.locator('.export-btn').click());
+  assert.match(out.name, /\.pdf$/);
+
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: out.bytes.slice(), verbosity: 0 });
+  const doc = await task.promise;
+  assert.equal(doc.numPages, 3, 'every original page');
+  const stamps = [];
+  for (let n = 1; n <= 3; n++) {
+    const p = await doc.getPage(n);
+    assert.deepEqual(p.view, [0, 0, 612, 792], 'original page size');
+    const words = (await p.getTextContent()).items.map((i) => i.str).join('');
+    assert.equal(words, `Original page ${n}`, 'the original text is still text');
+    stamps.push((await p.getOperatorList()).fnArray.filter((f) => f === pdfjs.OPS.paintImageXObject).length);
+  }
+  await task.destroy();
+  assert.ok(stamps[0] >= 1 && stamps[1] === 0 && stamps[2] === 0, `annotations on page 1 only: ${stamps}`);
+  // Where the annotation landed, rendered by the app's PDF renderer.
+  const painted = await page.evaluate(async (b64) => {
+    const { openPdf } = await import('/src/pdf/pdfjs.ts');
+    const source = await openPdf(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'application/pdf' }));
+    const canvas = await source.render(1, 1, 0, 0, 612, 792);
+    const g = canvas.getContext('2d');
+    const at = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
+    const result = { annotation: at(410, 150), block: at(200, 150), blank: at(410, 300) };
+    await source.destroy();
+    return result;
+  }, Buffer.from(out.bytes).toString('base64'));
+  assert.ok(nearColor(painted.annotation, [0xe0, 0x31, 0x31], 12), `red where it was drawn: ${painted.annotation}`);
+  assert.ok(dark(painted.block), `the original block: ${painted.block}`);
+  assert.ok(nearColor(painted.blank, [255, 255, 255], 3), `blank elsewhere: ${painted.blank}`);
+});
+
+test('LaTeX in text: typeset on the board, the source in the editor, kept over a reload', async ({ page }) => {
+  const source = '$\\frac{1111}{2222}$';
+  const el = await typeText(page, 500, 300, source);
+  assert.equal(el.text, source, 'the element keeps the source');
+  // Typeset: not much wider than its digits (the source is far longer), and higher than a line.
+  const plain = await typeText(page, 500, 600, '1111');
+  await page.waitForFunction(([id, h]) => window.__quickwb.store.getElement(id).h > h * 1.05, [el.id, plain.h]);
+  const typeset = (await els(page)).find((e) => e.id === el.id);
+  assert.ok(typeset.w < plain.w * 1.6, `typeset width ${typeset.w} vs ${plain.w}`);
+  await key(page, 'Escape');
+  await page.mouse.move(1400, 880);
+  /** Longest run of dark pixels in any row of the element: the fraction bar. */
+  const bar = async () => {
+    const at = await toScreen(page, typeset.x, typeset.y);
+    const z = (await cam(page)).z;
+    const shot = await decodePng(page, await page.screenshot({ clip: { x: Math.floor(at.x), y: Math.floor(at.y), width: Math.ceil(typeset.w * z), height: Math.ceil(typeset.h * z) } }));
+    let best = 0;
+    for (let y = 0; y < shot.height; y++) {
+      let run = 0;
+      for (let x = 0; x < shot.width; x++) {
+        const p = shot.px(x, y);
+        run = p[0] + p[1] + p[2] < 450 ? run + 1 : 0;
+        best = Math.max(best, run);
+      }
+    }
+    return { best, width: shot.width };
+  };
+  await until(async () => {
+    const r = await bar();
+    return r.best > r.width * 0.7;
+  });
+
+  const at = await toScreen(page, typeset.x + typeset.w / 2, typeset.y + typeset.h / 2);
+  await page.mouse.dblclick(at.x, at.y);
+  await waitEditing(page);
+  assert.equal(await page.locator('textarea.text-editor-input').inputValue(), source);
+  await key(page, 'Escape');
+  await reload(page);
+  const after = (await els(page)).find((e) => e.id === el.id);
+  assert.equal(after.text, source);
+  approx(after.h, typeset.h, 1, 'typeset after a reload too');
+});
+
+test('graph: G inserts an interactive graph; the slider and the expression redraw it, also in 3D', async ({ page }) => {
+  await key(page, 'g');
+  await waitCount(page, 1);
+  const [graph] = await els(page);
+  assert.equal(graph.type, 'graph');
+  assert.deepEqual(await selection(page), [graph.id]);
+  const panel = page.locator('#graph-panel');
+  await panel.waitFor({ state: 'visible' });
+  assert.equal(await panel.getByRole('textbox', { name: 'Expression 1' }).inputValue(), 'y = a x^2');
+  const one = async () => (await els(page))[0];
+  /** Mean screen height of the curve's blue, relative to the middle of the graph (positive = below). */
+  const curveSide = async () => {
+    const g = await one();
+    const at = await toScreen(page, g.x, g.y);
+    const z = (await cam(page)).z;
+    const shot = await decodePng(page, await page.screenshot({ clip: { x: Math.round(at.x), y: Math.round(at.y), width: Math.floor(g.w * z), height: Math.floor(g.h * z) } }));
+    let sum = 0;
+    let n = 0;
+    // The middle of the plot, clear of the selection handles and the legend.
+    for (let y = 30; y < shot.height - 10; y++) {
+      for (let x = Math.floor(shot.width * 0.4); x < shot.width * 0.6; x++) {
+        if (nearColor(shot.px(x, y), [0x1c, 0x7e, 0xd6], 45)) {
+          sum += y - shot.height / 2;
+          n++;
+        }
+      }
+    }
+    return n > 10 ? sum / n : NaN;
+  };
+  const slider = panel.locator('input[type="range"][aria-label="a"]');
+  assert.ok((await curveSide()) < 0, 'a x^2 with a = 1 opens upwards');
+  await slider.fill('-1');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].params[0].value === -1);
+  await until(async () => (await curveSide()) > 0);
+  await page.locator('button[aria-label="Undo"]').click();
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].params[0].value === 1);
+  await page.locator('button[aria-label="Redo"]').click();
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].params[0].value === -1);
+
+  if (!(await selection(page)).includes(graph.id)) await page.evaluate((id) => window.__quickwb.store.setSelection([id]), graph.id);
+  const input = panel.getByRole('textbox', { name: 'Expression 1' });
+  await input.fill('z = a x y');
+  await key(page, 'Enter');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].curves[0].kind === 'surface');
+  const mode = await page.evaluate(async () => {
+    const { graphScene } = await import('/src/graph/scene.ts');
+    return graphScene(window.__quickwb.store.elements[0]).mode;
+  });
+  assert.equal(mode, '3d');
+  const surface = await one();
+  await savedHere(page);
+  await reload(page);
+  const back = await one();
+  assert.deepEqual([back.curves, back.params, back.window], [surface.curves, surface.params, surface.window], 'the graph is kept');
+});
+
+test('shortcuts can be rebound, with a warning for a key in use, and reset', async ({ page }) => {
+  const help = page.locator('.help-dialog');
+  const openHelp = async () => {
+    await menu(page, /Keyboard shortcuts/);
+    await help.waitFor();
+  };
+  const bind = (name) => help.getByRole('button', { name: new RegExp(`^Change shortcut for ${name}, now`) });
+  await openHelp();
+  await bind('Rectangle').click();
+  await key(page, 'k');
+  await help.getByRole('button', { name: 'Change shortcut for Rectangle, now K' }).waitFor();
+  await help.getByRole('button', { name: 'Done' }).click();
+  await help.waitFor({ state: 'detached' });
+  await key(page, 'v');
+  await key(page, 'r');
+  assert.equal(await tool(page), 'select', 'the old key is free');
+  await key(page, 'k');
+  assert.equal(await tool(page), 'rect');
+  await reload(page);
+  await key(page, 'k');
+  assert.equal(await tool(page), 'rect', 'kept over a reload');
+
+  await openHelp();
+  await bind('Ellipse').click();
+  await key(page, 'k');
+  await help.getByText('K is used by Rectangle.', { exact: true }).waitFor();
+  await help.getByRole('button', { name: 'Cancel' }).click();
+  await help.getByRole('button', { name: 'Change shortcut for Ellipse, now O' }).waitFor();
+  await bind('Ellipse').click();
+  await key(page, 'k');
+  await help.getByRole('button', { name: 'Reassign' }).click();
+  await help.getByRole('button', { name: 'Change shortcut for Ellipse, now K' }).waitFor();
+  await help.getByRole('button', { name: 'Change shortcut for Rectangle, now not set' }).waitFor();
+  await help.getByRole('button', { name: 'Done' }).click();
+  await key(page, 'v');
+  await key(page, 'k');
+  assert.equal(await tool(page), 'ellipse');
+
+  await openHelp();
+  await help.getByRole('button', { name: 'Reset all' }).click();
+  await help.getByRole('button', { name: 'Change shortcut for Rectangle, now R' }).waitFor();
+  await help.getByRole('button', { name: 'Change shortcut for Ellipse, now O' }).waitFor();
+  await help.getByRole('button', { name: 'Done' }).click();
+  await key(page, 'r');
+  assert.equal(await tool(page), 'rect');
+});
+
+test('solve: a typed question alone is asked without a picture; the thinking can be read and put on the board', async ({ page }) => {
+  const api = await mockClaude(page, { result: { problem: 'What is $6 \\cdot 7$?', answer: '$42$', solution: '', graphs: [], diagrams: [] } });
+  await giveKey(page);
+  await key(page, 's');
+  const question = page.getByLabel('Ask a question (optional)', { exact: true });
+  await question.fill('What is six times seven?');
+  await question.press('Enter');
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.equal(api.requests.length, 1);
+  const { content } = api.requests[0].body.messages[0];
+  assert.deepEqual(content.map((c) => c.type), ['text'], 'no picture');
+  assert.ok(content[0].text.includes('What is six times seven?'), content[0].text);
+  const texts = (await els(page)).map((e) => e.text);
+  assert.ok(texts.some((t) => t.includes('$42$')), JSON.stringify(texts));
+
+  const chip = page.locator('.solve-chip');
+  await chip.getByRole('button', { name: 'Show thinking' }).click();
+  const panel = page.getByRole('complementary', { name: 'Solver thinking' });
+  await panel.waitFor();
+  assert.equal((await panel.locator('.solve-thinking-body').textContent()).trim(), 'Reading the board.');
+  const before = await count(page);
+  await panel.getByRole('button', { name: 'Add to board' }).click();
+  await waitCount(page, before + 2);
+  const added = (await els(page)).slice(before).map((e) => e.text);
+  assert.ok(added[0].includes('thinking') && added[1].includes('Reading the board.'), JSON.stringify(added));
+  // Adding closes the panel; it can be opened and closed again.
+  await panel.waitFor({ state: 'hidden' });
+  await chip.getByRole('button', { name: 'Show thinking' }).click();
+  await panel.waitFor();
+  await chip.getByRole('button', { name: 'Hide thinking' }).click();
+  await panel.waitFor({ state: 'hidden' });
+});
+
+test('solve settings: effort, show work, graphs, thinking and custom instructions shape the request and the answer', async ({ page }) => {
+  const api = await mockClaude(page, { result: { ...GRAPH_ANSWER, answer: 'Two roots' } });
+  await giveKey(page);
+  await key(page, 's');
+  await page.locator('.solve-settings-btn').click();
+  const dlg = settingsDialog(page);
+  await dlg.getByLabel('Effort').selectOption('low');
+  await dlg.getByLabel('Show work').uncheck();
+  await dlg.getByLabel('Include graphs and diagrams').uncheck();
+  await dlg.getByLabel('Show thinking').uncheck();
+  await dlg.getByLabel('Custom instructions').fill('Answer in French, please.');
+  await dlg.getByRole('button', { name: 'Save' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  const question = page.getByLabel('Ask a question (optional)', { exact: true });
+  await question.fill('Graph y = x^2 - 4');
+  await question.press('Enter');
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  const { body } = api.requests[0];
+  assert.equal(body.output_config.effort, 'low');
+  assert.equal(body.thinking.display, 'omitted');
+  const system = JSON.stringify(body.system);
+  assert.ok(system.includes('Answer in French, please.'), 'the instructions are sent');
+  assert.ok(system.includes('turned graphs and diagrams off'), 'told to leave the graphs out');
+  const answer = await els(page);
+  assert.ok(answer.length > 0 && answer.every((e) => e.type === 'text'), `text only, whatever the model sent: ${answer.map((e) => e.type)}`);
+  assert.ok(answer.some((e) => e.text.includes('Two roots')), 'the answer');
+  assert.ok(!answer.some((e) => e.text.includes('parabola meets')), 'no working');
+});
+
 async function main() {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });

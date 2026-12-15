@@ -62,6 +62,20 @@
  *  - everything else: error toast with the message.
  * start() never rejects.
  *
+ * QUESTIONS (question.ts): start() takes the question the solve tool armed. It
+ * goes with the picture; with one, an empty region is not refused (step 3) and
+ * the question is asked without a picture. ask() is the same run with no region
+ * at all: the answer is laid out in the middle of the view, or in the nearest
+ * free spot when something is there (deps.layoutInView, at the current zoom).
+ * The typed question is cleared once it is answered.
+ *
+ * THINKING (thinking.ts): from step 5 the log takes the streamed summary (not
+ * with "show thinking" off). It stays after the run, unless nothing had arrived
+ * when the run failed or was cancelled; a replaced board drops it.
+ *
+ * Math in the reply loads the typesetting engine before step 9, so the block is
+ * measured as it will be drawn.
+ *
  * cancel(): abort the running request / wait, clear the highlight, toast "Solve cancelled."
  * No-op when idle. A solve waiting for its settings dialog counts as running: it is
  * dropped the same way and does not continue when the dialog is saved later.
@@ -75,17 +89,22 @@
  * a dependency ignores the signal.
  */
 import type { App } from '../app';
-import { clampZoom, fitRect, worldRectToScreen } from '../core/camera';
+import { clampZoom, fitRect, screenToWorld, worldRectToScreen } from '../core/camera';
 import { unionRects } from '../core/geometry';
+import type { Store } from '../core/store';
 import type { Camera, Rect, WBElement } from '../core/types';
+import { loadMath, mathReady } from '../math/engine';
+import { hasMathMarkup } from '../math/segments';
 import { chromeFreeArea } from '../ui/dom';
 import { captureRegion, elementsInRegion, normalizeRegion } from './capture';
 import type { SolveRequest } from './client';
-import { layoutSolveResult } from './layout';
+import { layoutSolveResult, layoutSolveResultInView } from './layout';
 import type { SolveBlock } from './layout';
+import { registerAsker, settleQuestion, takeArmedQuestion } from './question';
 import { loadSolveSettings } from './settings';
+import { thinkingLog, type ThinkingLog } from './thinking';
 import type { SolveCapture, SolveResult, SolveSettings, SolveStage } from './types';
-import { SolveError } from './types';
+import { SolveError, solveOptions } from './types';
 
 export interface SolveDeps {
   capture(app: App, region: Rect): Promise<SolveCapture>;
@@ -94,11 +113,15 @@ export interface SolveDeps {
   loadSettings(): SolveSettings;
   /** Default: layoutSolveResult. */
   layout(result: SolveResult, region: Rect, existing: readonly WBElement[], zoom: number): SolveBlock;
+  /** For a question without a region. Default: layoutSolveResultInView. */
+  layoutInView(result: SolveResult, view: Rect, zoom: number, existing: readonly WBElement[]): SolveBlock;
 }
 
 export interface SolveSessionOptions {
   /** Open the settings dialog; resolves with the saved settings, or null when dismissed. */
   openSettings(): Promise<SolveSettings | null>;
+  /** Where the thinking summary goes. Default: the app's thinkingLog. */
+  readonly thinking?: ThinkingLog;
   /** Overrides for tests. */
   readonly deps?: Partial<SolveDeps>;
 }
@@ -147,7 +170,50 @@ const DEFAULT_DEPS: SolveDeps = {
   },
   loadSettings: loadSolveSettings,
   layout: layoutSolveResult,
+  layoutInView: layoutSolveResultInView,
 };
+
+/** The part of the board that no chrome covers, world units. */
+export function visibleArea(store: Store): Rect {
+  const vp = store.viewport;
+  // No DOM (unit tests): nothing floats over the board.
+  const area = typeof document === 'undefined' ? { x: 0, y: 0, w: vp.w, h: vp.h } : chromeFreeArea(vp.w, vp.h);
+  const origin = screenToWorld(store.camera, area);
+  return { x: origin.x, y: origin.y, w: area.w / store.camera.z, h: area.h / store.camera.z };
+}
+
+/**
+ * Pan (or zoom out a little, never in) so a new block is in view, with what it
+ * answers (`region`) when both fit at a readable size; unless the block already
+ * is in view.
+ */
+export function revealBlock(store: Store, region: Rect, bounds: Rect): void {
+  const vp = store.viewport;
+  if (!(vp.w > 0 && vp.h > 0) || store.mode !== 'board') return;
+  if (![bounds.x, bounds.y, bounds.w, bounds.h].every(Number.isFinite)) return;
+  // No DOM (unit tests): nothing floats over the board.
+  const area = typeof document === 'undefined' ? { x: 0, y: 0, w: vp.w, h: vp.h } : chromeFreeArea(vp.w, vp.h);
+  const s = worldRectToScreen(store.camera, bounds);
+  if (s.x >= area.x && s.y >= area.y && s.x + s.w <= area.x + area.w && s.y + s.h <= area.y + area.h) return;
+  const pad = Math.min(REVEAL_PADDING_PX, area.w / 8, area.h / 8);
+  const view = { w: area.w, h: area.h };
+  /** `camera` frames something in a viewport the size of the free area; shift it to where that area is. */
+  const show = (camera: Camera): void => store.setCamera({ x: camera.x - area.x / camera.z, y: camera.y - area.y / camera.z, z: camera.z });
+  const zoom = store.camera.z;
+  const readable = zoom * REVEAL_MIN_ZOOM_SHARE;
+
+  const both = fitRect(unionRects(region, bounds), view, pad, { maxZoom: zoom });
+  if (both.z >= readable) return show(both);
+  // Too far apart, or too much, to show together at a readable size: the answer comes first.
+  const answer = fitRect(bounds, view, pad, { maxZoom: zoom });
+  if (answer.z >= readable) return show(answer);
+  // Even the answer alone is too long. Fit its width and start reading at the top, from the question when that is right above.
+  const side = Math.min(pad, area.w / 16);
+  const z = clampZoom(Math.max(answer.z, Math.min(readable, (area.w - 2 * side) / bounds.w)));
+  const lead = bounds.y - region.y;
+  const top = lead > 0 && lead * z <= area.h / 3 ? region.y : bounds.y;
+  show({ x: bounds.x + bounds.w / 2 - area.w / (2 * z), y: top - pad / z, z });
+}
 
 /** One start() call from step 4 on. Identity is the ownership token (see the file comment). */
 interface Run {
@@ -190,6 +256,7 @@ export class SolveSession {
   private readonly deps: SolveDeps;
   /** The run that owns store.solve, or null when idle. */
   private run: Run | null = null;
+  private readonly thinking: ThinkingLog;
 
   constructor(
     private readonly app: App,
@@ -201,7 +268,10 @@ export class SolveSession {
     if (overrides.request) deps.request = overrides.request;
     if (overrides.loadSettings) deps.loadSettings = overrides.loadSettings;
     if (overrides.layout) deps.layout = overrides.layout;
+    if (overrides.layoutInView) deps.layoutInView = overrides.layoutInView;
     this.deps = deps;
+    this.thinking = opts.thinking ?? thinkingLog;
+    registerAsker(app, (question) => void this.ask(question));
   }
 
   /** True from step 5 until the run ends. */
@@ -210,21 +280,41 @@ export class SolveSession {
   }
 
   start(region: Rect): Promise<void> {
-    return this.execute(region).catch((err: unknown) => {
-      // execute() reports its own failures; this only keeps the "never rejects" promise if reporting itself fails.
-      console.error('Solve failed', err);
-    });
+    // Taken even when this call is dropped: it belongs to this region only.
+    return this.guarded(region, takeArmedQuestion());
+  }
+
+  /** A typed question on its own, with no region. */
+  ask(question: string): Promise<void> {
+    const trimmed = question.trim();
+    return trimmed === '' ? Promise.resolve() : this.guarded(null, trimmed);
   }
 
   cancel(): void {
     const run = this.run;
     if (!run) return;
+    const hadStarted = run.working;
     this.disown(run);
+    if (hadStarted) this.endThinking(run.rect);
     this.app.toast(MSG.cancelled);
   }
 
+  private guarded(region: Rect | null, question: string): Promise<void> {
+    return this.execute(region, question).catch((err: unknown) => {
+      // execute() reports its own failures; this only keeps the "never rejects" promise if reporting itself fails.
+      console.error('Solve failed', err);
+    });
+  }
+
+  /** A run that failed or was cancelled keeps what had been streamed, to be read. */
+  private endThinking(rect: Rect): void {
+    if (this.thinking.status !== 'live') return;
+    if (this.thinking.text === '') this.thinking.clear();
+    else this.thinking.finish(rect);
+  }
+
   // ------------------------------------------------------------ the run
-  private async execute(region: Rect): Promise<void> {
+  private async execute(region: Rect | null, question: string): Promise<void> {
     const { app, opts, deps } = this;
     const { store } = app;
 
@@ -235,12 +325,16 @@ export class SolveSession {
       else store.setSolve({ rect: live.rect, phase: 'selecting' });
       return;
     }
-    const rect = normalizeRegion(region);
+    // Without a region the question sits at the centre of the view.
+    const view = region ? null : visibleArea(store);
+    const rect = view ? { x: view.x + view.w / 2, y: view.y + view.h / 2, w: 0, h: 0 } : normalizeRegion(region);
     if (!rect) {
       this.clearSelecting();
       return;
     }
-    if (elementsInRegion(store.elements, rect).length === 0) {
+    /** A typed question needs nothing on the board; otherwise the region is the question. */
+    const nothingThere = (): boolean => question === '' && elementsInRegion(store.elements, rect).length === 0;
+    if (nothingThere()) {
       this.clearSelecting();
       app.toast(MSG.nothing);
       return;
@@ -255,7 +349,10 @@ export class SolveSession {
       if (this.run !== run || store.documentEpoch === run.epoch) return;
       const hadStarted = run.working;
       this.disown(run);
-      if (hadStarted) app.toast(MSG.boardChanged);
+      if (hadStarted) {
+        this.thinking.clear();
+        app.toast(MSG.boardChanged);
+      }
     });
 
     try {
@@ -269,7 +366,7 @@ export class SolveSession {
           return;
         }
         settings = saved;
-        if (elementsInRegion(store.elements, rect).length === 0) {
+        if (nothingThere()) {
           app.toast(MSG.nothing);
           return;
         }
@@ -279,8 +376,17 @@ export class SolveSession {
       const zoom = store.camera.z;
       this.setMessage(run, PROGRESS.reading);
 
-      const capture = await untilAborted(signal, deps.capture(app, rect));
+      const showThinking = solveOptions(settings).showThinking;
+      if (showThinking) this.thinking.begin();
+      else this.thinking.clear();
+
+      // A question over blank board (or over none) is sent without a picture.
+      const blank = question !== '' && (region === null || elementsInRegion(store.elements, rect).length === 0);
+      const seen: SolveCapture = blank
+        ? { imageBase64: '', mediaType: 'image/png', width: 0, height: 0, typedText: [] }
+        : await untilAborted(signal, deps.capture(app, rect));
       if (this.run !== run) return;
+      const capture = question === '' ? seen : { ...seen, question };
 
       let streaming = true;
       const result = await untilAborted(
@@ -292,24 +398,36 @@ export class SolveSession {
           onStage: (stage) => {
             if (streaming) this.setMessage(run, STAGE_MESSAGES[stage]);
           },
+          onThinking: (delta) => {
+            if (streaming && this.run === run && showThinking) this.thinking.append(delta);
+          },
         }),
       ).finally(() => {
         streaming = false;
       });
       if (this.run !== run) return;
 
+      if (!mathReady() && [result.problem, result.answer, result.solution].some(hasMathMarkup)) {
+        await untilAborted(signal, loadMath());
+        if (this.run !== run) return;
+      }
       if (!this.boardIsFree()) {
         this.setMessage(run, PROGRESS.waiting);
         await this.untilBoardIsFree(signal);
         if (this.run !== run) return;
       }
       if (store.documentEpoch !== run.epoch) {
+        this.thinking.clear();
         app.toast(MSG.boardChanged);
         return;
       }
 
-      const block = deps.layout(result, rect, store.elements, zoom);
+      const block = region ? deps.layout(result, rect, store.elements, zoom) : deps.layoutInView(result, visibleArea(store), store.camera.z, store.elements);
       const reveal = this.insert(block);
+      const answered = block.elements.length > 0;
+      const around = !answered ? rect : region ? unionRects(rect, block.bounds) : block.bounds;
+      if (showThinking) this.thinking.finish(around);
+      if (answered) settleQuestion(question);
       // The highlight goes in the same tick as the answer appears.
       this.release(run);
       const notes = block.skipped;
@@ -320,12 +438,13 @@ export class SolveSession {
         // The style panel re-renders for the new selection in a microtask; let it
         // run first so the free area is measured with the panel open (as in io/files.ts).
         await Promise.resolve();
-        this.reveal(rect, block.bounds);
+        revealBlock(store, region ? rect : block.bounds, block.bounds);
       }
     } catch (err) {
       // Cancelled, or the board was replaced: already reported by whoever disowned the run.
       if (this.run !== run) return;
       this.release(run);
+      if (run.working) this.endThinking(rect);
       const failure = toSolveError(err);
       if (failure.kind === 'aborted') return;
       if (err instanceof SolveError) console.warn('Solve failed', err);
@@ -351,39 +470,6 @@ export class SolveSession {
     store.addElements(block.elements, { select: takeOver });
     store.commit();
     return takeOver || keepSolving;
-  }
-
-  /**
-   * Pan (or zoom out a little, never in) so the answer is in view, with its question when both fit at a readable
-   * size; unless the answer already is in view.
-   */
-  private reveal(region: Rect, bounds: Rect): void {
-    const { store } = this.app;
-    const vp = store.viewport;
-    if (!(vp.w > 0 && vp.h > 0) || store.mode !== 'board') return;
-    if (![bounds.x, bounds.y, bounds.w, bounds.h].every(Number.isFinite)) return;
-    // No DOM (unit tests): nothing floats over the board.
-    const area = typeof document === 'undefined' ? { x: 0, y: 0, w: vp.w, h: vp.h } : chromeFreeArea(vp.w, vp.h);
-    const s = worldRectToScreen(store.camera, bounds);
-    if (s.x >= area.x && s.y >= area.y && s.x + s.w <= area.x + area.w && s.y + s.h <= area.y + area.h) return;
-    const pad = Math.min(REVEAL_PADDING_PX, area.w / 8, area.h / 8);
-    const view = { w: area.w, h: area.h };
-    /** `camera` frames something in a viewport the size of the free area; shift it to where that area is. */
-    const show = (camera: Camera): void => store.setCamera({ x: camera.x - area.x / camera.z, y: camera.y - area.y / camera.z, z: camera.z });
-    const zoom = store.camera.z;
-    const readable = zoom * REVEAL_MIN_ZOOM_SHARE;
-
-    const both = fitRect(unionRects(region, bounds), view, pad, { maxZoom: zoom });
-    if (both.z >= readable) return show(both);
-    // Too far apart, or too much, to show together at a readable size: the answer comes first.
-    const answer = fitRect(bounds, view, pad, { maxZoom: zoom });
-    if (answer.z >= readable) return show(answer);
-    // Even the answer alone is too long. Fit its width and start reading at the top, from the question when that is right above.
-    const side = Math.min(pad, area.w / 16);
-    const z = clampZoom(Math.max(answer.z, Math.min(readable, (area.w - 2 * side) / bounds.w)));
-    const lead = bounds.y - region.y;
-    const top = lead > 0 && lead * z <= area.h / 3 ? region.y : bounds.y;
-    show({ x: bounds.x + bounds.w / 2 - area.w / (2 * z), y: top - pad / z, z });
   }
 
   private offerSettings(): void {

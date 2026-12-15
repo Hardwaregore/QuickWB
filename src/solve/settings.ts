@@ -1,5 +1,5 @@
 /**
- * Solve settings (API key + model) -- never in the board, never in a .qwb file,
+ * Solve settings (API key, model and answer options) -- never in the board, never in a .qwb file,
  * never autosaved to IndexedDB with the document. Owner: solve-api agent.
  *
  * Signed out they are kept in this browser's localStorage under SETTINGS_KEY.
@@ -10,7 +10,16 @@
  * Works without localStorage (private mode, node): then the settings live in
  * memory for the session. Reads tolerate missing / corrupt / foreign JSON.
  */
-import { DEFAULT_SOLVE_MODEL, SOLVE_MODELS, type SolveSettings } from './types';
+import {
+  DEFAULT_SOLVE_MODEL,
+  DEFAULT_SOLVE_OPTIONS,
+  INSTRUCTIONS_MAX_CHARS,
+  SOLVE_EFFORTS,
+  SOLVE_MODELS,
+  type SolveEffort,
+  type SolveOptions,
+  type SolveSettings,
+} from './types';
 
 export const SETTINGS_KEY = 'quickwb.solve';
 
@@ -56,22 +65,47 @@ function storage(): Storage | null {
   }
 }
 
+/** Custom instructions as they are stored and sent: unified newlines, no control characters, trimmed, capped. */
+export function cleanInstructions(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, '')
+    .replace(/\p{Cs}/gu, '')
+    .trim()
+    .slice(0, INSTRUCTIONS_MAX_CHARS)
+    .replace(/\p{Cs}$/u, '');
+}
+
 /**
  * Keep only the printable ASCII characters of the key -- which drops the
  * whitespace and line breaks a pasted key often carries, and anything else
  * that could not be sent in an HTTP header anyway -- and cap it at 300
- * characters; an unknown model id becomes DEFAULT_SOLVE_MODEL. Only own
- * `apiKey` / `model` properties are read. Non-object input gives
- * DEFAULT_SOLVE_SETTINGS.
+ * characters; an unknown model id becomes DEFAULT_SOLVE_MODEL. The options
+ * (effort, showWork, visuals, instructions, showThinking) are kept only when
+ * they are valid and differ from the default. Only own properties are read.
+ * Non-object input gives DEFAULT_SOLVE_SETTINGS.
  */
 export function sanitizeSolveSettings(value: unknown): SolveSettings {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return DEFAULT_SOLVE_SETTINGS;
   const record = value as Record<string, unknown>;
-  const rawKey = Object.hasOwn(record, 'apiKey') ? record.apiKey : '';
-  const rawModel = Object.hasOwn(record, 'model') ? record.model : '';
+  const own = (key: string): unknown => (Object.hasOwn(record, key) ? record[key] : undefined);
+  const rawKey = own('apiKey');
+  const rawModel = own('model');
+
+  const options: { -readonly [K in keyof SolveOptions]?: SolveOptions[K] } = {};
+  const effort = own('effort');
+  if (effort !== DEFAULT_SOLVE_OPTIONS.effort && SOLVE_EFFORTS.some((e) => e.id === effort)) options.effort = effort as SolveEffort;
+  if (own('showWork') === false) options.showWork = false;
+  if (own('visuals') === false) options.visuals = false;
+  const instructions = cleanInstructions(own('instructions'));
+  if (instructions !== '') options.instructions = instructions;
+  if (own('showThinking') === false) options.showThinking = false;
+
   return {
     apiKey: typeof rawKey === 'string' ? rawKey.replace(/[^\x21-\x7E]/g, '').slice(0, MAX_KEY_CHARS) : '',
     model: SOLVE_MODELS.some((m) => m.id === rawModel) ? (rawModel as string) : DEFAULT_SOLVE_MODEL,
+    ...options,
   };
 }
 

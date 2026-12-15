@@ -10,7 +10,7 @@ highlight to the Claude API.
 ## Features
 
 - Pen, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
-  never removes uploaded images, PDF pages or file cards (select them and press Delete) and skips
+  never removes uploaded images, PDF pages, file cards or graphs (select them and press Delete) and skips
   locked elements
 - Rectangles, ellipses, diamonds, lines and arrows (arrowheads, dashed / dotted strokes, curved lines)
 - Free text, shape labels and sticky notes
@@ -23,8 +23,15 @@ highlight to the Claude API.
   (kept as a downloadable attachment card), through the toolbar, drag and drop, or paste. Text files
   are read as UTF-8, UTF-16 (with a byte-order mark) or Latin / Windows-1252; text in other legacy
   encodings is kept as an attachment card so no bytes are lost. A multi-item import is framed on screen
-- Infinite zoom and pan: mouse wheel, Ctrl / Cmd + wheel, trackpad and touch pinch, Space + drag,
-  middle-button drag
+- Infinite zoom and pan: see [Scrolling, zooming and panning](#scrolling-zooming-and-panning)
+- A home page showing every board. It is what opens first, unless you closed the tab with a board
+  open, which takes you back to that board
+- LaTeX in typed text and in Solve answers: `$...$` or `\(...\)` inline, `$$...$$` or `\[...\]` on
+  its own line, `\$` for a dollar sign
+- Interactive graphs (Insert graph, `G`): 2D curves and 3D surfaces, with sliders for their
+  parameters. Select a graph to edit it; Explore it to drag and zoom inside it
+- PDFs stay sharp, and scrolling over one moves down the document. With a PDF page selected, Export
+  gives back the original PDF with your annotations on its pages
 - Export to PNG or PDF: pick an area with a crop frame or use auto crop, at 1x / 2x / 4x,
   with or without the background. 1x is the zoom you were at; leaving export mode restores your view
 - Solve tool: draw, write or type a question (an equation, a maths or physics problem, a sketch with
@@ -34,9 +41,10 @@ highlight to the Claude API.
   whole answer. Also works on a selection (right-click, "Solve selection"). Needs your own Claude API
   key, see [Solve tool](#solve-tool)
 - Light and dark theme
-- Autosave in the browser (IndexedDB), plus save / open of `.qwb` board files. Signed out there is
-  one saved board per browser profile and only one tab autosaves it at a time: a second tab shows a
-  notice and does not save until the first tab is closed (use Save to file to keep its changes)
+- Autosave in the browser (IndexedDB), plus save / open of `.qwb` board files. Signed out you can
+  keep several boards in the browser. A board is autosaved by one tab at a time: a second tab on the
+  same board shows a notice and does not save until the first is closed (use Save to file to keep its
+  changes)
 - Optional [accounts](#accounts): several named boards per user, saved on the server and encrypted,
   available from any browser you sign in on
 - Works with mouse, pen and touch; adapts to phone screens
@@ -101,15 +109,33 @@ its whole quota: turn it off once your accounts exist.
 `sqlite3 quickwb.sqlite ".backup copy.sqlite"`. Treat copies as private: the contents are encrypted
 with the users' passwords, so a weak password can be guessed offline.
 
+## Scrolling, zooming and panning
+
+- A **mouse wheel zooms** at the pointer; a **two-finger trackpad scroll pans**; a pinch, or Ctrl /
+  Cmd + wheel, zooms. Shift + wheel pans sideways.
+- Pan by dragging with the middle mouse button, with Space held, or with the hand tool (two fingers
+  on a touch screen).
+- Over a PDF page, scrolling moves through the document instead of zooming.
+
+Browsers do not say which device sent a scroll, so it is guessed from each scroll's first movements.
+If the guess is wrong for your mouse or trackpad (high-resolution wheels and some Windows touchpads
+look alike), set Menu > Scroll wheel to **Always zooms** or **Always pans** instead of
+**Automatic**. The setting is kept in this browser.
+
 ## Keyboard shortcuts
 
-Press `?` in the app (or open the menu, Keyboard shortcuts) for the full list. The most used:
+Press `?` in the app (or open the menu, Keyboard shortcuts) for the full list. **Every shortcut there
+can be changed**: select it (click, or Tab to it and press Enter), then press the new keys. Escape
+cancels. A key that is already in use is offered for reassignment, keys that belong to the browser or
+system (such as Mod+W or F5) are refused, and each shortcut, or all of them, can be reset. Your
+changes are kept in this browser; tooltips and menus show them. Escape, Tab, Space, the arrow keys
+and copy / cut / paste are fixed. The most used defaults:
 
 | Keys | Action |
 | --- | --- |
 | V H P M E | Select, pan, pen, highlighter, eraser |
 | R O D A L | Rectangle, ellipse, diamond, arrow, line |
-| T N I | Text, sticky note, insert file |
+| T N I G | Text, sticky note, insert file, insert graph |
 | S | Solve: drag over a question to have it answered |
 | Q | Keep the current tool active (also in the toolbar and menu) |
 | Mod+Z / Mod+Shift+Z | Undo / redo |
@@ -120,7 +146,7 @@ Press `?` in the app (or open the menu, Keyboard shortcuts) for the full list. T
 | Enter / Esc | Edit the selected text / finish editing |
 | Tab (while typing) | Go to the style panel, which stays open for the text (Esc goes back) |
 | Mod+= / Mod+- / Mod+0 / Shift+1 | Zoom in, out, to 100%, to fit |
-| Space + drag | Pan |
+| Space + drag, middle-button drag | Pan |
 | Mod+S / Mod+O / Mod+E | Save board, open board, export |
 
 Mod is Cmd on macOS and Ctrl elsewhere.
@@ -128,10 +154,10 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 ## Accounts
 
 Accounts are optional and need the QuickWB server (`npm start`, or the dev / preview server). Without
-it there is no account UI. Signed out, the app works as it always did: one board in the browser,
-autosaved to IndexedDB.
+it there is no account UI. Signed out, the boards stay in this browser, autosaved to IndexedDB.
 
-Sign in or create an account from the main menu, or with the button beside Export on wide screens.
+The first visit asks you to sign in (you can continue without). Later, sign in or create an account
+from the main menu, or with the button beside Export on wide screens.
 Usernames are 3 to 32 letters, digits, `.`, `-` or `_`; passwords at least 8 characters. **A
 forgotten password cannot be recovered**, and there is no reset: your data is encrypted with it.
 
@@ -139,8 +165,8 @@ forgotten password cannot be recovered**, and there is no reset: your data is en
   open comes back next time.
 - **Moving in.** When you sign in, the app offers to copy the board in this browser into your account
   (the browser keeps its copy) and, if the account has no Claude API key yet, to move the key there.
-- **Saving.** Changes are saved to the server automatically; the status below Export says Saved,
-  Saving, Not saved (and retrying), Signed out, Conflict or Too large. The board is never written to
+- **Saving.** Changes are saved to the server automatically; the status at the top left, beside the
+  menu button, says Saved, Saving, Not saved (and retrying), Signed out, Conflict or Too large. The board is never written to
   the browser's storage while you are signed in, so keep the tab open until it says Saved (the browser
   warns you if you try to leave earlier).
 - **Conflicts.** A board changed somewhere else since you opened it is never overwritten: keep yours
@@ -194,6 +220,11 @@ the model are stored in this browser's localStorage only; signed in, in your [ac
 encrypted on the server. Neither is ever part of a board or a `.qwb` file. Requests are billed to
 your API account.
 
+**Options.** Menu > Solve settings also has custom instructions that are sent with every solve, how
+hard the model works, whether to show the worked steps and graphs, and whether to show a summary of
+the model's thinking while it works. You can type your own question about the highlighted area in
+the Solve bar, or ask one without highlighting anything.
+
 **Privacy.** Nothing leaves your machine until you use Solve. Each solve sends one request from your
 browser straight to Anthropic's API (`api.anthropic.com`), authenticated with your key: a picture of
 the highlighted area (drawn on a light background, at most 1568 px on its longer side) and the text
@@ -221,6 +252,8 @@ unknown or malformed data is dropped rather than trusted.
 
 - `src/core/` data model (`types.ts`), store with undo history, element geometry, camera math, serialization
 - `src/render/` canvas renderer and board (grid, selection, overlays), image cache, clipping for extreme zooms
+- `src/graph/` interactive 2D / 3D graphs; `src/math/` LaTeX typesetting (MathJax); `src/pdf/` PDF
+  page rendering and annotated-PDF export; `src/home/` the home page and view routing
 - `src/tools/` pointer, wheel and touch input, and the tool gestures (select, draw, crop, solve)
 - `src/ui/` toolbar, menu, style panel, zoom controls, text editor, export bar, dialogs, shortcuts,
   solve chip and settings

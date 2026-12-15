@@ -1,6 +1,6 @@
 /**
- * Signed in: autosave of the open board to the server (sync.ts), the status
- * pill, and everything in the account menu. The board and the API key never
+ * Signed in: autosave of the open board to the server (sync.ts), the save
+ * status at the top left, and everything in the account menu. The board and the API key never
  * reach IndexedDB or localStorage.
  *
  * Signing out and switching boards save first and then reload the page, so no
@@ -11,6 +11,8 @@
 import type { App } from '../app';
 import type { BoardMeta, User } from '../../server/protocol';
 import { referencedAssetIds } from '../core/serialize';
+import { showRoute } from '../home/route';
+import type { TopBar } from '../home/topbar';
 import type { ChangeKind } from '../core/types';
 import { openMenu, type MenuEntry, type MenuHandle } from '../ui/widgets';
 import { ApiFailure, errorText, type Api } from './api';
@@ -45,7 +47,15 @@ const BIG_DOCUMENT_ELEMENTS = 2000;
 const BIG_SAVE_DELAY_MS = 2000;
 const IDLE_POLL_MS = 400;
 
-export function mountSignedIn(app: App, root: HTMLElement, session: AccountSession): void {
+export interface SignedInControls {
+  /**
+   * Save and stop saving, ahead of leaving this board's page (which the caller
+   * then does). Resolves false to stay.
+   */
+  leaveBoard(): Promise<boolean>;
+}
+
+export function mountSignedIn(app: App, root: HTMLElement, session: AccountSession, top: TopBar): SignedInControls {
   const { api, user, board, settings, verifyUser } = session;
   const { store } = app;
   let name = board.meta.name;
@@ -55,7 +65,22 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     leaving = true;
     location.reload();
   };
-  const remember = (boardId?: string): void => writePointer({ username: user.username, boardId });
+  /** The board the next page opens. */
+  const remember = (boardId?: string): void => {
+    writePointer({ username: user.username, boardId });
+    showRoute({ view: 'board', id: boardId ?? null }, 'replace');
+  };
+  /** The same for another board, keeping this one in the history (back button). */
+  const switchTo = (boardId: string): void => {
+    showRoute({ view: 'board', id: boardId }, 'push');
+    remember(boardId);
+  };
+  /** After the account is left: this browser's own board. */
+  const forgetAccount = (): void => {
+    clearPointer();
+    showRoute({ view: 'board', id: null }, 'replace');
+  };
+  top.setName(name);
 
   /** Run `fn` once no gesture, text edit or dialog would be interrupted by it (and `ready` agrees). */
   const whenIdle = (fn: () => void, ready: () => boolean = () => true): void => {
@@ -87,7 +112,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     clean: !board.fresh,
   });
 
-  const show = mountSyncIndicator(root, () => {
+  const show = mountSyncIndicator(top.status, () => {
     const status = sync.status;
     if (status === 'signedout') void signInAgain();
     else if (status === 'conflict' || status === 'gone') void resolveConflict();
@@ -281,9 +306,12 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     });
   }
 
-  /** Flush, stop saving, run `work`, reload. A failure of `work` resumes saving and is thrown. */
-  async function leave(work: () => Promise<void>): Promise<void> {
-    if (!(await saveOrConfirm())) return;
+  /**
+   * Flush, stop saving, run `work`. Resolves false when the user chose to stay.
+   * A failure of `work` resumes saving and is thrown.
+   */
+  async function settle(work: () => Promise<void>): Promise<boolean> {
+    if (!(await saveOrConfirm())) return false;
     // Nothing may change on the board from here on: it would never be saved.
     // The dialog stays up until the page is gone.
     const busy = busyDialog(root, 'One moment…');
@@ -296,14 +324,20 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
       sync.resume();
       throw err;
     }
-    reload();
+    leaving = true;
+    return true;
+  }
+
+  /** settle(), then reload into what `work` chose. */
+  async function leave(work: () => Promise<void>): Promise<void> {
+    if (await settle(work)) reload();
   }
 
   async function signOut(): Promise<void> {
     try {
       await leave(async () => {
         await api.logout();
-        clearPointer();
+        forgetAccount();
       });
     } catch (err) {
       app.toast(`Could not sign out. ${errorText(err)}`, 'error');
@@ -314,18 +348,20 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
   const boardsHost: BoardsHost = {
     currentId: board.meta.id,
     list: () => api.listBoards(),
-    open: (id) => leave(async () => remember(id)),
+    open: (id) => leave(async () => switchTo(id)),
     create: (newName) =>
       leave(async () => {
         const meta = await api.createBoard(boardName(newName));
-        remember(meta.id);
+        switchTo(meta.id);
         // Carry theme and tool settings over; a board without them is fine too.
         const data = { document: { elements: [] }, prefs: store.prefs, theme: store.theme };
         await api.saveBoard(meta.id, JSON.stringify({ version: meta.version, data, assetIds: [] })).catch(() => undefined);
       }),
     async rename(id, newName) {
       const meta = await api.renameBoard(id, boardName(newName));
-      if (id === board.meta.id) name = meta.name;
+      if (id !== board.meta.id) return;
+      name = meta.name;
+      top.setName(name);
     },
     async remove(target: BoardMeta) {
       const current = target.id === board.meta.id;
@@ -389,7 +425,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
           sync.resume();
           throw err;
         }
-        clearPointer();
+        forgetAccount();
         reload();
         return true;
       },
@@ -459,4 +495,6 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
   if (board.missing.length > 0) app.toast(`${board.missing.length} file(s) on this board were never saved to the server.`, 'error');
   if (session.notice) app.toast(session.notice);
   if (board.dropped > 0) app.toast(`${board.dropped} item(s) on this board could not be read.`, 'error');
+
+  return { leaveBoard: () => settle(async () => {}) };
 }

@@ -107,6 +107,8 @@ function needsFor(app: App): Needs | null {
     return n;
   }
   const sel = store.selectedElements();
+  // A single graph has its own panel (src/graph/editor.ts), which carries the layer actions.
+  if (sel.length === 1 && sel[0].type === 'graph' && !sel[0].locked) return null;
   if (sel.length > 0) {
     n.layers = true;
     n.highlighterOnly = sel.every((el) => el.type === 'path' && el.highlighter);

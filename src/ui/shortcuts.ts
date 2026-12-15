@@ -1,30 +1,25 @@
 /**
  * Global keyboard shortcuts. Owner: ui-editing agent.
  *
- * Implements exactly the table in shortcutlist.ts by calling app.actions.
+ * Runs the commands of core/keymap.ts (with the user's bindings) by calling
+ * app.actions, plus the fixed keys Escape and the arrows.
  *  - Ignore keys that belong to the focused control (keyBelongsToControl:
  *    typing in text inputs; arrows / Home / End / Page keys / Space on the
  *    opacity slider, radio groups, switches and buttons; Backspace / Delete on
  *    the slider and colour input) and events with e.isComposing; ignore when a
  *    modal dialog is open.
- *  - Single-letter tool keys only fire without Ctrl/Meta/Alt.
  *  - Mod+C / Mod+X / Mod+V are NOT handled here (native clipboard events in
  *    io/clipboard.ts do it).
  *  - Escape (with or without modifiers, so it also cancels an Alt-duplicate
  *    drag or an Alt from-centre shape): cancel gesture, else leave export
  *    mode, else clear selection, else back to the select tool.
- *  - Mod+Shift+L locks the selection (actions.lockSelection).
- *  - In export mode only navigation (zoom keys), Escape and '?' work.
+ *  - In export mode only navigation (zoom commands), Escape and help work.
  */
 import type { App } from '../app';
+import { currentBindings, matchCommand, type CommandId } from '../core/keymap';
 import type { ToolId } from '../core/types';
 import { isMac, keyBelongsToControl } from './dom';
 import { trackFocusOrigin } from './focusorigin';
-import { TOOL_KEYS } from './shortcutlist';
-
-const TOOL_BY_KEY = new Map<string, ToolId>(
-  (Object.entries(TOOL_KEYS) as [ToolId, string][]).map(([tool, key]) => [key.toLowerCase(), tool]),
-);
 
 const TEXT_TYPES: ReadonlySet<string> = new Set(['text', 'rect', 'ellipse', 'diamond', 'note']);
 
@@ -47,68 +42,87 @@ export function initShortcuts(app: App): void {
   };
 
   /** Returns true when the event was handled. */
-  const handle = (e: KeyboardEvent): boolean => {
-    // Before the modifier checks: Alt is held during exactly the gestures Escape must cancel.
-    if (e.key === 'Escape') return (onEscape(), true);
-    const mod = isMac() ? e.metaKey : e.ctrlKey;
-    // On macOS Ctrl-combos belong to the system; elsewhere Meta does.
-    if (isMac() ? e.ctrlKey : e.metaKey) return false;
-    if (e.altKey) return false;
-    const key = e.key.toLowerCase();
-    const exporting = store.mode === 'export';
-
-    // ----- navigation: allowed everywhere
-    if (mod) {
-      if (e.code === 'Equal' || e.code === 'NumpadAdd' || key === '=' || key === '+') return (actions.zoomIn(), true);
-      if (e.code === 'Minus' || e.code === 'NumpadSubtract' || key === '-' || key === '_') return (actions.zoomOut(), true);
-      if (e.code === 'Digit0' || e.code === 'Numpad0' || key === '0') return (actions.zoomReset(), true);
-    } else if (e.shiftKey && (e.code === 'Digit1' || key === '!' || key === '1')) {
-      actions.zoomToFit();
-      return true;
+  const run = (id: CommandId, e: KeyboardEvent): boolean => {
+    // Navigation and help: allowed everywhere.
+    switch (id) {
+      case 'zoomIn':
+        return (actions.zoomIn(), true);
+      case 'zoomOut':
+        return (actions.zoomOut(), true);
+      case 'zoomReset':
+        return (actions.zoomReset(), true);
+      case 'zoomToFit':
+        return (actions.zoomToFit(), true);
+      case 'help':
+        return (actions.showHelp(), true);
     }
-    if (key === '?' && !mod) return (actions.showHelp(), true);
-
-    if (mod) {
-      // Swallow the browser's own Save / Open / Find-ish defaults even when we do nothing.
-      if (key === 's') return (exporting || actions.saveBoard(), true);
-      if (key === 'o') return (exporting || actions.openBoard(), true);
-      if (key === 'e') return (exporting || actions.startExport(), true);
+    const exporting = store.mode === 'export';
+    // Swallow the browser's own Save / Open / Find-ish defaults even when we do nothing.
+    switch (id) {
+      case 'saveBoard':
+        return (exporting || actions.saveBoard(), true);
+      case 'openBoard':
+        return (exporting || actions.openBoard(), true);
+      case 'export':
+        return (exporting || actions.startExport(), true);
     }
     if (exporting) return false;
 
-    if (mod) {
-      if (key === 'z') return (e.shiftKey ? actions.redo() : actions.undo(), true);
-      if (key === 'y') return (actions.redo(), true);
-      if (key === 'd') return (actions.duplicateSelection(), true);
-      if (key === 'a') return (actions.selectAll(), true);
-      if (key === 'l' && e.shiftKey) return (actions.lockSelection(), true);
-      return false; // Mod+C / X / V and everything else stay native
+    switch (id) {
+      case 'undo':
+        return (actions.undo(), true);
+      case 'redo':
+        return (actions.redo(), true);
+      case 'duplicate':
+        return (actions.duplicateSelection(), true);
+      case 'selectAll':
+        return (actions.selectAll(), true);
+      case 'lock':
+        return (actions.lockSelection(), true);
+      case 'delete':
+        return (actions.deleteSelection(), true);
+      case 'editText': {
+        // Let a focused button handle its own Enter.
+        if (e.key === 'Enter' && e.target instanceof HTMLButtonElement) return false;
+        const only = store.selection.size === 1 ? store.selectedElements()[0] : undefined;
+        if (!only || !TEXT_TYPES.has(only.type)) return false;
+        store.setEditing(only.id);
+        return true;
+      }
+      case 'forward':
+        return (actions.reorder('forward'), true);
+      case 'backward':
+        return (actions.reorder('backward'), true);
+      case 'front':
+        return (actions.reorder('front'), true);
+      case 'back':
+        return (actions.reorder('back'), true);
+      case 'insertFiles':
+        return (actions.insertFiles(), true);
+      case 'insertGraph':
+        return (actions.insertGraph(), true);
+      case 'toggleToolLock':
+        return (actions.toggleToolLock(), true);
+      case 'home':
+        return (actions.goHome(), true);
+      default:
+        if (!id.startsWith('tool.')) return false;
+        actions.setTool(id.slice('tool.'.length) as ToolId);
+        return true;
     }
+  };
 
-    if (key === 'delete' || key === 'backspace') return (actions.deleteSelection(), true);
-    if (key === 'enter') {
-      // Let a focused button handle its own Enter.
-      if (e.target instanceof HTMLButtonElement) return false;
-      const only = store.selection.size === 1 ? store.selectedElements()[0] : undefined;
-      if (!only || !TEXT_TYPES.has(only.type)) return false;
-      store.setEditing(only.id);
-      return true;
-    }
+  const handle = (e: KeyboardEvent): boolean => {
+    // Before the modifier checks: Alt is held during exactly the gestures Escape must cancel.
+    if (e.key === 'Escape') return (onEscape(), true);
+    const id = matchCommand(e, currentBindings(), isMac());
+    if (id !== null) return run(id, e);
     const arrow = ARROWS[e.key];
-    if (arrow) {
-      if (store.selection.size === 0) return false;
-      const step = e.shiftKey ? 10 : 1;
-      actions.nudge(arrow[0] * step, arrow[1] * step);
-      return true;
-    }
-    if (e.code === 'BracketRight' || key === ']' || key === '}') return (actions.reorder(e.shiftKey ? 'front' : 'forward'), true);
-    if (e.code === 'BracketLeft' || key === '[' || key === '{') return (actions.reorder(e.shiftKey ? 'back' : 'backward'), true);
-
-    if (key === 'i') return (actions.insertFiles(), true);
-    if (key === 'q') return (actions.toggleToolLock(), true);
-    const tool = TOOL_BY_KEY.get(key);
-    if (tool) return (actions.setTool(tool), true);
-    return false;
+    if (!arrow || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (store.mode === 'export' || store.selection.size === 0) return false;
+    const step = e.shiftKey ? 10 : 1;
+    actions.nudge(arrow[0] * step, arrow[1] * step);
+    return true;
   };
 
   window.addEventListener('keydown', (e) => {

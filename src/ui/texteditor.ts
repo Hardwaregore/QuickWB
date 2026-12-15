@@ -7,6 +7,8 @@
  * colour, alignment, rotation via CSS transform about the element centre) so
  * that what you type lines up with what the renderer will draw. The renderer
  * does not draw the edited element's text meanwhile.
+ *  - Text with math ($...$) is edited as source; a preview of the typeset
+ *    result (math/preview.ts) follows below it.
  *  - text elements: no wrapping (white-space: pre), textarea grows with content.
  *  - rect / ellipse / diamond: wraps to w - 2 * labelPadding, centred, vertically centred.
  *  - note: wraps to w - 2 * labelPadding, starts top-left (respect textAlign).
@@ -39,11 +41,14 @@
  */
 import type { App } from '../app';
 import { fitRect } from '../core/camera';
-import { LINE_HEIGHT } from '../core/constants';
+import { LINE_HEIGHT, REF_FONT_PX } from '../core/constants';
 import { relayout } from '../core/elements';
-import { fontCss, labelPadding, layoutText } from '../core/text';
+import { fontCss, labelPadding, layoutText, measureLine } from '../core/text';
 import type { ShapeElement, Style, TextElement, WBElement } from '../core/types';
-import { textColor } from '../render/renderer';
+import { hasMathMarkup, onMathReady } from '../math';
+import { createMathPreview } from '../math/preview';
+import { themeOnPaper } from '../render/paper';
+import { resolveColor, textColor } from '../render/renderer';
 import { h } from './dom';
 import { focusedByPointer } from './focusorigin';
 
@@ -54,6 +59,7 @@ const MAX_FONT_PX = 200;
 /** Below / above these on-screen sizes the camera is adjusted when editing starts. */
 const TOO_SMALL_PX = 10;
 const COMFY_FONT_PX = 24;
+const TRACKING_SAMPLE = 'The quick brown fox jumps over the lazy dog 0123456789';
 /** Chrome carrying this attribute belongs to the editing area (see above). */
 const KEEPS_EDITING = '[data-keeps-editing]';
 
@@ -90,10 +96,36 @@ export function initTextEditor(app: App, root: HTMLElement): void {
   // overflow: clip (unlike hidden) cannot be scrolled by the browser to reveal the caret.
   const layer = h('div', { class: 'text-editor-layer' });
   root.append(layer);
+  const preview = createMathPreview();
+  layer.append(preview.element);
   /** Re-entrancy guard: our own store calls notify our own subscriber. */
   let busy = false;
   /** Set when the close was caused by undo / redo / load (leave the store alone). */
   let historyChange = false;
+
+  const trackings = new Map<string, number>();
+  /**
+   * The canvas sets text at REF_FONT_PX and scales it down. A font with optical sizes (San
+   * Francisco on macOS) then runs narrower than the textarea at its real size: the letter
+   * spacing (px) that closes the gap, so that lines sit and wrap alike.
+   */
+  const tracking = (family: Style['fontFamily'], px: number): number => {
+    const key = `${family} ${px.toFixed(2)}`;
+    let spacing = trackings.get(key);
+    if (spacing !== undefined) return spacing;
+    const probe = h('span', { text: TRACKING_SAMPLE });
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+    probe.style.font = fontCss(family, px);
+    layer.append(probe);
+    const actual = probe.getBoundingClientRect().width;
+    probe.remove();
+    const wanted = (measureLine(TRACKING_SAMPLE, family) * px) / REF_FONT_PX;
+    // Bounded: a browser's minimum font size would otherwise squash the letters together.
+    spacing = actual > 0 ? Math.max(-0.15 * px, Math.min(0.15 * px, (wanted - actual) / TRACKING_SAMPLE.length)) : 0;
+    if (trackings.size >= 200) trackings.clear();
+    trackings.set(key, spacing);
+    return spacing;
+  };
 
   /** Zoom so the element's text is comfortably readable; keeps it centred in the view. */
   const ensureReadable = (el: TextBearing): void => {
@@ -144,8 +176,9 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.scrollTop = 0;
     const isNote = el.type === 'note';
     const isText = el.type === 'text';
-    const color = textColor(el, store.theme);
+    const color = textColor(el, themeOnPaper(el, store.elements, store.theme));
     ta.style.font = fontCss(el.style.fontFamily, inner);
+    ta.style.letterSpacing = `${tracking(el.style.fontFamily, inner)}px`;
     ta.style.lineHeight = String(LINE_HEIGHT);
     ta.style.color = color;
     ta.style.caretColor = ta.style.color;
@@ -157,10 +190,20 @@ export function initTextEditor(app: App, root: HTMLElement): void {
       // A little slack so the caret after the last glyph is never clipped by overflow: hidden.
       const slack = inner * 0.15 + 2;
       const shift = align === 'right' ? slack : align === 'center' ? slack / 2 : 0;
-      ta.style.left = `${-shift}px`;
+      let width = W;
+      let height = H;
+      let left = 0;
+      if (hasMathMarkup(ta.value)) {
+        // The element has the size of the typeset text; the source needs its own.
+        const lines = ta.value.split('\n');
+        width = Math.max(W, ...lines.map((line) => (measureLine(line, el.style.fontFamily) * inner) / REF_FONT_PX));
+        height = Math.max(H, lines.length * inner * LINE_HEIGHT);
+        left = align === 'right' ? W - width : align === 'center' ? (W - width) / 2 : 0;
+      }
+      ta.style.left = `${left - shift}px`;
       ta.style.top = '0px';
-      ta.style.width = `${W + slack}px`;
-      ta.style.height = `${H}px`;
+      ta.style.width = `${width + slack}px`;
+      ta.style.height = `${height}px`;
       return;
     }
     const padW = labelPadding(el.style);
@@ -170,15 +213,44 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.style.width = `${innerW * u}px`;
     // Measure what the browser actually wrapped so nothing is clipped if it differs from layoutText.
     ta.style.height = '0px';
-    const h2 = Math.max(layout.height * u, ta.scrollHeight);
+    // With math the layout measures the typeset result, not the source shown here.
+    const h2 = layout.rows ? ta.scrollHeight || layout.lines.length * inner * LINE_HEIGHT : Math.max(layout.height * u, ta.scrollHeight);
     ta.style.height = `${h2}px`;
     ta.style.top = `${isNote ? padW * u : (H - h2) / 2}px`;
+    // The source of a formula can be much longer than what it typesets to, and then spills off the
+    // note or filled shape: its ink would be unreadable there, so it takes the paper with it.
+    const spills = layout.rows !== undefined && h2 + (isNote ? padW * u : 0) > H && el.style.fill !== 'transparent';
+    ta.style.background = spills ? resolveColor(el.style.fill, store.theme) : '';
+  };
+
+  const showPreview = (s: Session): void => {
+    const el = store.getElement(s.id);
+    if (!isTextBearing(el) || s.wrap.hidden) {
+      preview.element.hidden = true;
+      return;
+    }
+    const box = s.ta.getBoundingClientRect();
+    const base = layer.getBoundingClientRect();
+    preview.update({
+      element: el,
+      value: s.ta.value,
+      anchor: { left: box.left - base.left, top: box.top - base.top, bottom: box.bottom - base.top },
+      layer: { w: base.width, h: base.height },
+      theme: store.theme,
+      images: app.images,
+    });
+  };
+
+  const refresh = (s: Session): void => {
+    place(s);
+    showPreview(s);
   };
 
   const finish = (): void => {
     const s = session;
     if (!s) return;
     session = null;
+    preview.element.hidden = true;
     busy = true;
     try {
       s.dispose();
@@ -239,7 +311,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
       if (!isTextBearing(cur)) return;
       const value = ta.value.replace(/\r\n?/g, '\n');
       if (value !== cur.text) store.updateElements([relayout({ ...cur, text: value })]);
-      if (session) place(session);
+      if (session) refresh(session);
     };
     const onKey = (e: KeyboardEvent): void => {
       e.stopPropagation();
@@ -374,7 +446,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     session = s;
     for (const [type, fn] of areaListeners) document.addEventListener(type, fn, true);
     layer.append(wrap);
-    place(s);
+    refresh(s);
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(ta.value.length, ta.value.length);
   };
@@ -382,8 +454,12 @@ export function initTextEditor(app: App, root: HTMLElement): void {
   const sync = (): void => {
     if (session && session.id !== store.editingId) finish();
     if (!session && store.editingId !== null) start(store.editingId);
-    else if (session) place(session);
+    else if (session) refresh(session);
   };
+
+  onMathReady(() => {
+    if (session) refresh(session);
+  });
 
   store.subscribe((changed) => {
     if (busy) return;

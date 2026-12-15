@@ -94,11 +94,14 @@ async function testServer(dataDir) {
 
 // ------------------------------------------------------------------ pages
 /**
- * A fresh browser context (= another device) with the app booted. Console
+ * A fresh browser context (= another device) with the app booted on its board
+ * (`#board`; without a hash a first visit shows the home page). The first-visit
+ * sign-in question is marked as already asked, unless `firstVisit`: then the
+ * context is a browser that never saw the app, at the plain address. Console
  * errors, uncaught exceptions and CSP violations are collected; `allow` lists
  * the errors a test provokes on purpose.
  */
-async function device(env, { viewport = DESKTOP, mobile = false, url = env.server.url, ready = true } = {}) {
+async function device(env, { viewport = DESKTOP, mobile = false, url = env.server.url, ready = true, firstVisit = false } = {}) {
   const ctx = await env.browser.newContext({
     viewport,
     hasTouch: mobile,
@@ -112,6 +115,15 @@ async function device(env, { viewport = DESKTOP, mobile = false, url = env.serve
       console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`);
     });
   });
+  if (!firstVisit) {
+    await ctx.addInitScript(() => {
+      try {
+        localStorage.setItem('quickwb.signin-prompted', '1');
+      } catch {
+        // about:blank has no storage.
+      }
+    });
+  }
   const page = await ctx.newPage();
   page.__choosers = [];
   page.on('filechooser', (fc) => {
@@ -123,13 +135,17 @@ async function device(env, { viewport = DESKTOP, mobile = false, url = env.serve
     if (m.type() === 'error' || /Content Security Policy/i.test(m.text())) env.errors.push(`console: ${m.text()}`);
   });
   page.on('pageerror', (e) => env.errors.push(`pageerror: ${e.message}`));
-  await page.goto(url);
-  if (ready) await appReady(page);
+  await page.goto(firstVisit ? url : `${url}#board`);
+  if (ready) await (firstVisit ? anyViewReady(page) : appReady(page));
   return page;
 }
 
+/** A board is up. */
 const appReady = (page) =>
   page.waitForFunction(() => document.documentElement.dataset.ready === 'true' && window.__quickwb, null, { timeout: 30000 });
+
+/** The home page or a board is up. */
+const anyViewReady = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === 'true', null, { timeout: 30000 });
 
 /** Run `action`, which makes the app reload itself, and wait for the new page. */
 async function reloads(page, action) {
@@ -296,6 +312,12 @@ const browserStorage = (page) =>
     return { local, elements: boards.reduce((n, b) => n + (b.document?.elements.length ?? 0), 0), assets: assets.length };
   });
 
+/** The remembered view names a board and a theme, nothing of the content. */
+function assertViewOnly(raw) {
+  const view = JSON.parse(raw);
+  assert.deepEqual(Object.keys(view).filter((k) => !['view', 'id', 'theme'].includes(k)), [], `only the view is remembered: ${raw}`);
+}
+
 const inViewport = async (page, locator, what) => {
   const b = await locator.boundingBox();
   const v = page.viewportSize();
@@ -335,7 +357,9 @@ test('without a server there is no account UI at all', async (env) => {
   assert.equal(await page.locator('.qwb-account-btn, .qwb-sync, .qwb-account-notice').count(), 0);
   await page.locator('.menu-btn').click();
   await page.getByRole('menuitem', { name: 'Keyboard shortcuts' }).waitFor();
-  assert.equal(await page.getByRole('menuitem', { name: /Sign|boards|Account/ }).count(), 0);
+  assert.equal(await page.getByRole('menuitem', { name: /Sign|My boards|Account/ }).count(), 0);
+  // The home page needs no server.
+  await page.getByRole('menuitem', { name: /Home/ }).waitFor();
 });
 
 test('create an account, draw, add an image, reload, sign out, sign in on another device', async (env) => {
@@ -350,14 +374,18 @@ test('create an account, draw, add an image, reload, sign out, sign in on anothe
   assert.deepEqual(await els(a), before);
   assert.ok(await assetsPresent(a));
   let kept = await browserStorage(a);
-  assert.deepEqual(Object.keys(kept.local), ['quickwb.account'], 'only the pointer is in localStorage');
+  // The pointer, where to open the next time, and that the sign-in question was asked.
+  assert.deepEqual(Object.keys(kept.local).sort(), ['quickwb.account', 'quickwb.signin-prompted', 'quickwb.view'], 'nothing else is in localStorage');
   assert.ok(!kept.local['quickwb.account'].includes(PASSWORD));
+  assertViewOnly(kept.local['quickwb.view']);
+  for (const value of Object.values(kept.local)) assert.ok(!value.includes('kept on the server') && !value.includes(PASSWORD), 'no content, no password');
   assert.deepEqual([kept.elements, kept.assets], [0, 0], 'nothing of the account board in IndexedDB');
   await reloads(a, () => menu(a, 'Sign out'));
   assert.equal(await count(a), 0, 'signed out: the (empty) browser board');
   assert.equal(await a.locator('.qwb-account-notice').count(), 0);
   kept = await browserStorage(a);
-  assert.deepEqual(kept.local, {});
+  assert.deepEqual(Object.keys(kept.local).sort(), ['quickwb.signin-prompted', 'quickwb.view'], 'the pointer is gone');
+  assertViewOnly(kept.local['quickwb.view']);
 
   const b = await env.device();
   await signIn(b, 'alice');
@@ -442,6 +470,66 @@ test('a new account takes over the look of this browser, and nothing changes whi
     assert.equal(await count(page), 0);
     release();
   });
+});
+
+test('first visit: signing in from the question shows the account on the home page; the site resumes the last board', async (env) => {
+  const page = await env.device({ firstVisit: true });
+  const dlg = page.locator('.qwb-auth-dialog');
+  await dlg.getByRole('button', { name: 'Continue without signing in' }).waitFor();
+  await fillAuth(page, 'gina', PASSWORD, true);
+  await reloads(page, () => submitAuth(page));
+  await page.getByText('Saved in your account (gina).').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.view), 'home', 'still the home page, now of the account');
+  assert.equal(await dlg.count(), 0);
+
+  const card = (name) => page.locator('.qwb-home-card', { has: page.getByText(name, { exact: true }) });
+  const view = (name) =>
+    page.waitForFunction((v) => !window.__beforeReload && document.documentElement.dataset.view === v && document.documentElement.dataset.ready === 'true', name, { timeout: 30000 });
+  const go = async (action, name) => {
+    await page.evaluate(() => (window.__beforeReload = true));
+    await action();
+    await view(name);
+    if (name === 'board') await appReady(page);
+  };
+
+  // Two boards of the account, each with its own content.
+  await go(() => page.locator('.qwb-home-new').click(), 'board');
+  await typeText(page, 500, 300, 'alpha');
+  await saved(page);
+  await go(() => page.getByRole('button', { name: 'All boards' }).click(), 'home');
+  await go(() => page.locator('.qwb-home-new').click(), 'board');
+  assert.equal(await count(page), 0);
+  await typeText(page, 500, 300, 'beta');
+  // Leaving saves first: no wait here.
+  await go(() => page.getByRole('button', { name: 'All boards' }).click(), 'home');
+  await page.locator('.qwb-home-card').first().waitFor();
+  const names = await page.locator('.qwb-home-name').allTextContents();
+  assert.ok(names.length >= 2 && new Set(names).size === names.length, `boards: ${names}`);
+  const [newest, older] = names;
+  await page.locator('.qwb-home-thumb[data-state="ready"]').first().waitFor();
+
+  await page.getByRole('button', { name: `Rename ${older}`, exact: true }).click();
+  await page.getByLabel('Board name', { exact: true }).fill('Alpha board');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await card('Alpha board').waitFor();
+
+  await go(() => card('Alpha board').locator('.qwb-home-open').click(), 'board');
+  assert.deepEqual(await texts(page), ['alpha']);
+  // The site, opened again without an address, comes back to that board.
+  const again = await page.context().newPage();
+  await again.goto(env.server.url);
+  await appReady(again);
+  assert.deepEqual(await texts(again), ['alpha']);
+  await again.close();
+
+  await go(() => page.getByRole('button', { name: 'All boards' }).click(), 'home');
+  await page.getByRole('button', { name: `Delete ${newest}`, exact: true }).click();
+  await page.getByRole('button', { name: 'Delete board' }).click();
+  await card(newest).waitFor({ state: 'detached' });
+  await page.reload();
+  await view('home');
+  await card('Alpha board').waitFor();
+  assert.equal(await card(newest).count(), 0, 'deleted on the server');
 });
 
 test('several boards: new, rename, switch, delete another and the open one', async (env) => {

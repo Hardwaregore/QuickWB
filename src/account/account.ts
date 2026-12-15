@@ -1,16 +1,18 @@
 /**
  * Accounts, as main.ts sees them:
  *  1. detectAccount(): is there a QuickWB server, and is somebody signed in?
- *  2. signed in: openAccountBoard() loads the board and the settings from the
+ *  2. signed in, showing a board: openAccountBoard() loads it and the settings from the
  *     server into the store (instead of io/persist.ts). Until that worked the
  *     app is not mounted, so nothing can be saved over an unread board.
  *  3. mountAccount(): the account UI for the kind of visit (none without a server).
+ *     The home page has its own (home/start.ts).
  */
 import './account.css';
 import type { App } from '../app';
 import type { BoardMeta } from '../../server/protocol';
 import { sanitizeStyle } from '../core/serialize';
 import type { Store } from '../core/store';
+import type { TopBar } from '../home/topbar';
 import { osTheme, type PersistenceInit } from '../io/persist';
 import { useAccountSettings } from '../solve/settings';
 import { h } from '../ui/dom';
@@ -18,9 +20,9 @@ import { ApiFailure, createApi, errorText, type Api } from './api';
 import { mountGuest } from './guest';
 import { takeHandoff } from './handoff';
 import { chooseBoard, loadBoard, type LoadedBoard } from './load';
-import { clearPointer, readPointer, writePointer } from './pointers';
+import { clearPointer, firstVisit, readPointer, writePointer } from './pointers';
 import { createSettingsWriter } from './settingswriter';
-import { mountSignedIn, type AccountSession } from './signedin';
+import { mountSignedIn, type AccountSession, type SignedInControls } from './signedin';
 import { decideStartup, type Startup } from './startup';
 
 /** A static host answers quickly; a server that hangs must not hold up the board for long. */
@@ -42,12 +44,18 @@ export async function detectAccount(): Promise<Visit> {
  * Load the signed-in user's board into the store, with a loading card. A failure
  * stays on screen (Retry, another board, sign out) until a board was loaded.
  */
-export async function openAccountBoard(root: HTMLElement, visit: Visit, store: Store): Promise<AccountSession | null> {
+export async function openAccountBoard(
+  root: HTMLElement,
+  visit: Visit,
+  store: Store,
+  /** The board the address names; without one, the one opened last. */
+  boardId: string | null = null,
+): Promise<AccountSession | null> {
   const { api, startup } = visit;
   if (startup.kind !== 'user') return null;
   const { user } = startup;
   const pointer = readPointer();
-  let wanted = pointer?.username === user.username ? pointer.boardId : undefined;
+  let wanted = boardId ?? (pointer?.username === user.username ? pointer.boardId : undefined);
   writePointer({ username: user.username, boardId: wanted });
 
   const card = h('div', { class: 'qwb-boot-card card' });
@@ -106,7 +114,7 @@ export async function openAccountBoard(root: HTMLElement, visit: Visit, store: S
   const settingsLoaded = stored.loaded;
   const writer = createSettingsWriter({
     put: (s) => api.putSettings(s),
-    storedKey: settingsLoaded ? undefined : async () => (await api.getSettings())?.apiKey ?? '',
+    stored: settingsLoaded ? undefined : () => api.getSettings(),
     verifyUser,
     onError: (err) => session?.onSettingsError(err),
   });
@@ -153,6 +161,7 @@ function failure(
       h('p', { class: 'dialog-message', text: `${message} Nothing was changed.` }),
       note,
       others,
+      h('a', { class: 'qwb-link', href: '#home', text: 'All boards' }),
       h('div', { class: 'dialog-actions' }, out, retry),
     );
     retry.focus({ preventScroll: true });
@@ -184,14 +193,21 @@ function failure(
   });
 }
 
+/** The account UI of a board. Resolves what leaving it takes when signed in, else null. */
 export function mountAccount(
   app: App,
   root: HTMLElement,
   visit: Visit,
   session: AccountSession | null,
   persisted: PersistenceInit | null,
-): void {
+  top: TopBar,
+): SignedInControls | null {
   const { api, startup } = visit;
-  if (session) mountSignedIn(app, root, session);
-  else if (startup.kind !== 'none' && startup.kind !== 'user') mountGuest(app, root, api, startup, persisted);
+  if (session) {
+    // Signed in already: the first-visit question is never needed here.
+    firstVisit();
+    return mountSignedIn(app, root, session, top);
+  }
+  if (startup.kind !== 'none' && startup.kind !== 'user') mountGuest(app, root, api, startup, persisted);
+  return null;
 }

@@ -1,0 +1,332 @@
+/*
+ * The graph panel and the interact layer (src/graph/). Uses the tokens of
+ * styles.css.
+ */
+
+.graph-panel {
+  top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+  left: calc(var(--gap) + var(--safe-l));
+  width: 288px;
+  max-height: calc(100vh - 2 * var(--gap) - var(--safe-t) - var(--safe-b) - 2 * var(--bar) - 16px);
+  display: flex;
+  flex-direction: column;
+  animation: pop-in 0.14s var(--ease);
+}
+.graph-panel.dock-right {
+  left: auto;
+  right: calc(var(--gap) + var(--safe-r));
+}
+.graph-panel.collapsed {
+  width: auto;
+}
+
+.graph-fold {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: var(--btn);
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+.graph-fold .icon {
+  transition: transform 0.14s var(--ease);
+}
+.graph-fold[aria-expanded='true'] .icon {
+  transform: rotate(180deg);
+}
+
+.graph-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 2px 10px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.graph-body > * {
+  flex: none;
+}
+
+.graph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.graph-params {
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.graph-curve,
+.graph-param {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.graph-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.graph-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.graph-expr {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.graph-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.graph-num {
+  font-variant-numeric: tabular-nums;
+}
+.graph-error {
+  margin: 0 0 0 28px;
+  color: var(--danger);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.graph-range-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 28px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+.graph-range-row span {
+  flex: none;
+  white-space: nowrap;
+}
+.graph-range-row .graph-input {
+  height: 26px;
+  padding: 0 5px;
+}
+
+.graph-swatch {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.graph-swatch::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: var(--swatch, var(--ink));
+}
+.graph-panel .icon-btn.graph-small {
+  width: 30px;
+  height: 30px;
+}
+
+.graph-text-btn {
+  flex: none;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.graph-text-btn:hover,
+.graph-swatch:hover,
+.graph-play:hover,
+.graph-fold:hover {
+  background: var(--surface-2);
+}
+.graph-text-btn[aria-expanded='true'],
+.graph-explore[aria-pressed='true'] {
+  background: var(--surface-3);
+}
+.graph-text-btn:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.graph-add {
+  align-self: flex-start;
+}
+.graph-explore {
+  margin-right: auto;
+}
+
+/* Play (a triangle) / pause (two bars), drawn with borders. */
+.graph-play {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.graph-play::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 8px solid currentColor;
+  transform: translate(-35%, -50%);
+}
+.graph-play.on::before {
+  width: 8px;
+  height: 10px;
+  border-width: 0 3px;
+  border-style: solid;
+  border-color: currentColor;
+  transform: translate(-50%, -50%);
+}
+.graph-name {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.graph-slider {
+  width: 100%;
+}
+.graph-actions {
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- interact layer ---------- */
+
+/* Behind the rest of the chrome, over the board. */
+#ui > .graph-interact {
+  position: absolute;
+  z-index: -1;
+  border-radius: 6px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  touch-action: none;
+  cursor: grab;
+}
+.graph-interact.dragging {
+  cursor: grabbing;
+}
+.graph-marker {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--ink-2);
+  pointer-events: none;
+}
+.graph-tip {
+  position: absolute;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translate(10px, -115%);
+  pointer-events: none;
+}
+.graph-tip.left {
+  transform: translate(calc(-100% - 10px), -115%);
+}
+.graph-hint {
+  position: absolute;
+  left: 50%;
+  bottom: -28px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 11px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.graph-done {
+  position: absolute;
+  top: -38px;
+  right: 0;
+  height: 30px;
+  box-shadow: var(--shadow);
+}
+
+/* The solve chip (ui/solve.css) shares the panel's row: keep it clear of the panel. */
+@media (min-width: 640px) {
+  #ui:has(> .graph-panel:not([hidden], .dock-right)) > .chrome.solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l) + 288px + 8px);
+  }
+  #ui:has(> .graph-panel.collapsed:not([hidden], .dock-right)) > .chrome.solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l) + 128px + 8px);
+  }
+  #ui:has(> .graph-panel.dock-right:not([hidden])) > .chrome.solve-bar {
+    --solve-r: calc(var(--gap) + var(--safe-r) + 288px + 8px);
+  }
+}
+
+/* ---------- narrow screens: a sheet above the toolbar ---------- */
+
+@media (max-width: 639.98px) {
+  .graph-panel {
+    top: auto;
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r));
+    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
+    width: auto;
+    max-height: min(45vh, 380px);
+  }
+  .graph-panel.collapsed {
+    right: auto;
+  }
+  /* The solve chip takes the row just above the toolbar while it shows. */
+  #ui:has(> .solve-bar:not([hidden])) > .graph-panel {
+    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 16px);
+  }
+  /* 16px keeps iOS from zooming the page into a focused field. */
+  .graph-input {
+    height: 34px;
+    font-size: 16px;
+  }
+}
+
+@media (forced-colors: active) {
+  .graph-swatch::before {
+    forced-color-adjust: none;
+  }
+}

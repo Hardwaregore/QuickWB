@@ -18,8 +18,16 @@
  * Total decoded bytes are bounded by an LRU budget; evicted bitmaps are
  * closed. Levels drawn in the last couple of seconds are never evicted (the
  * budget may be exceeded rather than re-decoding what is on screen).
+ *
+ * PDF pages (image elements with `page`) are not decoded here: they are
+ * rendered on demand by pdf/pages.ts, behind getPage / pageStatus. Offscreen
+ * renders (export, capture) go through renderWhenReady.
  */
 import type { AssetStore } from '../core/assets';
+import { MAX_EXPORT_PIXELS } from '../core/constants';
+import type { Camera, ImageElement, Viewport, WBElement } from '../core/types';
+import { visibleUnitRect, type UnitRect } from '../pdf/geometry';
+import { PdfPageCache, type PdfCacheOptions, type PdfPageDraw } from '../pdf/pages';
 
 export interface DecodedImage {
   readonly source: CanvasImageSource;
@@ -285,12 +293,19 @@ export class ImageCache {
   private readonly entries = new Map<string, Entry>();
   private bytes = 0;
   private lastEvict = 0;
+  private readonly pdf: PdfPageCache;
+  /** Bitmaps rendered for the offscreen render in progress, by element id. */
+  private prepared: ReadonlyMap<string, PdfPageDraw> | null = null;
 
   constructor(
     private readonly assets: AssetStore,
     /** Decoded-bytes budget for raster levels (see IMAGE_BUDGET_BYTES). */
     private readonly budget: number = IMAGE_BUDGET_BYTES,
-  ) {}
+    pdfOptions?: PdfCacheOptions,
+  ) {
+    this.pdf = new PdfPageCache(assets, pdfOptions);
+    this.pdf.onReady = () => this.onReady?.();
+  }
 
   /** Total bytes of decoded raster levels currently held. */
   get decodedBytes(): number {
@@ -519,6 +534,78 @@ export class ImageCache {
     for (const [id, entry] of [...this.entries]) {
       const asset = this.assets.get(id);
       if (!asset || asset.blob !== entry.blob) this.dispose(id, entry);
+    }
+    this.pdf.prune();
+  }
+
+  /**
+   * The bitmaps of a PDF page element, or null while there is nothing to show.
+   * `wantW` x `wantH` = the whole element in device px, `visible` = the part
+   * of it in view. Starts (or sharpens) the rendering as needed.
+   */
+  getPage(el: ImageElement, wantW: number, wantH: number, visible: UnitRect): PdfPageDraw | null {
+    if (el.page === undefined) return null;
+    return this.prepared?.get(el.id) ?? this.pdf.get(el.assetId, el.page, wantW, wantH, visible);
+  }
+
+  pageStatus(el: ImageElement): 'ready' | 'loading' | 'error' | 'missing' {
+    return this.pdf.status(el.assetId, el.page ?? 1);
+  }
+
+  /**
+   * For a render that happens once (export, capture): decode every image and
+   * render every PDF page `elements` will show with this camera, at the size
+   * they are shown, then call `draw`, which must do its renderScene
+   * synchronously. A page that can not be rendered is left to the placeholder.
+   */
+  async renderWhenReady<T>(
+    elements: readonly WBElement[],
+    camera: Camera,
+    viewport: Viewport,
+    pixelRatio: number,
+    draw: () => T,
+  ): Promise<T> {
+    const images = elements.filter((el): el is ImageElement => el.type === 'image');
+    await this.ensure(images.filter((el) => el.page === undefined).map((el) => el.assetId));
+    const ready = new Map<string, PdfPageDraw>();
+    const release: (() => void)[] = [];
+    try {
+      const z = camera.z;
+      for (const el of images) {
+        if (el.page === undefined) continue;
+        const frame = {
+          cx: (el.x + el.w / 2 - camera.x) * z,
+          cy: (el.y + el.h / 2 - camera.y) * z,
+          cos: Math.cos(el.rotation),
+          sin: Math.sin(el.rotation),
+          w: el.w * z,
+          h: el.h * z,
+        };
+        const visible = visibleUnitRect(frame, viewport);
+        if (!visible) continue;
+        try {
+          const page = await this.pdf.renderNow(
+            el.assetId,
+            el.page,
+            frame.w * pixelRatio,
+            frame.h * pixelRatio,
+            visible,
+            MAX_EXPORT_PIXELS,
+          );
+          ready.set(el.id, page.draw);
+          release.push(page.close);
+        } catch (err) {
+          console.warn('Could not render a PDF page', err);
+        }
+      }
+      this.prepared = ready;
+      try {
+        return draw();
+      } finally {
+        this.prepared = null;
+      }
+    } finally {
+      for (const close of release) close();
     }
   }
 }

@@ -14,6 +14,7 @@ import {
 import { HANDLE_HIT_RADIUS, frameCorners, frameHandles, hitHandle, isSmallFrame, lineHandleRadius, lineHandles, selectionFrame } from '../core/handles';
 import { pointInPolygon, rectFromPoints, snapAngle } from '../core/geometry';
 import type { Store } from '../core/store';
+import { requestGraphInteract } from '../graph/bus';
 import type { Handle, LineElement, Point, SelectionFrame, WBElement } from '../core/types';
 import { isTextEditable, labelTargetAt, startNewText } from './draw';
 import { CLICK_PX, HIT_PX, screenDist, tapGesture } from './gesture';
@@ -222,6 +223,10 @@ function doubleClickGesture(ctx: ToolContext): Gesture {
     const hit = hitElement(store, s.world) ?? labelTargetAt(store, s.world);
     if (!hit) startNewText(ctx, s.world);
     else if (hit.type === 'file') app.actions.downloadFile(hit.id);
+    else if (hit.type === 'graph') {
+      store.setSelection([hit.id]);
+      requestGraphInteract(hit.id);
+    }
     else if (isTextEditable(hit, false)) store.setEditing(hit.id);
   });
 }
