@@ -341,6 +341,10 @@ button {
 .toolbar-scroll::-webkit-scrollbar {
   display: none;
 }
+.toolbar-scroll > .icon-btn:focus-visible {
+  /* Inside the button: the scroller clips a ring drawn outside it. */
+  outline-offset: -2px;
+}
 .toolbar-sep {
   flex: none;
   width: 1px;
@@ -961,7 +965,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  min-width: 44px;
+  /* As wide as its keys: a wider box shows a hover outline much bigger than a single key. */
   min-height: 30px;
   padding: 2px 4px;
   border: 1px solid transparent;

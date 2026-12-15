@@ -97,6 +97,7 @@ function tidy(text: string): string {
     .replace(/\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|ln|log|exp|arcsin|arccos|arctan|sqrt|abs|root)\s+\(/g, '$1(')
     .replace(/\(\s+/g, '(')
     .replace(/\s+\)/g, ')')
+    .replace(/\s*\*\s*/g, '*')
     .replace(/([=+,])\s+/g, '$1')
     .replace(/\s+([=+])/g, '$1')
     .replace(/\s{2,}/g, ' ')

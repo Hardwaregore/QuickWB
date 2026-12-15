@@ -94,19 +94,32 @@ export function mountToolbar(app: App, root: HTMLElement): void {
 
   const sep = (): HTMLElement => h('div', { class: 'toolbar-sep', 'aria-hidden': 'true' });
 
+  /**
+   * An insert button the pointer pressed gives the focus up: held on, it would draw its keyboard ring
+   * (clipped by the bar) as soon as a key such as Delete is pressed. A key press on it keeps the focus.
+   */
+  const releaseAfterClick = (e: MouseEvent): void => {
+    if (e.detail > 0 && e.currentTarget instanceof HTMLElement) e.currentTarget.blur();
+  };
   const imageBtn = iconButton({
     icon: 'image',
     label: 'Insert image or file',
     command: 'insertFiles',
     tipPos: tipPos(),
-    onClick: () => actions.insertFiles(),
+    onClick: (e) => {
+      actions.insertFiles();
+      releaseAfterClick(e);
+    },
   });
   const graphBtn = iconButton({
     icon: 'graph',
     label: 'Insert graph',
     command: 'insertGraph',
     tipPos: tipPos(),
-    onClick: () => actions.insertGraph(),
+    onClick: (e) => {
+      actions.insertGraph();
+      releaseAfterClick(e);
+    },
   });
   const lockBtn = iconButton({
     icon: 'pin',
