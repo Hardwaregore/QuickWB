@@ -886,6 +886,21 @@ export function withoutLock<T extends WBElement>(el: T): T {
   return rest as T;
 }
 
+/**
+ * Copies of several elements (cloneElement each) that keep their grouping: a
+ * group is copied as a new group, never joined to the original one.
+ */
+export function cloneElements<T extends WBElement>(els: readonly T[], dx: number, dy: number): T[] {
+  const groups = new Map<string, string>();
+  return els.map((el) => {
+    const copy = cloneElement(el, dx, dy);
+    if (el.group === undefined) return copy;
+    let id = groups.get(el.group);
+    if (id === undefined) groups.set(el.group, (id = newId()));
+    return { ...copy, group: id };
+  });
+}
+
 /** Deep-enough copy with a fresh id, moved by (dx, dy). Copies are never locked. */
 export function cloneElement<T extends WBElement>(el: T, dx: number, dy: number): T {
   const copy: T = withoutLock({ ...el, id: newId(), x: el.x + finite(dx), y: el.y + finite(dy) });

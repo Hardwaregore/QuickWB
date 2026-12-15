@@ -271,9 +271,27 @@ async function openBoards(page) {
   await page.locator('.qwb-boards-dialog li.qwb-board').first().waitFor();
 }
 
-async function openProfile(page) {
-  await menu(page, /^Account \(/);
-  await page.locator('.qwb-profile-dialog').waitFor();
+/** The account page (#account), opened from the board's menu: the page reloads into it. */
+async function openAccountPage(page, entry = /^Account \(/) {
+  await reloads(page, () => menu(page, entry));
+  await page.locator('.qwb-account-page').waitFor();
+}
+
+/** Back from the account page to the board it was opened from. */
+async function backToBoard(page) {
+  await page.locator('.qwb-account-page .qwb-back').click();
+  await appReady(page);
+}
+
+/** Put the API key into the Solve settings of the account, on the account page, and come back to the board. */
+async function saveApiKey(page, key) {
+  await openAccountPage(page, 'Solve settings…');
+  await page.getByLabel('Claude API key').fill(key);
+  const stored = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
+  await page.locator('.qwb-account-page form').first().getByRole('button', { name: 'Save' }).click();
+  assert.equal((await stored).status(), 204);
+  await page.locator('.qwb-account-page .qwb-saved', { hasText: 'Saved to your account.' }).waitFor();
+  await backToBoard(page);
 }
 
 const boardNames = (page) => page.locator('.qwb-boards-dialog .qwb-board-name').allTextContents();
@@ -415,9 +433,11 @@ test('the browser board and the API key move into a new account', async (env) =>
   await openBoards(page);
   assert.deepEqual(await boardNames(page), ['From this browser']);
   await page.keyboard.press('Escape');
-  await menu(page, 'Solve settings…');
-  await page.getByRole('dialog', { name: 'Solve settings' }).getByText('Saved in your account').waitFor();
-  await page.keyboard.press('Escape');
+  // The key is in the account's Solve settings, on the account page.
+  await openAccountPage(page, 'Solve settings…');
+  assert.equal(await page.getByLabel('Claude API key').inputValue(), KEY);
+  await page.getByText('Saved in your account: sk-ant-…z-AA').waitFor();
+  await backToBoard(page);
   await reloads(page, () => menu(page, 'Sign out'));
   await waitCount(page, 2); // the browser's own board is still there
   kept = await browserStorage(page);
@@ -645,17 +665,16 @@ for (const outcome of ['answer', 'cancel']) {
     let release;
     const keys = await mockClaude(b, new Promise((resolve) => (release = resolve)));
     await signIn(b, 'sol');
-    await menu(b, 'Solve settings…');
-    const dlg = b.getByRole('dialog', { name: 'Solve settings' });
-    await dlg.getByLabel('Claude API key').fill(KEY);
-    await dlg.getByRole('button', { name: 'Save' }).click();
-    await dlg.waitFor({ state: 'detached' });
+    await saveApiKey(b, KEY);
     await typeText(a, 500, 500, 'from A');
     await saved(a);
 
     await b.keyboard.press('s');
     await b.waitForFunction(() => window.__quickwb.store.tool === 'solve');
     await drag(b, 440, 260, 760, 370);
+    // The area waits for its question; Enter asks about it as it is.
+    await b.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+    await b.locator('textarea.solve-question').press('Enter');
     await b.waitForFunction(() => window.__quickwb.store.solve?.phase === 'working');
     while (keys.length === 0) await b.waitForTimeout(50);
     await b.evaluate(() => (window.__samePage = true));
@@ -703,7 +722,7 @@ test('a changed password signs other devices out; signing in again keeps their c
   await saved(a);
   const b = await env.device();
   await signIn(b, 'finn');
-  await openProfile(a);
+  await openAccountPage(a);
   const form = a.locator('.qwb-password-form');
   await form.getByLabel('Current password').fill('not the password');
   await form.getByLabel('New password', { exact: true }).fill('a brand new password');
@@ -713,7 +732,7 @@ test('a changed password signs other devices out; signing in again keeps their c
   await form.getByLabel('Current password').fill(PASSWORD);
   await form.getByRole('button', { name: 'Change password' }).click();
   await form.locator('.qwb-changed').waitFor();
-  await a.keyboard.press('Escape');
+  await backToBoard(a);
   await drawRect(a); // the device that changed it stays signed in
   await saved(a);
   await reloads(a, () => menu(a, 'Sign out'));
@@ -734,13 +753,55 @@ test('a changed password signs other devices out; signing in again keeps their c
   assert.deepEqual(await texts(b), ['made while signed out']);
 });
 
+test('the account page: the Solve settings are saved in the account and kept over a reload; Remove key; Back; sign out', async (env) => {
+  const page = await env.device();
+  await signIn(page, 'ada', { register: true });
+  await openAccountPage(page);
+  assert.equal(await page.evaluate(() => location.hash), '#account');
+  await page.getByRole('heading', { name: 'Account', exact: true }).waitFor();
+  await page.getByText('Signed in as ada').waitFor();
+  const key = page.getByLabel('Claude API key');
+  assert.equal(await key.getAttribute('type'), 'password');
+  await key.fill(KEY);
+  await page.getByRole('button', { name: 'Show API key' }).click();
+  assert.equal(await key.getAttribute('type'), 'text');
+  await page.getByRole('button', { name: 'Hide API key' }).click();
+  assert.equal(await key.getAttribute('type'), 'password');
+  await page.getByLabel('Effort').selectOption('low');
+  await page.getByLabel('Custom instructions').fill('Answer in French.');
+  const stored = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
+  const form = page.locator('.qwb-account-page form').first();
+  await form.getByRole('button', { name: 'Save' }).click();
+  assert.equal((await stored).status(), 204);
+  await page.getByText('Saved to your account.').waitFor();
+  await page.getByText('Saved in your account: sk-ant-…z-AA').waitFor();
+  assert.ok(!JSON.stringify((await browserStorage(page)).local).includes(KEY), 'not in this browser');
+
+  await reloads(page, () => page.reload());
+  assert.equal(await page.getByLabel('Claude API key').inputValue(), KEY, 'kept');
+  assert.equal(await page.getByLabel('Effort').inputValue(), 'low');
+  assert.equal(await page.getByLabel('Custom instructions').inputValue(), 'Answer in French.');
+  await page.getByRole('button', { name: 'Remove key' }).click();
+  await page.getByText('Saved to your account.').waitFor();
+  assert.equal(await page.getByLabel('Claude API key').inputValue(), '');
+  assert.equal(await page.getByRole('button', { name: 'Remove key' }).isVisible(), false);
+  assert.equal(await page.getByLabel('Effort').inputValue(), 'low', 'the other settings stay');
+
+  // Back goes to the board, Sign out leaves the account for the home page.
+  await backToBoard(page);
+  await openAccountPage(page);
+  await reloads(page, () => page.locator('.qwb-account-page').getByRole('button', { name: 'Sign out' }).click());
+  await page.waitForFunction(() => document.documentElement.dataset.view === 'home');
+  assert.equal(await page.locator('.qwb-account-page, .qwb-home-account').count(), 0, 'signed out');
+});
+
 test('deleting the account removes it', async (env) => {
   env.allow(/status of 40[13]/);
   const page = await env.device();
   await signIn(page, 'gus', { register: true });
   await drawRect(page);
   await saved(page);
-  await openProfile(page);
+  await openAccountPage(page);
   const form = page.locator('.qwb-delete-form');
   await form.getByLabel('Password').fill('not the password');
   await form.getByRole('button', { name: 'Delete account' }).click();
@@ -748,7 +809,12 @@ test('deleting the account removes it', async (env) => {
   await form.locator('.qwb-error', { hasText: 'wrong' }).waitFor();
   await form.getByLabel('Password').fill(PASSWORD);
   await form.getByRole('button', { name: 'Delete account' }).click();
+  // The page goes to the home page, signed out.
   await reloads(page, () => page.getByRole('button', { name: 'Delete account' }).last().click());
+  await page.waitForFunction(() => document.documentElement.dataset.view === 'home');
+  assert.equal(await page.locator('.qwb-home-account, .qwb-account-page').count(), 0, 'no account any more');
+  await page.goto(`${env.server.url}#board`);
+  await appReady(page);
   assert.equal(await count(page), 0);
   assert.equal(await page.locator('.qwb-sync, .qwb-account-notice').count(), 0);
   await openSignIn(page);
@@ -841,13 +907,7 @@ async function filesAndSolve(env, url) {
   await exportBoard(page, 'PNG');
   await exportBoard(page, 'PDF');
 
-  await menu(page, 'Solve settings…');
-  const dlg = page.getByRole('dialog', { name: 'Solve settings' });
-  await dlg.getByLabel('Claude API key').fill(KEY);
-  const stored = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
-  await dlg.getByRole('button', { name: 'Save' }).click();
-  await dlg.waitFor({ state: 'detached' });
-  assert.equal((await stored).status(), 204);
+  await saveApiKey(page, KEY);
   await saved(page);
   await reloads(page, () => page.reload());
   assert.equal(await count(page), 4);
@@ -856,6 +916,8 @@ async function filesAndSolve(env, url) {
   await page.waitForFunction(() => window.__quickwb.store.tool === 'solve');
   await page.evaluate(() => window.__quickwb.actions.zoomToFit());
   await drag(page, 250, 180, 1200, 720);
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await page.locator('textarea.solve-question').press('Enter');
   await page.locator('.toast', { hasText: 'Solved.' }).waitFor({ timeout: 20000 });
   assert.deepEqual(keys, [KEY], 'the key from the account went to Anthropic');
   await saved(page);
@@ -903,7 +965,7 @@ for (const [width, height] of [
   [320, 568],
   [390, 844],
 ]) {
-  test(`phone ${width}x${height}: sign in, boards and account dialogs fit`, async (env) => {
+  test(`phone ${width}x${height}: sign in, boards dialog and account page fit`, async (env) => {
     const page = await env.device({ viewport: { width, height }, mobile: true });
     await openSignIn(page);
     await fillAuth(page, `phone${width}`, PASSWORD, true);
@@ -924,11 +986,17 @@ for (const [width, height] of [
     for (const name of ['Save', 'Cancel']) await inViewport(page, dlg.getByRole('button', { name }), name);
     assert.ok((await dlg.getByLabel('Board name', { exact: true }).boundingBox()).width >= 180, 'room to type a name');
     await dlg.getByRole('button', { name: 'Close' }).click();
-    await openProfile(page);
-    const profile = page.locator('.qwb-profile-dialog');
-    await inViewport(page, profile, 'account dialog');
-    await profile.getByRole('button', { name: 'Delete account' }).scrollIntoViewIfNeeded();
-    await inViewport(page, profile.getByRole('button', { name: 'Delete account' }), 'delete button');
+    await openAccountPage(page);
+    // The account page: every part inside the width of the phone, the last button reachable.
+    const view = page.viewportSize();
+    for (const part of await page.locator('.qwb-account-page .qwb-acct-section').all()) {
+      const b = await part.boundingBox();
+      assert.ok(b.x >= -0.5 && b.x + b.width <= view.width + 0.5, `account section inside the width: ${JSON.stringify(b)}`);
+    }
+    const account = page.locator('.qwb-account-page');
+    await inViewport(page, account.getByRole('button', { name: 'Sign out' }), 'sign out');
+    await account.getByRole('button', { name: 'Delete account' }).scrollIntoViewIfNeeded();
+    await inViewport(page, account.getByRole('button', { name: 'Delete account' }), 'delete button');
   });
 }
 

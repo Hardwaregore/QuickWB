@@ -4,18 +4,13 @@
  *
  * start(region):
  *  1. Already working -> toast "Still solving the previous question." and return
- *     (the running solve and its highlight are left alone). A solve that is still
- *     waiting for its settings dialog (step 4) also keeps its place: the new call
- *     is dropped without a toast (the dialog is in front of the user).
- *  2. normalizeRegion; unusable -> clear a 'selecting' highlight, return.
+ *     (the running solve and its highlight are left alone).
+ *  2. normalizeRegion; unusable -> clear a 'selecting' / 'ready' highlight, return.
  *  3. Nothing in the region (elementsInRegion is empty) -> clear the highlight,
  *     toast "Nothing to solve there. Write or draw a question, then drag over it." and return.
- *  4. settings = deps.loadSettings(). No API key -> keep the highlight
- *     (phase 'selecting') and await opts.openSettings(); null (dismissed) ->
- *     clear the highlight and return; saved without a key -> clear the highlight,
- *     error toast "Add your Claude API key in Solve settings." and return (the dialog
- *     is not reopened); otherwise continue with the saved settings (after
- *     repeating check 3: the board may have changed behind the dialog).
+ *  4. settings = deps.loadSettings(). No API key -> clear the highlight, error toast
+ *     "Add your Claude API key in the Solve settings of your account." and return (the settings
+ *     are on the account page; nothing is opened).
  *  5. store.setSolve({ rect, phase: 'working', message: 'Reading the board…' });
  *     remember zoom = store.camera.z (epoch = store.documentEpoch is remembered
  *     from step 4 on).
@@ -57,16 +52,16 @@
  * a refusal ...): it is logged with console.warn for whoever wants the cause; only
  * something that is not a SolveError is a bug and goes to console.error.
  *  - 'aborted': no toast unless the user cancelled (cancel() toasts "Solve cancelled.").
- *  - 'auth': error toast with the message, then opts.openSettings() so the key can be fixed
- *    (the solve is not retried automatically, and start() does not wait for the dialog).
+ *  - 'auth': error toast with the message (the solve is not retried automatically).
  *  - everything else: error toast with the message.
  * start() never rejects.
  *
  * QUESTIONS (question.ts): start() takes the question the solve tool armed. It
  * goes with the picture; with one, an empty region is not refused (step 3) and
  * the question is asked without a picture. ask() is the same run with no region
- * at all: the answer is laid out in the middle of the view, or in the nearest
- * free spot when something is there (deps.layoutInView, at the current zoom).
+ * at all: the picture is what is in view (none when the view is blank) and the answer is laid
+ * out in the middle of the view, or in the nearest free spot when something is there
+ * (deps.layoutInView, at the current zoom).
  * The typed question is cleared once it is answered.
  *
  * THINKING (thinking.ts): from step 5 the log takes the streamed summary (not
@@ -77,8 +72,7 @@
  * measured as it will be drawn.
  *
  * cancel(): abort the running request / wait, clear the highlight, toast "Solve cancelled."
- * No-op when idle. A solve waiting for its settings dialog counts as running: it is
- * dropped the same way and does not continue when the dialog is saved later.
+ * No-op when idle.
  *
  * OWNERSHIP: each start() that gets past step 3 is a Run object, and `this.run`
  * is the one that owns store.solve. cancel() and a board replacement disown the
@@ -118,8 +112,6 @@ export interface SolveDeps {
 }
 
 export interface SolveSessionOptions {
-  /** Open the settings dialog; resolves with the saved settings, or null when dismissed. */
-  openSettings(): Promise<SolveSettings | null>;
   /** Where the thinking summary goes. Default: the app's thinkingLog. */
   readonly thinking?: ThinkingLog;
   /** Overrides for tests. */
@@ -136,7 +128,7 @@ export const REVEAL_MIN_ZOOM_SHARE = 0.7;
 const MSG = {
   busy: 'Still solving the previous question.',
   nothing: 'Nothing to solve there. Write or draw a question, then drag over it.',
-  noKey: 'Add your Claude API key in Solve settings.',
+  noKey: 'Add your Claude API key in the Solve settings of your account.',
   cancelled: 'Solve cancelled.',
   boardChanged: 'The board changed, so the answer was dropped.',
   solved: 'Solved.',
@@ -260,7 +252,7 @@ export class SolveSession {
 
   constructor(
     private readonly app: App,
-    private readonly opts: SolveSessionOptions,
+    opts: SolveSessionOptions = {},
   ) {
     const deps: SolveDeps = { ...DEFAULT_DEPS };
     const overrides: Partial<SolveDeps> = opts.deps ?? {};
@@ -315,7 +307,7 @@ export class SolveSession {
 
   // ------------------------------------------------------------ the run
   private async execute(region: Rect | null, question: string): Promise<void> {
-    const { app, opts, deps } = this;
+    const { app, deps } = this;
     const { store } = app;
 
     const live = this.run;
@@ -356,20 +348,11 @@ export class SolveSession {
     });
 
     try {
-      let settings = deps.loadSettings();
+      const settings = deps.loadSettings();
       if (!hasKey(settings)) {
-        store.setSolve({ rect, phase: 'selecting' });
-        const saved = await untilAborted(signal, opts.openSettings());
-        if (this.run !== run || !saved) return;
-        if (!hasKey(saved)) {
-          app.toast(MSG.noKey, 'error');
-          return;
-        }
-        settings = saved;
-        if (nothingThere()) {
-          app.toast(MSG.nothing);
-          return;
-        }
+        this.release(run);
+        app.toast(MSG.noKey, 'error');
+        return;
       }
 
       run.working = true;
@@ -380,11 +363,12 @@ export class SolveSession {
       if (showThinking) this.thinking.begin();
       else this.thinking.clear();
 
-      // A question over blank board (or over none) is sent without a picture.
-      const blank = question !== '' && (region === null || elementsInRegion(store.elements, rect).length === 0);
+      // Without a region the picture is what is in view. A question over blank board is sent without a picture.
+      const seeing = view ?? rect;
+      const blank = question !== '' && elementsInRegion(store.elements, seeing).length === 0;
       const seen: SolveCapture = blank
         ? { imageBase64: '', mediaType: 'image/png', width: 0, height: 0, typedText: [] }
-        : await untilAborted(signal, deps.capture(app, rect));
+        : await untilAborted(signal, deps.capture(app, seeing));
       if (this.run !== run) return;
       const capture = question === '' ? seen : { ...seen, question };
 
@@ -450,7 +434,6 @@ export class SolveSession {
       if (err instanceof SolveError) console.warn('Solve failed', err);
       else console.error('Solve failed', err);
       app.toast(failure.message || MSG.failed, 'error');
-      if (failure.kind === 'auth') this.offerSettings();
     } finally {
       stopWatching();
       this.release(run);
@@ -470,14 +453,6 @@ export class SolveSession {
     store.addElements(block.elements, { select: takeOver });
     store.commit();
     return takeOver || keepSolving;
-  }
-
-  private offerSettings(): void {
-    try {
-      this.opts.openSettings().catch((err: unknown) => console.error('Solve settings failed', err));
-    } catch (err) {
-      console.error('Solve settings failed', err);
-    }
   }
 
   // ---------------------------------------------------------- ownership
@@ -502,7 +477,7 @@ export class SolveSession {
   /** A highlight left by the gesture for a solve that never became a run. */
   private clearSelecting(): void {
     const { store } = this.app;
-    if (store.solve?.phase === 'selecting') store.setSolve(null);
+    if (store.solve?.phase === 'selecting' || store.solve?.phase === 'ready') store.setSolve(null);
   }
 
   // --------------------------------------------------------------- idle

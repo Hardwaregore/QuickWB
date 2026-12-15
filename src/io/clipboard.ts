@@ -30,7 +30,7 @@
  */
 import type { App } from '../app';
 import { deleteSelection, insertElements, viewportCenter } from '../core/actions';
-import { cloneElement, createText, newId, styleForTool } from '../core/elements';
+import { cloneElements, createText, newId, styleForTool } from '../core/elements';
 import { type AssetRecord, assetToRecord, referencedAssetIds, sanitizeAssetRecords, sanitizeElements } from '../core/serialize';
 import type { Point, WBElement } from '../core/types';
 import { isEditableTarget, isMac } from '../ui/dom';
@@ -139,7 +139,7 @@ function pasteElements(app: App, elements: readonly WBElement[], sourceId: strin
   }
   const d = (CASCADE_PX * pasteCount) / store.camera.z;
   const base = pasteCenter(app) ?? viewportCenter(store);
-  const clones = usable.map((el) => cloneElement(el, 0, 0));
+  const clones = cloneElements(usable, 0, 0);
   insertElements(store, clones, { x: base.x + d, y: base.y + d });
   return true;
 }

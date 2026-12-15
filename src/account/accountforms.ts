@@ -1,8 +1,6 @@
-/** The "Account" dialog: change password, sign out, delete the account. */
+/** The account page's forms: change the password, delete the account. */
 import { PASSWORD_MAX, PASSWORD_MIN } from '../../server/protocol';
-import { openModal, type ModalHandle } from '../ui/dialogs';
 import { h } from '../ui/dom';
-import { iconButton } from '../ui/widgets';
 import { ApiFailure, errorText } from './api';
 import { errorLine, field, FORGOTTEN_NOTE, insecureWarning, textInput } from './dialogs';
 
@@ -12,16 +10,22 @@ export interface ProfileHost {
   signOut(): void;
   /** Asks for confirmation; resolves false when the account was kept. */
   deleteAccount(password: string): Promise<boolean>;
-  /** Called with every failed request; true when it was dealt with (the dialog closes). */
+  /** Called with every failed request; true when it was dealt with (the page is leaving). */
   failed(error: unknown): boolean;
 }
 
-export function profileDialog(root: HTMLElement, host: ProfileHost): void {
-  let modal: ModalHandle | null = null;
-  const close = (): void => {
-    for (const input of modal?.dialog.querySelectorAll<HTMLInputElement>('input[type="password"]') ?? []) input.value = '';
-    modal?.close();
+export interface AccountForms {
+  readonly change: HTMLFormElement;
+  readonly remove: HTMLFormElement;
+  /** Empty the password fields. */
+  clear(): void;
+}
+
+export function accountForms(host: ProfileHost): AccountForms {
+  const clear = (): void => {
+    for (const input of [changeForm, deleteForm].flatMap((f) => [...f.querySelectorAll<HTMLInputElement>('input[type="password"]')])) input.value = '';
   };
+  const close = clear;
 
   const password = (name: string, autocomplete: 'current-password' | 'new-password'): HTMLInputElement =>
     textInput({ type: 'password', name, autocomplete, maxlength: String(PASSWORD_MAX) });
@@ -100,34 +104,5 @@ export function profileDialog(root: HTMLElement, host: ProfileHost): void {
     return '';
   });
 
-  modal = openModal(root, {
-    title: 'Account',
-    className: 'qwb-account-dialog qwb-profile-dialog',
-    onCancel: close,
-    build: (titleId) => [
-      h(
-        'div',
-        { class: 'dialog-head' },
-        h('h2', { class: 'dialog-title', id: titleId, text: 'Account' }),
-        iconButton({ icon: 'close', label: 'Close', tipPos: 'left', className: 'dialog-close', onClick: close }),
-      ),
-      h(
-        'div',
-        { class: 'qwb-who' },
-        h('span', { class: 'dialog-message', text: `Signed in as ${host.username}` }),
-        h('button', {
-          type: 'button',
-          class: 'btn qwb-sign-out',
-          text: 'Sign out',
-          onclick: () => {
-            close();
-            host.signOut();
-          },
-        }),
-      ),
-      changeForm,
-      deleteForm,
-    ],
-  });
-  modal.dialog.focus({ preventScroll: true });
+  return { change: changeForm, remove: deleteForm, clear };
 }

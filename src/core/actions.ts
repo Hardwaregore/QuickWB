@@ -6,7 +6,7 @@
  * Owner: store agent.
  */
 import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
-import { cloneElement, contentBounds, createGraph, defaultGraphContent, elementsAABB, relayout, styleForTool, translateElement, withoutLock } from './elements';
+import { cloneElement, cloneElements, contentBounds, newId, createGraph, defaultGraphContent, elementsAABB, relayout, styleForTool, translateElement, withoutLock, type GraphContent } from './elements';
 import type { Store } from './store';
 import type { Point, Rect, Style, WBElement } from './types';
 
@@ -27,8 +27,31 @@ export function duplicateSelection(store: Store): void {
   if (sel.length === 0) return;
   const d = 16 / store.camera.z;
   store.addElements(
-    sel.map((el) => cloneElement(el, d, d)),
+    cloneElements(sel, d, d),
     { select: true },
+  );
+  store.commit();
+}
+/** The selected elements become one group (at least two unlocked ones). */
+export function groupSelection(store: Store): void {
+  const sel = store.selectedElements().filter((el) => !el.locked);
+  if (sel.length < 2) return;
+  const first = sel[0].group;
+  // Already exactly one group.
+  if (first !== undefined && sel.every((el) => el.group === first)) return;
+  const group = newId();
+  store.updateElements(sel.map((el): WBElement => ({ ...el, group })));
+  store.commit();
+}
+/** Dissolve the groups of the selected elements. */
+export function ungroupSelection(store: Store): void {
+  const sel = store.selectedElements().filter((el) => el.group !== undefined);
+  if (sel.length === 0) return;
+  store.updateElements(
+    sel.map((el): WBElement => {
+      const { group: _dropped, ...rest } = el;
+      return rest as WBElement;
+    }),
   );
   store.commit();
 }
@@ -151,8 +174,8 @@ const NEW_GRAPH_PX = { w: 480, h: 360, fill: 0.8 };
 /** Width the graph panel (src/graph/) takes at the left of a wide screen, margins included. */
 const GRAPH_PANEL_PX = 312;
 
-/** A new interactive graph in the middle of `area` (screen px), selected. */
-export function insertGraph(store: Store, free: Rect): void {
+/** A new interactive graph (`content`, else a blank one) in the middle of `area` (screen px), selected. */
+export function insertGraph(store: Store, free: Rect, content: GraphContent = defaultGraphContent()): void {
   const z = store.camera.z;
   // On wide screens the new graph sits beside its panel, not under it.
   const shift = store.viewport.w >= 640 ? Math.max(0, GRAPH_PANEL_PX - free.x) : 0;
@@ -162,7 +185,7 @@ export function insertGraph(store: Store, free: Rect): void {
   const h = (NEW_GRAPH_PX.h * (k > 0 ? k : 1)) / z;
   const style = { ...styleForTool(store.prefs, z, 'select'), opacity: 1, fontSize: 13 / z };
   const centre = screenToWorld(store.camera, { x: area.x + area.w / 2, y: area.y + area.h / 2 });
-  insertElements(store, [createGraph({ x: 0, y: 0, w, h }, defaultGraphContent(), style)], centre);
+  insertElements(store, [createGraph({ x: 0, y: 0, w, h }, content, style)], centre);
 }
 
 /** Lock every selected element (see BaseElement.locked), clear the selection, commit. */

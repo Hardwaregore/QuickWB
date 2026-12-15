@@ -148,6 +148,10 @@ function flatPoints(v: unknown, allowed: (n: number) => boolean): number[] | nul
 /** Caps of a graph element; the graph editor and the solver stay within them. */
 export const GRAPH_LIMITS = { curves: 8, points: 24, params: 8, exprChars: 300, labelChars: 120 } as const;
 const GRAPH_KINDS: readonly GraphCurveKind[] = ['function', 'function_of_y', 'parametric', 'polar', 'implicit', 'surface'];
+/** A group id kept as it is when it is a short string (see BaseElement.group). */
+function groupField(v: unknown): { group?: string } {
+  return typeof v === 'string' && v !== '' && v.length <= 64 ? { group: v } : {};
+}
 const PARAM_NAME_RE = /^[A-Za-z]{1,16}$/;
 
 function shortText(v: unknown, max: number): string {
@@ -235,6 +239,7 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
     rotation: rot ?? 0,
     style: sanitizeStyle(get(value, 'style'), FALLBACK_STYLE),
     ...(get(value, 'locked') === true ? { locked: true as const } : {}),
+    ...groupField(get(value, 'group')),
   };
 
   let el: WBElement | null = null;

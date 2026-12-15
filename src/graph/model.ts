@@ -84,11 +84,16 @@ function tupleParts(source: string): string[] | null {
   return parts.length > 1 ? parts : null;
 }
 
+/** A line pasted as LaTeX ("$$\\left(x+6\\right)^2 ... $$") as plain maths: the form the list and the legend show. */
+export function plainMath(text: string): string {
+  return /[\\$]/.test(text) ? normalizeExpr(text.replace(/\$/g, '')) : text;
+}
+
 const squash = (s: string): string => normalizeExpr(s).replace(/\s+/g, '').toLowerCase();
 
 /** Work out what one line of the expression list draws. Never throws. */
 export function parseLine(text: string, known: readonly string[] = []): ParsedLine {
-  const source = text.trim().replace(/＝/g, '=').replace(/==/g, '=');
+  const source = plainMath(text.trim()).replace(/＝/g, '=').replace(/==/g, '=');
   if (source === '') return { ok: true, body: { kind: 'function', expr: '', expr2: '' }, names: [] };
   if (source.length > GRAPH_LIMITS.exprChars) return { ok: false, error: 'Expression is too long' };
 
@@ -192,9 +197,9 @@ export function parseLine(text: string, known: readonly string[] = []): ParsedLi
 
 /** A stored curve as the line the expression list shows (and the legend). */
 export function curveToLine(curve: GraphCurve): string {
-  const expr = curve.expr.trim();
+  const expr = plainMath(curve.expr.trim());
   if (curve.kind === 'parametric') {
-    return `(${stripAssignment(expr, ['x', 'x(t)'])}, ${stripAssignment(curve.expr2, ['y', 'y(t)'])})`;
+    return `(${stripAssignment(expr, ['x', 'x(t)'])}, ${stripAssignment(plainMath(curve.expr2), ['y', 'y(t)'])})`;
   }
   if (expr === '') return '';
   if (curve.kind === 'implicit') {

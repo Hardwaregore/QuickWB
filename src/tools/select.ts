@@ -1,7 +1,7 @@
 /** Select tool: handles (resize / rotate / line points), move, marquee, double-click. */
 import { screenToWorld } from '../core/camera';
 import {
-  cloneElement,
+  cloneElements,
   elementIntersectsRect,
   handleDirection,
   hitTestAll,
@@ -169,7 +169,7 @@ function moveGesture(ctx: ToolContext, p: PointerSample, clickSelect: string | n
         if (screenDist(s.screen, p.screen) < CLICK_PX) return;
         originals = store.selectedElements();
         if (s.alt && originals.length > 0) {
-          originals = originals.map((el) => cloneElement(el, 0, 0));
+          originals = cloneElements(originals, 0, 0);
           store.addElements(originals, { select: true });
         }
       }

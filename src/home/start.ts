@@ -4,7 +4,6 @@ import { errorText } from '../account/api';
 import { busyDialog } from '../account/dialogs';
 import { createGuest } from '../account/guest';
 import { clearPointer, firstVisit } from '../account/pointers';
-import { profileDialog } from '../account/profiledialog';
 import { defaultPrefs } from '../core/elements';
 import { sanitizeStyle } from '../core/serialize';
 import type { ThemeName } from '../core/types';
@@ -16,7 +15,7 @@ import { openMenu, type MenuHandle } from '../ui/widgets';
 import { accountBackend, localBackend } from './backends';
 import { mountHome, type HomeOptions } from './home';
 import { isRecord, loadCatalog, openDb } from './localboards';
-import { HOME, openRoute, recall, rememberView, setMounted } from './route';
+import { ACCOUNT, HOME, openRoute, recall, rememberView, setMounted } from './route';
 
 export async function startHome(root: HTMLElement, visit: Visit): Promise<void> {
   // The theme of the board seen last.
@@ -55,32 +54,9 @@ export async function startHome(root: HTMLElement, visit: Visit): Promise<void> 
       clearPointer();
       location.reload();
     };
-    const openProfile = async (): Promise<void> => {
+    const openAccountPage = async (): Promise<void> => {
       if (!(await sameUser())) return location.reload();
-      profileDialog(root, {
-        username: user.username,
-        changePassword: (currentPassword, newPassword) => api.changePassword({ currentPassword, newPassword }),
-        signOut: () => void signOut(),
-        async deleteAccount(password) {
-          const sure = await confirmDialog(root, {
-            title: 'Delete your account?',
-            message: 'All boards, files and settings of this account are removed from the server. This cannot be undone.',
-            confirmLabel: 'Delete account',
-            danger: true,
-          });
-          if (!sure || !(await sameUser())) return false;
-          const busy = busyDialog(root, 'Deleting your account…');
-          try {
-            await api.deleteAccount(password);
-          } finally {
-            busy.close();
-          }
-          clearPointer();
-          location.reload();
-          return true;
-        },
-        failed: (err) => backend.failed(err),
-      });
+      openRoute(ACCOUNT);
     };
 
     let menu: MenuHandle | null = null;
@@ -97,7 +73,7 @@ export async function startHome(root: HTMLElement, visit: Visit): Promise<void> 
         root,
         label: 'Account',
         entries: [
-          { label: `Account (${user.username})…`, icon: 'user', onSelect: () => void openProfile() },
+          { label: `Account (${user.username})…`, icon: 'user', onSelect: () => void openAccountPage() },
           { label: 'Sign out', icon: 'signout', onSelect: () => void signOut() },
         ],
         x: r.left,

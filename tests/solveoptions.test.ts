@@ -188,7 +188,6 @@ describe('typed questions in a session', () => {
     const capture = vi.fn(() => Promise.resolve(CAPTURE));
     const thinking = new ThinkingLog();
     const session = new SolveSession(app, {
-      openSettings: () => Promise.resolve(null),
       thinking,
       deps: {
         capture,
@@ -226,8 +225,10 @@ describe('typed questions in a session', () => {
     setQuestionDraft('And this?');
     askQuestion(h.app, 'And this?');
     await vi.waitFor(() => expect(h.layoutInView).toHaveBeenCalledTimes(1));
-    expect(h.capture).not.toHaveBeenCalled();
-    expect(h.requests[1].capture).toMatchObject({ imageBase64: '', question: 'And this?' });
+    // Something is in view: the picture is the view.
+    expect(h.capture).toHaveBeenCalledTimes(1);
+    expect((h.capture.mock.calls[0] as unknown[])[1]).toEqual({ x: 0, y: 0, w: 1000, h: 800 });
+    expect(h.requests[1].capture).toMatchObject({ question: 'And this?' });
     expect(h.layoutInView.mock.calls[0][1]).toEqual({ x: 0, y: 0, w: 1000, h: 800 });
     expect(questionDraft()).toBe('');
   });

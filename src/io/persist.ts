@@ -35,6 +35,7 @@ import {
   readSnapshot,
   recordKey,
   removeOrphans,
+  renameLocalBoard,
   tryLock,
   UNTITLED_NAME,
   withCleanupLock,
@@ -76,6 +77,8 @@ export interface PersistenceInit {
   readonly name: string | null;
   /** The board asked for does not exist: nothing was loaded and nothing is saved. */
   readonly missing: boolean;
+  /** Give the board a name; null when there is no storage to keep it in. */
+  readonly rename: ((name: string) => Promise<void>) | null;
 }
 
 export interface PersistenceOptions {
@@ -212,7 +215,7 @@ export async function initPersistence(store: Store, options: PersistenceOptions 
       dispose: () => {},
     };
     const boardId = options.boardId ?? FIRST_ID;
-    return { restored: false, persistence, otherTabOpen: false, autosaving: never, boardId, name: null, missing: false };
+    return { restored: false, persistence, otherTabOpen: false, autosaving: never, boardId, name: null, missing: false, rename: null };
   }
   const { db, owner } = opened;
   const locks = lockManager();
@@ -238,7 +241,7 @@ export async function initPersistence(store: Store, options: PersistenceOptions 
     db.close();
     const persistence: Persistence = { flush: async () => {}, ensureSaved: async () => {}, unsaved: false, watch: (l) => l('off'), dispose: () => {} };
     const boardId = options.boardId ?? FIRST_ID;
-    return { restored: false, persistence, otherTabOpen: false, autosaving: never, boardId, name: null, missing: true };
+    return { restored: false, persistence, otherTabOpen: false, autosaving: never, boardId, name: null, missing: true, rename: null };
   }
   const boardId = opened.boardId;
 
@@ -402,6 +405,7 @@ export async function initPersistence(store: Store, options: PersistenceOptions 
     boardId,
     name: opened.name,
     missing: false,
+    rename: (name) => renameLocalBoard(db, boardId, name),
     persistence: {
       flush: () => flush(),
       ensureSaved: async () => {

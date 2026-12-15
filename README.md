@@ -42,8 +42,10 @@ highlight to the Claude API.
   labels), pick Solve (S) and drag a highlight over it. The answer is drawn next to the question as
   ordinary board elements you can move, edit or delete: the result, a worked solution, and graphs and
   labelled diagrams where they help. An equation such as `y = x^2 - 4` is graphed. One undo removes the
-  whole answer. Also works on a selection (right-click, "Solve selection"). Needs your own Claude API
-  key, see [Solve tool](#solve-tool)
+  whole answer. Also works on a selection (right-click, "Solve selection"). Needs an account and your
+  own Claude API key, see [Solve tool](#solve-tool)
+- Group elements (Ctrl/Cmd+G; Ctrl/Cmd+Shift+G ungroups) to select, move, copy and delete them as one
+- Insert graph with an equation text box selected plots what it says (`y = x^2`, `x^2 + y^2 = 9`, ...)
 - Light and dark theme
 - Autosave in the browser (IndexedDB), plus save / open of `.qwb` board files. Signed out you can
   keep several boards in the browser. A board is autosaved by one tab at a time: a second tab on the
@@ -140,7 +142,8 @@ and copy / cut / paste are fixed. The most used defaults:
 | V H P M E | Select, pan, pen, highlighter, eraser |
 | R O D A L | Rectangle, ellipse, diamond, arrow, line |
 | T N I G | Text, sticky note, insert file, insert graph |
-| S | Solve: drag over a question to have it answered |
+| S | Solve: ask a question about the board (needs an account) |
+| Mod+G / Mod+Shift+G | Group / ungroup the selection |
 | Q | Keep the current tool active (also in the toolbar and menu) |
 | Mod+Z / Mod+Shift+Z | Undo / redo |
 | Mod+C / Mod+X / Mod+V / Mod+D | Copy, cut, paste, duplicate |
@@ -181,8 +184,9 @@ forgotten password cannot be recovered**, and there is no reset: your data is en
   and saving continues.
 - **Offline.** If you were signed in and the server cannot be reached, you get this browser's own
   board and a notice saying so. Changes to it are not added to your account.
-- **Account** (in the menu): change the password (signs out your other devices and replaces this
-  one's session), sign out, or delete the account with everything in it.
+- **Account** (in the menu, a page of its own): the Solve settings (API key, model, effort, custom
+  instructions), changing the password (signs out your other devices and replaces this one's
+  session), signing out, and deleting the account with everything in it.
 - **Password guessing** is refused for up to 15 minutes: after 10 wrong passwords for one name from
   one address, 60 attempts from one address over all names, or 30 wrong passwords for one name over
   all addresses. The last limit does not apply to an address that signed in successfully as that name in the past 30 days, so someone
@@ -208,27 +212,33 @@ not offered again).
 Solve reads a question off the board and draws the answer beside it. It is made for maths and
 physics, but it will try whatever you highlight.
 
+Solve needs an account (signed out, the Solve tool is disabled): the key and settings live there.
+
 1. Draw, write or type the question. Diagrams and labels count: they are read along with the rest.
-2. Pick Solve in the toolbar (or press `S`) and drag over the question. Everything visible inside the
-   highlight is sent, including locked images and PDF pages, so you can solve a problem straight off
-   a worksheet. Alternatively select the elements and choose "Solve selection" in the context menu.
-3. The highlight stays while the answer is worked out (the chip under the toolbar shows progress and
-   a Cancel button), and you can keep drawing meanwhile. The answer then appears in free space next
-   to the question: the restated problem, the result, the steps, and any graphs and diagrams.
+2. Pick Solve in the toolbar (or press `S`). The Solve card has a question box, "Add selection", quick
+   settings and Send.
+   - Type a question and press Enter (or Send) to ask about what is visible on the screen.
+   - Drag over the board to add a selection. Release without a question typed and the card asks for
+     one: add it, or press Enter to send the selection alone. With a question already typed, the
+     drag sends it straight away. Everything visible inside the selection is sent, including locked
+     images and PDF pages, so you can solve a problem straight off a worksheet.
+   - Elements selected when you pick Solve (or "Solve selection" in the context menu) become the
+     selection.
+3. The highlight stays while the answer is worked out (the card shows progress and a Cancel button),
+   and you can keep drawing meanwhile. The answer then appears in free space next to the question:
+   the restated problem, the result, the steps, and any graphs and diagrams.
 
 **Setup.** Solve uses the Claude API with your own key. Create one in the
-[Claude Console](https://platform.claude.com/settings/keys); the first solve asks for it, and
-Menu > Solve settings changes or removes it later. The same dialog picks the model: Claude Opus 5.5
-(default), Fable 5.2 (most capable, slower), Sonnet 5.5 or Haiku 5.5 (faster). Signed out, the key and
-the model are stored in this browser's localStorage only; signed in, in your [account](#accounts),
-encrypted on the server. Neither is ever part of a board or a `.qwb` file. Requests are billed to
-your API account.
+[Claude Console](https://platform.claude.com/settings/keys) and add it in the Solve settings of your
+[account](#accounts) page (Menu > Account; the quick settings button of the Solve card links there).
+The same page picks the model: Claude Opus 5.5 (default), Fable 5.2 (most capable, slower),
+Sonnet 5.5 or Haiku 5.5 (faster). The key is stored in your account, encrypted on the server. It is
+never part of a board or a `.qwb` file. Requests are billed to your API account.
 
-**Options.** Menu > Solve settings also has custom instructions that are sent with every solve, how
-hard the model works, whether to show the worked steps and graphs, and whether to show a summary of
-the model's thinking while it works. You can type your own question about the highlighted area in
-the Solve bar, or ask one without highlighting anything. The "Show thinking" button goes away by
-itself: 10 seconds after the solve, or 2 seconds after you close the panel.
+**Options.** The account page also has custom instructions that are sent with every solve and how
+hard the model works. The quick settings of the Solve card switch whether to show the worked steps,
+the graphs and diagrams, and a summary of the model's thinking while it works. The "Show thinking"
+button goes away by itself: 10 seconds after the solve, or 2 seconds after you close the panel.
 
 **Privacy.** Nothing leaves your machine until you use Solve. Each solve sends one request from your
 browser straight to Anthropic's API (`api.anthropic.com`), authenticated with your key: a picture of

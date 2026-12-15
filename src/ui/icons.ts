@@ -16,7 +16,7 @@ export type IconName =
   | 'menu' | 'undo' | 'redo' | 'plus' | 'minus' | 'fit' | 'export' | 'download' | 'open'
   | 'trash' | 'copy' | 'duplicate' | 'paste' | 'cut'
   | 'front' | 'back' | 'forward' | 'backward'
-  | 'sun' | 'moon' | 'help' | 'close' | 'check' | 'crop' | 'file' | 'keyboard'
+  | 'sun' | 'moon' | 'help' | 'close' | 'check' | 'crop' | 'file' | 'keyboard' | 'send' | 'group' | 'ungroup'
   // style
   | 'align-left' | 'align-center' | 'align-right'
   | 'dash-solid' | 'dash-dashed' | 'dash-dotted'
@@ -130,6 +130,9 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     p('M8.6 15.4L19 4'),
     p('M15.4 15.4L5 4'),
   ],
+  send: [p('M12 19V5'), p('M5.5 11.5L12 5l6.5 6.5')],
+  group: [['rect', { x: 3.5, y: 3.5, width: 11, height: 11, rx: 1.5 }], ['rect', { x: 9.5, y: 9.5, width: 11, height: 11, rx: 1.5 }]],
+  ungroup: [['rect', { x: 3.5, y: 3.5, width: 8, height: 8, rx: 1.5 }], ['rect', { x: 12.5, y: 12.5, width: 8, height: 8, rx: 1.5 }]],
   front: [p('M5 4h14'), p('M12 20V8.5'), p('M7.5 13L12 8.5l4.5 4.5')],
   forward: [p('M12 19V5'), p('M7.5 9.5L12 5l4.5 4.5')],
   backward: [p('M12 5v14'), p('M7.5 14.5L12 19l4.5-4.5')],

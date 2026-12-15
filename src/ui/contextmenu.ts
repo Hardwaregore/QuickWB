@@ -97,6 +97,8 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     if (hasSel) {
       entries.push(
         { label: 'Duplicate', icon: 'duplicate', keys: 'Mod+D', onSelect: actions.duplicateSelection },
+        ...(store.selectedElements().filter((el) => !el.locked).length > 1 ? [{ label: 'Group', icon: 'group' as const, keys: 'Mod+G', onSelect: actions.groupSelection }] : []),
+        ...(store.selectedElements().some((el) => el.group !== undefined) ? [{ label: 'Ungroup', icon: 'ungroup' as const, keys: 'Mod+Shift+G', onSelect: actions.ungroupSelection }] : []),
         { label: 'Lock', icon: 'lock', keys: 'Mod+Shift+L', onSelect: actions.lockSelection },
         { label: 'Solve selection', icon: 'solve', onSelect: actions.solveSelection },
         'separator',

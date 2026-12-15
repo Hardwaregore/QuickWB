@@ -5,6 +5,7 @@ import { Store } from '../src/core/store';
 import type { Point, Rect, WBElement } from '../src/core/types';
 import type { SolveRequest } from '../src/solve/client';
 import type { SolveBlock } from '../src/solve/layout';
+import { pendingSelection, setPendingSelection, setQuestionDraft } from '../src/solve/question';
 import { REVEAL_MIN_ZOOM_SHARE, SOLVE_IDLE_POLL_MS, SolveSession } from '../src/solve/session';
 import type { SolveDeps } from '../src/solve/session';
 import { SolveError } from '../src/solve/types';
@@ -26,7 +27,8 @@ const MSG = {
   cancelled: 'Solve cancelled.',
   boardChanged: 'The board changed, so the answer was dropped.',
   solved: 'Solved.',
-  tap: 'Drag over a question to solve it.',
+  tap: 'Drag over the board to select an area.',
+  noKey: 'Add your Claude API key in the Solve settings of your account.',
 };
 
 interface Deferred<T> {
@@ -60,7 +62,6 @@ interface Harness {
   readonly pointer: { busy: boolean };
   readonly captures: Deferred<SolveCapture>[];
   readonly requests: { req: SolveRequest; done: Deferred<SolveResult> }[];
-  readonly dialogs: Deferred<SolveSettings | null>[];
   readonly layout: ReturnType<typeof vi.fn<SolveDeps['layout']>>;
   readonly loadSettings: ReturnType<typeof vi.fn<SolveDeps['loadSettings']>>;
   /** start() + run until the request is out (the capture resolves at once). */
@@ -90,7 +91,6 @@ function setup(opts: { settings?: SolveSettings; layout?: SolveDeps['layout']; a
   const pointer = { busy: false };
   const captures: Deferred<SolveCapture>[] = [];
   const requests: Harness['requests'] = [];
-  const dialogs: Deferred<SolveSettings | null>[] = [];
   const layout = vi.fn(opts.layout ?? fakeLayout());
   const loadSettings = vi.fn(() => opts.settings ?? KEYED);
 
@@ -104,11 +104,6 @@ function setup(opts: { settings?: SolveSettings; layout?: SolveDeps['layout']; a
   } as unknown as App;
 
   const session = new SolveSession(app, {
-    openSettings: () => {
-      const d = defer<SolveSettings | null>();
-      dialogs.push(d);
-      return d.promise;
-    },
     deps: {
       capture: () => {
         const d = defer<SolveCapture>();
@@ -133,7 +128,7 @@ function setup(opts: { settings?: SolveSettings; layout?: SolveDeps['layout']; a
     expect(requests.length).toBe(before + 1);
     return { started, ...requests[before] };
   };
-  return { store, app, session, toasts, pointer, captures, requests, dialogs, layout, loadSettings, toRequest };
+  return { store, app, session, toasts, pointer, captures, requests, layout, loadSettings, toRequest };
 }
 
 afterEach(() => {
@@ -410,8 +405,7 @@ describe('SolveSession: early exits', () => {
     expect(h.store.solve).toBeNull();
     expect(h.toasts).toEqual([[MSG.nothing]]);
     expect(h.loadSettings).not.toHaveBeenCalled();
-    expect(h.dialogs).toHaveLength(0);
-    expect(h.captures).toHaveLength(0);
+        expect(h.captures).toHaveLength(0);
   });
 
   it('a locked element is a question too', async () => {
@@ -424,77 +418,15 @@ describe('SolveSession: early exits', () => {
     expect(h.toasts).toEqual([[MSG.solved]]);
   });
 
-  it('without a key: keeps the highlight while the settings are open, and drops it when they are dismissed', async () => {
+  it('without a key: says where to add one, clears the highlight and sends nothing', async () => {
     const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    expect(h.dialogs).toHaveLength(1);
-    expect(h.store.solve).toEqual({ rect: REGION, phase: 'selecting' });
+    h.store.setSolve({ rect: REGION, phase: 'ready' });
+    await h.session.start(REGION);
+    expect(h.store.solve).toBeNull();
+    expect(h.toasts).toEqual([[MSG.noKey, 'error']]);
+    expect(h.captures).toHaveLength(0);
+    expect(h.requests).toHaveLength(0);
     expect(h.session.busy).toBe(false);
-    expect(h.captures).toHaveLength(0);
-
-    h.dialogs[0].resolve(null);
-    await started;
-    expect(h.store.solve).toBeNull();
-    expect(h.toasts).toEqual([]);
-    expect(h.captures).toHaveLength(0);
-    expect(h.session.busy).toBe(false);
-  });
-
-  it('without a key: continues with the settings saved in the dialog', async () => {
-    const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    const saved: SolveSettings = { apiKey: 'sk-ant-new', model: 'claude-haiku-5-5' };
-    h.dialogs[0].resolve(saved);
-    await flush();
-    expect(h.session.busy).toBe(true);
-    expect(h.store.solve?.phase).toBe('working');
-    expect(h.requests[0].req.settings).toBe(saved);
-    h.requests[0].done.resolve(RESULT);
-    await started;
-    expect(h.store.elements).toHaveLength(3);
-    expect(h.dialogs).toHaveLength(1);
-  });
-
-  it('without a key: settings saved without one end the solve instead of looping through the dialog', async () => {
-    const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    h.dialogs[0].resolve({ apiKey: '   ', model: 'claude-opus-5-5' });
-    await started;
-    expect(h.store.solve).toBeNull();
-    expect(h.toasts).toEqual([['Add your Claude API key in Solve settings.', 'error']]);
-    expect(h.captures).toHaveLength(0);
-    expect(h.dialogs).toHaveLength(1);
-  });
-
-  it('without a key: the question was removed behind the dialog', async () => {
-    const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    h.store.removeElements(['q']);
-    h.store.commit();
-    h.dialogs[0].resolve(KEYED);
-    await started;
-    expect(h.toasts).toEqual([[MSG.nothing]]);
-    expect(h.store.solve).toBeNull();
-    expect(h.captures).toHaveLength(0);
-  });
-
-  it('a second start while the settings are open does not open them twice or steal the highlight', async () => {
-    const h = setup({ settings: NO_KEY });
-    const first = h.session.start(REGION);
-    await flush();
-    const other: Rect = { x: 10, y: 10, w: 150, h: 60 };
-    h.store.setSolve({ rect: other, phase: 'selecting' });
-    await h.session.start(other);
-    expect(h.dialogs).toHaveLength(1);
-    expect(h.toasts).toEqual([]);
-    expect(h.store.solve).toEqual({ rect: REGION, phase: 'selecting' });
-    h.dialogs[0].resolve(null);
-    await first;
-    expect(h.store.solve).toBeNull();
   });
 });
 
@@ -503,23 +435,6 @@ describe('SolveSession: cancel', () => {
     const h = setup();
     h.session.cancel();
     expect(h.toasts).toEqual([]);
-  });
-
-  it('while the settings are open: the solve does not continue when they are saved later', async () => {
-    const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    h.session.cancel();
-    expect(h.store.solve).toBeNull();
-    expect(h.toasts).toEqual([[MSG.cancelled]]);
-    await started; // resolves although the dialog is still open
-
-    h.dialogs[0].resolve(KEYED);
-    await flush();
-    expect(h.captures).toHaveLength(0);
-    expect(h.store.solve).toBeNull();
-    expect(h.session.busy).toBe(false);
-    expect(h.toasts).toEqual([[MSG.cancelled]]);
   });
 
   it('during the capture: nothing is sent', async () => {
@@ -655,19 +570,6 @@ describe('SolveSession: the board changes meanwhile', () => {
     expect(h.store.canUndo).toBe(false);
     expect(h.layout).not.toHaveBeenCalled();
     expect(h.toasts).toEqual([[MSG.boardChanged]]);
-  });
-
-  it('another board was opened behind the settings dialog: dropped silently', async () => {
-    const h = setup({ settings: NO_KEY });
-    const started = h.session.start(REGION);
-    await flush();
-    h.store.loadDocument({ elements: [rect('other', 0, 0, 50, 50, 'other board')] });
-    expect(h.store.solve).toBeNull();
-    await started;
-    h.dialogs[0].resolve(KEYED);
-    await flush();
-    expect(h.toasts).toEqual([]);
-    expect(h.captures).toHaveLength(0);
   });
 
   it('ordinary edits during the request do not disturb the solve', async () => {
@@ -815,24 +717,20 @@ describe('SolveSession: failures', () => {
       expect(h.toasts).toEqual([[`message for ${kind}`, 'error']]);
       expect(h.store.solve).toBeNull();
       expect(h.session.busy).toBe(false);
-      expect(h.dialogs).toHaveLength(0);
-      expect(ids(h.store.elements)).toEqual(['q']);
+            expect(ids(h.store.elements)).toEqual(['q']);
       expect(h.store.canRedo).toBe(false);
     });
   }
 
-  it('auth: shows the message, then opens the settings; nothing is retried', async () => {
+  it('auth: shows the message; nothing is retried', async () => {
     quietErrors();
     const h = setup();
     const { started, done } = await h.toRequest();
     done.reject(new SolveError('auth', 'That API key was not accepted.'));
     await started;
     expect(h.toasts).toEqual([['That API key was not accepted.', 'error']]);
-    expect(h.dialogs).toHaveLength(1);
     expect(h.store.solve).toBeNull();
     expect(h.session.busy).toBe(false);
-
-    h.dialogs[0].resolve(KEYED);
     await flush();
     expect(h.requests).toHaveLength(1);
     expect(h.captures).toHaveLength(1);
@@ -898,7 +796,6 @@ describe('SolveSession: failures', () => {
     } as unknown as App;
 
     const throwingCapture = new SolveSession(app, {
-      openSettings: () => Promise.resolve(null),
       deps: {
         loadSettings: () => KEYED,
         capture: () => {
@@ -910,13 +807,16 @@ describe('SolveSession: failures', () => {
     expect(store.solve).toBeNull();
     expect(throwingCapture.busy).toBe(false);
 
-    const throwingDialog = new SolveSession(app, {
-      openSettings: () => {
-        throw new Error('not implemented');
+    const throwingRequest = new SolveSession(app, {
+      deps: {
+        loadSettings: () => KEYED,
+        capture: () => Promise.resolve(CAPTURE),
+        request: () => {
+          throw new Error('not implemented');
+        },
       },
-      deps: { loadSettings: () => NO_KEY },
     });
-    await expect(throwingDialog.start(REGION)).resolves.toBeUndefined();
+    await expect(throwingRequest.start(REGION)).resolves.toBeUndefined();
     expect(store.solve).toBeNull();
     expect(toasts).toEqual([
       ['Something went wrong while solving.', 'error'],
@@ -1000,7 +900,10 @@ describe('solveGesture', () => {
     readonly solveRegion: ReturnType<typeof vi.fn<(region: Rect) => void>>;
     at(x: number, y: number): PointerSample;
   }
-  function gestureSetup(): GestureHarness {
+  function gestureSetup(draft = 'What is x?'): GestureHarness {
+    // A typed question starts the solve on release; without one the selection is kept.
+    setQuestionDraft(draft);
+    setPendingSelection(null);
     const store = new Store();
     store.setViewport({ w: 1000, h: 800 });
     store.setCamera({ x: 100, y: -50, z: 2 });
@@ -1055,6 +958,35 @@ describe('solveGesture', () => {
     // A cancel arriving after the release (the tool change) must not clear what the session now owns.
     gesture?.cancel();
     expect(g.store.solve).toEqual({ rect: { x: 150, y: 0, w: 100, h: 50 }, phase: 'selecting' });
+  });
+
+  it('release with nothing typed: keeps the selection and waits for the question', () => {
+    const g = gestureSetup('');
+    const gesture = solveGesture(g.ctx, g.at(100, 100));
+    gesture?.move(g.at(200, 180));
+    gesture?.up(g.at(300, 200));
+    const area = { x: 150, y: 0, w: 100, h: 50 };
+    expect(g.solveRegion).not.toHaveBeenCalled();
+    expect(g.store.tool).toBe('solve');
+    expect(pendingSelection()).toEqual(area);
+    expect(g.store.solve).toEqual({ rect: area, phase: 'ready' });
+    // A cancel after the release keeps it too.
+    gesture?.cancel();
+    expect(g.store.solve).toEqual({ rect: area, phase: 'ready' });
+    setPendingSelection(null);
+  });
+
+  it('a tap over a kept selection leaves it as it was', () => {
+    const g = gestureSetup('');
+    const area = { x: 150, y: 0, w: 100, h: 50 };
+    setPendingSelection(area);
+    g.store.setSolve({ rect: area, phase: 'ready' });
+    const gesture = solveGesture(g.ctx, g.at(100, 100));
+    gesture?.move(g.at(101, 101));
+    gesture?.up(g.at(101, 101));
+    expect(g.store.solve).toEqual({ rect: area, phase: 'ready' });
+    expect(g.toasts).toEqual([[MSG.tap]]);
+    setPendingSelection(null);
   });
 
   it('release with a locked tool: stays in the solve tool', () => {

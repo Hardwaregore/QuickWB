@@ -41,9 +41,83 @@ export function createEquationField(): MathfieldElement | null {
 export function setUpEquationField(field: MathfieldElement, tex: string): void {
   field.inlineShortcuts = { ...field.inlineShortcuts, ...EQUATION_SHORTCUTS };
   typedBraces(field);
+  verticalKeys(field);
   field.menuItems = [];
   field.setValue(tex, { silenceNotifications: true });
   field.position = field.lastOffset;
+}
+
+/** The part of MathLive's model used to move up and down (not public API: every use is checked). */
+interface ModelAtom {
+  readonly type?: string;
+  readonly parentBranch?: unknown;
+  readonly parent?: ModelAtom | null;
+  readonly children?: readonly ModelAtom[];
+  readonly leftSibling?: ModelAtom;
+}
+interface ModelLike {
+  position: number;
+  at(position: number): ModelAtom | undefined;
+  offsetOf(atom: ModelAtom): number;
+}
+
+const ABOVE = ['superscript', 'above'];
+const BELOW = ['subscript', 'below'];
+
+/** The last atom of the branch `names` of `owner` that holds something, or null. */
+function branchEnd(owner: ModelAtom, names: readonly string[]): ModelAtom | null {
+  const kids = (owner.children ?? []).filter((c) => names.includes(String(c.parentBranch)));
+  const last = kids[kids.length - 1];
+  return last ?? null;
+}
+
+/**
+ * Up and Down as in Desmos: between the limits of an integral or sum and what is next to them, and between a
+ * subscript and a superscript (fractions are done by MathLive itself). Returns true when the caret moved.
+ */
+export function moveVertically(model: ModelLike, up: boolean): boolean {
+  const here = model.at(model.position);
+  if (!here) return false;
+  const [toward, from] = up ? [ABOVE, BELOW] : [BELOW, ABOVE];
+  const go = (atom: ModelAtom): boolean => {
+    model.position = model.offsetOf(atom);
+    return true;
+  };
+  // Inside a limit or script: to the other one of the same atom, or back out to its right.
+  const owner = here.parent;
+  if (owner && from.includes(String(here.parentBranch))) return go(branchEnd(owner, toward) ?? owner);
+  if (owner && toward.includes(String(here.parentBranch))) return false;
+  // Next to an integral, sum ...: its limits, looking left across what was written after it.
+  for (let atom: ModelAtom | undefined = here; atom; atom = atom.leftSibling) {
+    if (atom.type === 'extensible-symbol' || atom.type === 'mop') {
+      const dest = branchEnd(atom, toward);
+      if (dest && dest.type !== 'first') return go(dest);
+      if (dest) return go(dest);
+    }
+  }
+  return false;
+}
+
+function verticalKeys(field: MathfieldElement): void {
+  field.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || field.mode === 'latex') return;
+      const model = (field as unknown as { _mathfield?: { model?: ModelLike } })._mathfield?.model;
+      if (!model || typeof model.at !== 'function' || typeof model.offsetOf !== 'function') return;
+      let moved = false;
+      try {
+        moved = moveVertically(model, e.key === 'ArrowUp');
+      } catch {
+        moved = false;
+      }
+      if (!moved) return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
 }
 
 const bracesOf = new WeakMap<MathfieldElement, { open: number; last: string }>();

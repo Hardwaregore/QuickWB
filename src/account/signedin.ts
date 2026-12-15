@@ -22,7 +22,6 @@ import { busyDialog, choiceDialog, reauthDialog } from './dialogs';
 import { leaveHandoff } from './handoff';
 import { downloadAsset, type LoadedBoard } from './load';
 import { clearPointer, writePointer } from './pointers';
-import { profileDialog } from './profiledialog';
 import type { SettingsWriter } from './settingswriter';
 import { BoardSync, SAVE_DELAY_MS, type SyncStatus } from './sync';
 import { boardName, createCapture, uploadBoard } from './transfer';
@@ -391,51 +390,23 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     failed: sessionEnded,
   };
 
+  top.onRename(async (newName) => {
+    if (!(await ensureUser())) throw new Error('Sign in again to rename the board.');
+    try {
+      await boardsHost.rename(board.meta.id, newName);
+    } catch (err) {
+      if (sessionEnded(err)) throw new Error('Sign in again to rename the board.');
+      throw new Error(errorText(err));
+    }
+  });
+
   async function openBoards(): Promise<void> {
     if (await ensureUser()) boardsDialog(root, boardsHost);
   }
 
-  async function openProfile(): Promise<void> {
-    if (!(await ensureUser())) return;
-    profileDialog(root, {
-      username: user.username,
-      async changePassword(currentPassword, newPassword) {
-        // The server replaces this session: nothing else should be on the wire meanwhile.
-        await sync.pause();
-        await settings.idle();
-        try {
-          await api.changePassword({ currentPassword, newPassword });
-        } finally {
-          sync.resume();
-        }
-      },
-      signOut: () => void signOut(),
-      async deleteAccount(password) {
-        const sure = await app.confirm({
-          title: 'Delete your account?',
-          message: 'All boards, files and settings of this account are removed from the server. This cannot be undone.',
-          confirmLabel: 'Delete account',
-          danger: true,
-        });
-        if (!sure || !(await ensureUser())) return false;
-        await sync.pause();
-        try {
-          await api.deleteAccount(password);
-        } catch (err) {
-          sync.resume();
-          throw err;
-        }
-        forgetAccount();
-        reload();
-        return true;
-      },
-      failed: sessionEnded,
-    });
-  }
-
   const entries: readonly MenuEntry[] = [
     { label: 'My boards…', icon: 'boards', onSelect: () => void openBoards() },
-    { label: `Account (${user.username})…`, icon: 'user', onSelect: () => void openProfile() },
+    { label: `Account (${user.username})…`, icon: 'user', onSelect: () => app.actions.openAccount() },
     { label: 'Sign out', icon: 'signout', onSelect: () => void signOut() },
   ];
   app.accountMenu = () => entries;

@@ -7,7 +7,7 @@ import type { App } from '../app';
 import type { SignedInControls } from '../account/signedin';
 import { endExport } from '../io/export';
 import type { PersistenceInit } from '../io/persist';
-import { HOME, rememberView, setMounted, showRoute, type Route } from './route';
+import { ACCOUNT, HOME, rememberView, setMounted, showRoute, type Route } from './route';
 import { mountLocalStatus, type TopBar } from './topbar';
 
 export interface BoardViewOptions {
@@ -24,6 +24,8 @@ export interface BoardViewOptions {
 export interface BoardView {
   /** Save and show the home page. */
   goHome(): void;
+  /** Save and show the account page. */
+  openAccount(): void;
 }
 
 export function mountBoardView({ app, top, account, persisted, boardId }: BoardViewOptions): BoardView {
@@ -32,6 +34,8 @@ export function mountBoardView({ app, top, account, persisted, boardId }: BoardV
 
   if (!account && persisted) {
     top.setName(persisted.name ?? '');
+    const { rename } = persisted;
+    if (rename) top.onRename((name) => rename(name));
     mountLocalStatus(top.status, persisted.persistence, persisted.otherTabOpen, app.toast);
     // The other tab closed: this one saves now.
     if (persisted.otherTabOpen) {
@@ -72,13 +76,13 @@ export function mountBoardView({ app, top, account, persisted, boardId }: BoardV
   };
 
   let going = false;
-  const goHome = (): void => {
+  const goTo = (next: Route): void => {
     if (going) return;
     going = true;
     void leaveBoard()
       .then((go) => {
         if (!go) return;
-        showRoute(HOME, 'push');
+        showRoute(next, 'push');
         location.reload();
       })
       .catch((err: unknown) => {
@@ -101,5 +105,5 @@ export function mountBoardView({ app, top, account, persisted, boardId }: BoardV
   // Once more when the tab closes: the tab closed last decides where the site opens.
   window.addEventListener('pagehide', remember);
 
-  return { goHome };
+  return { goHome: () => goTo(HOME), openAccount: () => goTo(ACCOUNT) };
 }

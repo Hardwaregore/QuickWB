@@ -88,6 +88,12 @@ export interface Style {
 interface BaseElement {
   readonly id: string;
   /**
+   * Elements with the same group id are one unit for the pointer: selecting one
+   * selects them all, and they move, resize, copy and delete together. Absent =
+   * not grouped. Made and undone by actions.groupSelection / ungroupSelection.
+   */
+  readonly group?: string;
+  /**
    * Unrotated bounding box in world units. (x, y) is its top-left.
    * `rotation` (radians, clockwise on screen) is applied about the box center.
    */
@@ -305,7 +311,8 @@ export interface Overlay {
  */
 export interface SolveState {
   readonly rect: Rect;
-  readonly phase: 'selecting' | 'working';
+  /** 'ready': released, waiting for a question (or Enter) before it is solved. */
+  readonly phase: 'selecting' | 'ready' | 'working';
   /** Short progress text for the status chip while 'working' (e.g. "Thinking…"). */
   readonly message?: string;
 }
