@@ -26,9 +26,10 @@ export const SOLVE_COLORS: readonly SolveColor[] = ['ink', 'gray', 'red', 'orang
  *  - parametric     x = expr(t), y = expr2(t), t in [tMin, tMax]
  *  - polar          r = expr(t), t (theta, radians) in [tMin, tMax]
  *  - implicit       an equation in x and y, "lhs = rhs" (e.g. "x^2 + y^2 = 25")
+ *  - surface        z = expr(x, y); makes the graph 3D
  */
-export type CurveKind = 'function' | 'function_of_y' | 'parametric' | 'polar' | 'implicit';
-export const CURVE_KINDS: readonly CurveKind[] = ['function', 'function_of_y', 'parametric', 'polar', 'implicit'];
+export type CurveKind = 'function' | 'function_of_y' | 'parametric' | 'polar' | 'implicit' | 'surface';
+export const CURVE_KINDS: readonly CurveKind[] = ['function', 'function_of_y', 'parametric', 'polar', 'implicit', 'surface'];
 
 export interface SolveCurve {
   readonly kind: CurveKind;
@@ -53,6 +54,17 @@ export interface SolvePoint {
   readonly color: SolveColor;
 }
 
+/** A named constant of a graph's expressions, set with a slider. */
+export interface SolveParam {
+  /** Letters only, e.g. "a". */
+  readonly name: string;
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  /** Slider step; 0 = continuous. */
+  readonly step: number;
+}
+
 export interface SolveGraph {
   /** '' = no title. */
   readonly title: string;
@@ -66,6 +78,11 @@ export interface SolveGraph {
   readonly yLabel: string;
   readonly curves: readonly SolveCurve[];
   readonly points: readonly SolvePoint[];
+  /** z range of a 3D graph; zMin >= zMax (or absent) means "fit z to the surfaces". */
+  readonly zMin?: number;
+  readonly zMax?: number;
+  /** Slider constants; absent = none. */
+  readonly params?: readonly SolveParam[];
 }
 
 /**
@@ -110,7 +127,7 @@ export interface SolveResult {
   readonly problem: string;
   /** The final answer, short, e.g. "x = 4"; '' when there is no single answer (a pure "graph this"). */
   readonly answer: string;
-  /** Worked solution for the reader: plain text, short lines separated by '\n', Unicode maths, no LaTeX / Markdown. '' = none. */
+  /** Worked solution for the reader: short lines separated by '\n', maths as $…$ / $$…$$ LaTeX, no Markdown. '' = none. */
   readonly solution: string;
   readonly graphs: readonly SolveGraph[];
   readonly diagrams: readonly SolveDiagram[];
@@ -121,11 +138,12 @@ export const SOLVE_LIMITS = {
   graphs: 4,
   curvesPerGraph: 8,
   pointsPerGraph: 24,
+  paramsPerGraph: 8,
   diagrams: 3,
   itemsPerDiagram: 80,
-  problemChars: 300,
-  answerChars: 600,
-  solutionChars: 8000,
+  problemChars: 600,
+  answerChars: 1000,
+  solutionChars: 12000,
   labelChars: 120,
   exprChars: 300,
 } as const;
@@ -144,6 +162,8 @@ export interface SolveCapture {
    * region, in reading order, one entry per element. Handwriting is only in the image.
    */
   readonly typedText: readonly string[];
+  /** What the user asked about the area. With imageBase64 '' there is no area: the question stands alone. */
+  readonly question?: string;
 }
 
 export interface SolveModel {
@@ -161,12 +181,65 @@ export const SOLVE_MODELS: readonly SolveModel[] = [
 ];
 export const DEFAULT_SOLVE_MODEL = SOLVE_MODELS[0].id;
 
-/** Stored in this browser only (localStorage), never in the board file. */
-export interface SolveSettings {
+/** How hard the model works on an answer (the API's output_config.effort). */
+export type SolveEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export const SOLVE_EFFORTS: readonly { readonly id: SolveEffort; readonly label: string }[] = [
+  { id: 'low', label: 'Low — quickest' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High — default' },
+  { id: 'xhigh', label: 'Extra high — slower' },
+  { id: 'max', label: 'Maximum — slowest, most thorough' },
+];
+export const DEFAULT_SOLVE_EFFORT: SolveEffort = 'high';
+
+/** Longest custom instructions that are stored and sent. */
+export const INSTRUCTIONS_MAX_CHARS = 4000;
+/** Longest question typed in the solve bar. */
+export const QUESTION_MAX_CHARS = 2000;
+
+/** The choices that shape an answer. */
+export interface SolveOptions {
+  readonly effort: SolveEffort;
+  /** Off: the answer and visuals only. */
+  readonly showWork: boolean;
+  /** Include graphs and diagrams. */
+  readonly visuals: boolean;
+  /** Sent with every solve; '' = none. */
+  readonly instructions: string;
+  /** Stream a summary of the model's thinking into the side panel. */
+  readonly showThinking: boolean;
+}
+
+export const DEFAULT_SOLVE_OPTIONS: SolveOptions = {
+  effort: DEFAULT_SOLVE_EFFORT,
+  showWork: true,
+  visuals: true,
+  instructions: '',
+  showThinking: true,
+};
+
+/**
+ * Stored in this browser (localStorage) or in the account, never in the board
+ * file. The options are optional: absent means the default (settings.ts keeps
+ * only what differs), so what was stored before they existed still reads.
+ */
+export interface SolveSettings extends Partial<SolveOptions> {
   /** Anthropic API key; '' = not set. */
   readonly apiKey: string;
   /** One of SOLVE_MODELS[].id. */
   readonly model: string;
+}
+
+/** The options of `settings` with the defaults filled in. */
+export function solveOptions(settings: SolveSettings): SolveOptions {
+  return {
+    effort: settings.effort ?? DEFAULT_SOLVE_OPTIONS.effort,
+    showWork: settings.showWork ?? DEFAULT_SOLVE_OPTIONS.showWork,
+    visuals: settings.visuals ?? DEFAULT_SOLVE_OPTIONS.visuals,
+    instructions: settings.instructions ?? DEFAULT_SOLVE_OPTIONS.instructions,
+    showThinking: settings.showThinking ?? DEFAULT_SOLVE_OPTIONS.showThinking,
+  };
 }
 
 /** Coarse progress reported by the client while a request streams. */

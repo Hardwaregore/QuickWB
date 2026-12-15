@@ -3,14 +3,15 @@
  */
 import './io.css';
 import type { App } from '../app';
-import { insertElements, zoomToFit } from '../core/actions';
+import { insertElements, viewportCenter, zoomToFit } from '../core/actions';
 import { assetFromBlob } from '../core/assets';
 import { fitRect, screenToWorld, worldRectToScreen } from '../core/camera';
 import { FILE_EXTENSION } from '../core/constants';
-import { contentBounds, createFile, createImage, createText, styleForTool, translateElement } from '../core/elements';
+import { contentBounds, createFile, createImage, createText, elementsAABB, styleForTool, translateElement } from '../core/elements';
 import { deserializeBoard, serializeBoard } from '../core/serialize';
 import type { Store } from '../core/store';
-import type { Point, Style, WBElement } from '../core/types';
+import type { ImageElement, Point, Style, WBElement } from '../core/types';
+import { type PageSize, stackPages } from '../pdf/geometry';
 import { measureImage } from '../render/images';
 import { chromeFreeArea, h } from '../ui/dom';
 import { decodeTextBytes } from './decode';
@@ -20,17 +21,16 @@ import { endExport } from './export';
 /** Max size of a single imported file (bytes). Larger files are rejected with a toast. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
-const MAX_PDF_PAGES = 30;
+export const MAX_PDF_PAGES = 500;
 const MAX_TEXT_CHARS = 4000;
 /** Imported things are scaled down to fit this fraction of the viewport (screen px). */
 const VIEWPORT_FIT = 0.6;
 /** Gaps in screen px (divided by zoom). */
 const ITEM_GAP_PX = 24;
 const PAGE_GAP_PX = 16;
-const PDF_RENDER_SCALE = 2;
-const PDF_MAX_RASTER = 4000;
-/** CSS px per PDF point. */
-const PX_PER_PT = 4 / 3;
+/** Screen px the first page of an imported PDF is wide, where the viewport allows. */
+const PDF_READ_WIDTH_PX = 820;
+const PDF_MARGIN_PX = 24;
 
 const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
   png: 'image/png',
@@ -56,6 +56,8 @@ interface Block {
   readonly els: WBElement[];
   readonly w: number;
   readonly h: number;
+  /** The pages of a PDF. */
+  readonly pdf?: boolean;
 }
 
 interface ImportContext {
@@ -159,56 +161,37 @@ async function textBlock(ctx: ImportContext, file: File): Promise<Block> {
   return { els: [el], w: el.w, h: el.h };
 }
 
-type PdfJs = typeof import('pdfjs-dist');
-let pdfjsPromise: Promise<PdfJs> | null = null;
-
-function loadPdfJs(): Promise<PdfJs> {
-  pdfjsPromise ??= import('pdfjs-dist').then((mod) => {
-    mod.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
-    return mod;
-  });
-  // Allow a retry after a failed chunk load.
-  pdfjsPromise.catch(() => {
-    pdfjsPromise = null;
-  });
-  return pdfjsPromise;
+/** Screen px an imported PDF's first page is shown wide in a viewport `vw` px wide. */
+export function pdfReadingWidth(vw: number): number {
+  return vw > 0 ? Math.min(PDF_READ_WIDTH_PX, Math.max(1, vw - 2 * PDF_MARGIN_PX)) : PDF_READ_WIDTH_PX;
 }
 
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png'),
-  );
-}
-
-async function pdfBlock(ctx: ImportContext, file: File): Promise<Block> {
-  const pages: { blob: Blob; wPx: number; hPx: number }[] = [];
-  let total = 0;
+/** Page sizes (points) of a PDF, the first MAX_PDF_PAGES of them, and its page count. */
+async function pdfPageSizes(blob: Blob): Promise<{ sizes: PageSize[]; total: number }> {
+  const { openPdf } = await import('../pdf/pdfjs');
+  const source = await openPdf(blob);
   try {
-    const pdfjs = await loadPdfJs();
-    // pdfjs-dist >= 6 has no eval-based font path any more (the `isEvalSupported` option was removed with it),
-    // so the defaults are the hardened ones. The document is released through the loading task (task.destroy()).
-    const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-    try {
-      const doc = await task.promise;
-      total = doc.numPages;
-      for (let i = 1; i <= Math.min(total, MAX_PDF_PAGES); i++) {
-        const page = await doc.getPage(i);
-        const base = page.getViewport({ scale: 1 });
-        const scale = Math.min(PDF_RENDER_SCALE, PDF_MAX_RASTER / Math.max(base.width, base.height, 1));
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.ceil(viewport.width));
-        canvas.height = Math.max(1, Math.ceil(viewport.height));
-        await page.render({ canvas, viewport }).promise;
-        const blob = await canvasToPng(canvas);
-        canvas.width = 0;
-        canvas.height = 0;
-        page.cleanup();
-        pages.push({ blob, wPx: base.width * PX_PER_PT, hPx: base.height * PX_PER_PT });
-      }
-    } finally {
-      await task.destroy();
+    const n = Math.min(source.numPages, MAX_PDF_PAGES);
+    const sizes: PageSize[] = [];
+    for (let i = 0; i < n; i += 16) {
+      const batch = Array.from({ length: Math.min(16, n - i) }, (_, k) => source.size(i + k + 1));
+      sizes.push(...(await Promise.all(batch)));
     }
+    return { sizes, total: source.numPages };
+  } finally {
+    await source.destroy();
+  }
+}
+
+/**
+ * The PDF itself is kept as one asset; every page is an image element that
+ * names it and its page number, rendered when shown (pdf/pages.ts).
+ */
+async function pdfBlock(ctx: ImportContext, file: File): Promise<Block> {
+  const blob = file.type === 'application/pdf' ? file : new Blob([file], { type: 'application/pdf' });
+  let pages: { sizes: PageSize[]; total: number };
+  try {
+    pages = await pdfPageSizes(blob);
   } catch (err) {
     const locked = err instanceof Error && err.name === 'PasswordException';
     ctx.errors.push(
@@ -218,28 +201,19 @@ async function pdfBlock(ctx: ImportContext, file: File): Promise<Block> {
     );
     return fileCard(ctx, file, 'application/pdf');
   }
-  if (pages.length === 0) return fileCard(ctx, file, 'application/pdf');
+  const { sizes, total } = pages;
+  if (sizes.length === 0) return fileCard(ctx, file, 'application/pdf');
   if (total > MAX_PDF_PAGES) ctx.errors.push(`Only the first ${MAX_PDF_PAGES} of ${total} pages of ${displayName(file)} were added.`);
 
-  // One factor for all pages so they keep their relative sizes.
-  const k = Math.min(...pages.map((p) => fitFactor(ctx, p.wPx, p.hPx)));
-  const gap = PAGE_GAP_PX / ctx.z;
-  const els: WBElement[] = [];
-  let y = 0;
-  let maxW = 0;
-  const name = displayName(file).replace(/\.pdf$/i, '');
-  pages.forEach((p, i) => {
-    const w = (p.wPx * k) / ctx.z;
-    const h = (p.hPx * k) / ctx.z;
-    const asset = assetFromBlob(p.blob, `${name}-page-${i + 1}.png`, 'image/png');
-    ctx.app.store.assets.put(asset);
-    els.push(createImage(asset.id, { x: 0, y, w, h }, ctx.style));
-    y += h + gap;
-    maxW = Math.max(maxW, w);
-  });
-  // Centre narrower pages under the widest one.
-  const centred = els.map((el) => translateElement(el, (maxW - el.w) / 2, 0));
-  return { els: centred, w: maxW, h: y - gap };
+  const asset = assetFromBlob(blob, displayName(file), 'application/pdf');
+  ctx.app.store.assets.put(asset);
+  // World units per point, one factor for all pages so they keep their relative sizes.
+  const k = pdfReadingWidth(ctx.vw) / Math.max(sizes[0].width, 1) / ctx.z;
+  const stack = stackPages(sizes.map((s) => ({ width: s.width * k, height: s.height * k })), PAGE_GAP_PX / ctx.z);
+  // Pages are paper: opaque whatever the drawing opacity is.
+  const style = { ...ctx.style, opacity: 1 };
+  const els = stack.rects.map((r, i): ImageElement => ({ ...createImage(asset.id, r, style), page: i + 1 }));
+  return { els, w: stack.w, h: stack.h, pdf: true };
 }
 
 async function blockFor(ctx: ImportContext, file: File): Promise<Block | null> {
@@ -298,6 +272,22 @@ function frameImported(store: Store): void {
 }
 
 /**
+ * Show the first page of a new PDF from its top, as wide as it is (zooming out
+ * if the space the chrome leaves is narrower), so scrolling runs down the
+ * document.
+ */
+function frameFirstPage(store: Store, id: string): void {
+  const vp = store.viewport;
+  const page = store.getElement(id);
+  if (!page || !(page.w > 0) || !(vp.w > 0 && vp.h > 0)) return;
+  const area = chromeFreeArea(vp.w, vp.h);
+  const pad = Math.min(PDF_MARGIN_PX, area.w / 16);
+  const z = Math.min(store.camera.z, (area.w - 2 * pad) / page.w);
+  if (!(z > 0)) return;
+  store.setCamera({ x: page.x + page.w / 2 - (area.x + area.w / 2) / z, y: page.y - (area.y + pad) / z, z });
+}
+
+/**
  * Import arbitrary files onto the board, laid out left-to-right (wrapping
  * into rows) and centred on `at` (default: viewport centre); selects them and
  * commits once. Sizes are relative to the current zoom so new things appear
@@ -305,10 +295,11 @@ function frameImported(store: Store): void {
  * is then not fully visible, the camera frames it (see frameImported).
  *  - Images (png, jpeg, gif, webp, svg, bmp, avif): image element. Natural
  *    size / zoom, scaled down to fit within 60% of the viewport.
- *  - PDF: every page (first 30; toast if truncated) rendered with pdfjs-dist
- *    (dynamic import; worker via `new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url)`)
- *    at ~2x scale to PNG and added as image elements stacked vertically with
- *    a gap. If rendering fails, falls back to a file card.
+ *  - PDF: the original bytes become one asset and every page (first
+ *    MAX_PDF_PAGES; toast if truncated) an image element with `page`, stacked
+ *    vertically with a gap, the first one PDF_READ_WIDTH_PX wide on screen. If
+ *    only PDFs were imported, the camera shows the first page from its top.
+ *    A PDF that can not be opened becomes a file card.
  *  - Plain text (text/*, .md, .txt, .csv, .json, .log ...) up to 4000 chars: a text element
  *    (mono font for code-like types), decoded by decodeTextBytes (UTF-8, else
  *    windows-1252 when plausibly Latin). Longer ones, and bytes that do not
@@ -341,12 +332,21 @@ export async function importFiles(app: App, files: readonly File[], at?: Point):
     }
     const els = layoutBlocks(ctx, blocks);
     if (els.length > 0) {
-      const center = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? at : undefined;
+      let center = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? at : undefined;
+      // Only PDFs: it is the first page that goes where new things go, not the middle of the stack.
+      const reading = blocks.every((b) => b.pdf);
+      const box = reading ? elementsAABB(els) : null;
+      if (box) {
+        const first = els[0];
+        const c = center ?? viewportCenter(store);
+        center = { x: c.x + (box.x + box.w / 2) - (first.x + first.w / 2), y: c.y + (box.y + box.h / 2) - (first.y + first.h / 2) };
+      }
       insertElements(store, els, center);
       // The style panel re-renders for the new selection in a microtask; let it
-      // run first so frameImported can measure the open panel.
+      // run first so the framing can measure the open panel.
       await Promise.resolve();
-      frameImported(store);
+      if (reading) frameFirstPage(store, els[0].id);
+      else frameImported(store);
     }
     if (ctx.errors.length > 0) {
       const more = ctx.errors.length > 1 ? ` (+${ctx.errors.length - 1} more)` : '';

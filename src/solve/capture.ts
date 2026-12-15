@@ -6,8 +6,9 @@ import type { App } from '../app';
 import { THEMES } from '../core/constants';
 import { elementAABB, elementIntersectsRect, renderBounds } from '../core/elements';
 import { expandRect, rectsIntersect } from '../core/geometry';
-import { referencedAssetIds } from '../core/serialize';
-import type { Rect, WBElement } from '../core/types';
+import type { GraphElement, Rect, WBElement } from '../core/types';
+import { curveToLine } from '../graph/model';
+import { ensureMathReady } from '../math';
 import { renderScene } from '../render/renderer';
 import type { SolveCapture } from './types';
 import { SolveError } from './types';
@@ -45,6 +46,14 @@ export function elementsInRegion(elements: readonly WBElement[], region: Rect): 
   return elements.filter((el) => elementIntersectsRect(el, region));
 }
 
+/** What a graph on the board plots, in words. '' for an empty one. */
+function graphText(el: GraphElement): string {
+  const curves = el.curves.map(curveToLine).filter((line) => line !== '');
+  if (curves.length === 0) return '';
+  const params = el.params.map((p) => `${p.name} = ${p.value}`);
+  return `Graph${el.title === '' ? '' : ` "${el.title}"`}: ${[...curves, ...params].join('; ')}`;
+}
+
 function typedTextOf(el: WBElement): string {
   switch (el.type) {
     case 'text':
@@ -53,6 +62,8 @@ function typedTextOf(el: WBElement): string {
     case 'diamond':
     case 'note':
       return typeof el.text === 'string' && el.text.trim() !== '' ? el.text : '';
+    case 'graph':
+      return graphText(el);
     default:
       return '';
   }
@@ -60,7 +71,7 @@ function typedTextOf(el: WBElement): string {
 
 /**
  * The typed text of those elements (text elements, labels of rect / ellipse /
- * diamond, notes; empty ones skipped) in reading order: top to bottom, then
+ * diamond, notes, the expressions of graphs; empty ones skipped) in reading order: top to bottom, then
  * left to right, where elements whose vertical centres are closer than half
  * the smaller of their heights count as the same row. One entry per element.
  *
@@ -143,9 +154,9 @@ function elementsDrawnIn(elements: readonly WBElement[], rect: Rect): WBElement[
 
 /**
  * Render the region to a PNG:
- *  - await app.images.ensure(...) for the assets of the elements that can show up in the
- *    capture, so pasted images are decoded (not the whole board's: ensure holds every
- *    image it is given at full resolution),
+ *  - app.images.renderWhenReady(...) with the elements that can show up in the
+ *    capture, so pasted images are decoded and PDF pages rendered (not the whole
+ *    board's: every image given is held at full resolution),
  *  - a canvas of captureGeometry's size, filled with the LIGHT theme background,
  *  - renderScene(ctx, elements, { x: rect.x, y: rect.y, z: scale }, { w, h },
  *      { theme: 'light', pixelRatio: 1, images, editingId: null })
@@ -168,7 +179,6 @@ export async function captureRegion(app: App, region: Rect): Promise<SolveCaptur
     // One snapshot for the picture and the text, however long the images take to decode.
     const elements = store.elements;
     const typedText = regionText(elements, usable);
-    await images.ensure(referencedAssetIds(elementsDrawnIn(elements, rect)));
 
     canvas = document.createElement('canvas');
     canvas.width = width;
@@ -182,12 +192,15 @@ export async function captureRegion(app: App, region: Rect): Promise<SolveCaptur
 
     ctx.fillStyle = THEMES.light.background;
     ctx.fillRect(0, 0, width, height);
-    renderScene(ctx, elements, { x: rect.x, y: rect.y, z: scale }, { w: width, h: height }, {
-      theme: 'light',
-      pixelRatio: 1,
-      images,
-      editingId: null,
-    });
+    const camera = { x: rect.x, y: rect.y, z: scale };
+    const size = { w: width, h: height };
+    const target = ctx;
+    // Formulas are drawn as formulas (or as their source, if the engine cannot be loaded).
+    await ensureMathReady(elementsDrawnIn(elements, rect));
+    // Waits for images and renders PDF pages at the capture's resolution.
+    await images.renderWhenReady(elementsDrawnIn(elements, rect), camera, size, 1, () =>
+      renderScene(target, elements, camera, size, { theme: 'light', pixelRatio: 1, images, editingId: null }),
+    );
 
     const source = canvas;
     // toBlob throws a SecurityError on a tainted canvas; inside the executor that becomes a rejection.

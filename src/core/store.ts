@@ -223,6 +223,38 @@ export class Store {
     });
   }
 
+  /**
+   * Replace derived geometry (text sizes, once the math engine can typeset)
+   * with `fn`'s result everywhere, history included: not an edit and not an
+   * undo step. Notifies 'measure' only, so nothing is saved because of it.
+   */
+  refit(fn: (el: WBElement) => WBElement): void {
+    const done = new Map<WBElement, WBElement>();
+    const lists = new Map<readonly WBElement[], readonly WBElement[]>();
+    const one = (el: WBElement): WBElement => {
+      let next = done.get(el);
+      if (!next) done.set(el, (next = fn(el)));
+      return next;
+    };
+    const all = (els: readonly WBElement[]): readonly WBElement[] => {
+      let next = lists.get(els);
+      if (!next) {
+        const mapped = els.map(one);
+        next = mapped.every((el, i) => el === els[i]) ? els : mapped;
+        lists.set(els, next);
+      }
+      return next;
+    };
+    const elements = all(this._elements);
+    this.states = this.states.map((s) => {
+      const next = all(s.elements);
+      return next === s.elements ? s : { ...s, elements: next };
+    });
+    if (elements === this._elements) return;
+    this._elements = elements;
+    this.emit(['measure']);
+  }
+
   // ----------------------------------------------------------- history
   /** Record the current elements as one undo step (no-op if nothing changed since the last commit). Clears redo. */
   commit(): void {

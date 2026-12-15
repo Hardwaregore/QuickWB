@@ -1,0 +1,300 @@
+/* The home page, and the Home button and save status at the top left of a board. Uses the tokens from styles.css. */
+
+/* ---------- top left of the board ---------- */
+
+.qwb-topleft {
+  position: fixed;
+  top: calc(var(--gap) + var(--safe-t));
+  /* Beside the menu card (one button and its padding, plus the border). */
+  left: calc(var(--gap) + var(--safe-l) + var(--bar) + 8px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(var(--bar) + 2px);
+  padding: var(--pad);
+}
+.qwb-board-status {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+.qwb-board-title {
+  display: none;
+  overflow: hidden;
+  max-width: 120px;
+  padding: 0 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 600;
+}
+.qwb-status-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 24px;
+  min-height: 18px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.qwb-status-btn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.qwb-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.qwb-status[data-tone='busy'] .qwb-status-dot {
+  background: var(--accent);
+}
+/* A problem is told by shape as well as by colour. */
+.qwb-status[data-tone='problem'] .qwb-status-dot {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  background: var(--danger);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 700;
+}
+.qwb-status[data-tone='problem'] .qwb-status-dot::after {
+  content: '!';
+}
+.qwb-status[data-tone='problem'] .qwb-status-btn {
+  color: var(--danger);
+  font-weight: 600;
+}
+.qwb-status-text {
+  overflow: hidden;
+  max-width: 150px;
+  text-overflow: ellipsis;
+}
+/* Narrower, the centred toolbar needs the room: the mark alone (the button's name says the rest). */
+@media (max-width: 1199.98px) {
+  .qwb-status-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .qwb-status-btn {
+    min-height: 24px;
+    padding: 0 5px;
+  }
+}
+@media (min-width: 1200px) {
+  .qwb-board-title {
+    display: block;
+  }
+  .qwb-board-title[hidden] {
+    display: none;
+  }
+}
+@media (min-width: 1440px) {
+  .qwb-board-title {
+    max-width: 200px;
+  }
+}
+
+/* Tablets and narrow windows: the toolbar moves into the room between the two corners. */
+@media (min-width: 640px) and (max-width: 959.98px) {
+  #ui {
+    --qwb-left: calc(var(--gap) + var(--safe-l) + 2 * var(--bar) + 46px);
+    --qwb-right: calc(var(--gap) + var(--safe-r) + var(--bar) + 8px);
+  }
+  #ui > .toolbar {
+    left: var(--qwb-left);
+    right: var(--qwb-right);
+    width: max-content;
+    max-width: calc(100vw - var(--qwb-left) - var(--qwb-right));
+    margin-inline: auto;
+    transform: none;
+  }
+  #ui > .toolbar .toolbar-scroll > .icon-btn {
+    flex: 0 1 var(--btn);
+    min-width: 26px;
+  }
+}
+/* Export has its label from 880 px on (styles.css). */
+@media (min-width: 880px) and (max-width: 959.98px) {
+  #ui {
+    --qwb-right: calc(var(--gap) + var(--safe-r) + 124px);
+  }
+}
+/* Phones: the toolbar is at the bottom and the zoom cluster beside the menu, so this goes below the menu. */
+@media (max-width: 639.98px) {
+  .qwb-topleft {
+    flex-direction: column;
+    top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+    left: calc(var(--gap) + var(--safe-l));
+    width: calc(var(--bar) + 2px);
+    height: auto;
+  }
+}
+
+@media (forced-colors: active) {
+  .qwb-status-dot {
+    background: CanvasText !important;
+  }
+}
+
+/* ---------- home page ---------- */
+
+.qwb-home {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+}
+.qwb-home-inner {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: calc(24px + var(--safe-t)) calc(20px + var(--safe-r)) calc(96px + var(--safe-b)) calc(20px + var(--safe-l));
+}
+.qwb-home-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-bottom: 20px;
+}
+.qwb-home-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 650;
+}
+.qwb-home-where {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+}
+.qwb-home-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qwb-home-status {
+  color: var(--ink-2);
+  text-align: center;
+  margin: 48px 0;
+}
+.qwb-home-link {
+  color: var(--accent);
+}
+.qwb-home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.qwb-home-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.qwb-home-open {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+  color: inherit;
+  text-decoration: none;
+}
+.qwb-home-open:focus-visible {
+  outline-offset: -2px;
+}
+.qwb-home-thumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 8 / 5;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.qwb-home-open:hover .qwb-home-name {
+  color: var(--accent);
+}
+.qwb-home-name,
+.qwb-home-time {
+  overflow: hidden;
+  padding: 0 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qwb-home-name {
+  padding-top: 9px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.qwb-home-time {
+  padding-bottom: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.qwb-home-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 6px 6px;
+}
+.qwb-home-renaming {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+.qwb-home-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+@media (pointer: coarse) {
+  .qwb-home-input {
+    height: 44px;
+    font-size: 16px;
+  }
+  .qwb-home-buttons .btn {
+    height: 44px;
+  }
+}
+@media (max-width: 639.98px) {
+  .qwb-home-inner {
+    padding-left: calc(14px + var(--safe-l));
+    padding-right: calc(14px + var(--safe-r));
+  }
+  .qwb-home-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

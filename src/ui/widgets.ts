@@ -2,33 +2,75 @@
  * Shared chrome widgets: icon buttons with tooltips, radio groups with
  * arrow-key roving, and an accessible popup menu used by the main menu and
  * the board context menu. Owner: ui-chrome agent.
+ *
+ * Key hints always show the current binding (core/keymap.ts): give a command
+ * id, or write the hint as that command's default binding.
  */
-import { formatKeys, h } from './dom';
+import { bindingsOf, hintKeys, onKeymapChange, type CommandId } from '../core/keymap';
+import { formatKeys, h, isMac } from './dom';
 import { focusedByPointer } from './focusorigin';
 import { icon, type IconName } from './icons';
 import { ensureTooltips } from './tooltip';
 
 export type TipPos = 'top' | 'bottom' | 'left' | 'right';
 
-/** aria-label + custom tooltip (data-tip / data-kbd, drawn by CSS). */
-export function setTip(el: HTMLElement, label: string, keys?: string, pos?: TipPos): void {
-  ensureTooltips();
-  el.setAttribute('aria-label', label);
-  el.dataset.tip = label;
-  if (keys) {
-    el.dataset.kbd = formatKeys(keys);
-    el.setAttribute('aria-keyshortcuts', keys.split(' / ')[0].replace(/Mod/g, 'Control'));
-  } else {
+/** The bindings a key hint stands for: the tooltip text and the ARIA attribute. */
+function applyKeys(el: HTMLElement): void {
+  const command = el.dataset.command as CommandId | undefined;
+  const hint = el.dataset.keys;
+  let all: readonly string[] = [];
+  if (command) all = bindingsOf(command);
+  else if (hint) {
+    const now = hintKeys(hint);
+    all = now ? now.split(' / ') : [];
+  }
+  if (all.length === 0) {
     delete el.dataset.kbd;
     el.removeAttribute('aria-keyshortcuts');
+    return;
   }
+  el.dataset.kbd = formatKeys(all[0]);
+  const mod = isMac() ? 'Meta' : 'Control';
+  // ARIA joins the keys of a shortcut with "+" and separates alternatives with spaces.
+  el.setAttribute('aria-keyshortcuts', all.map((k) => k.replace(/^Mod\+/, `${mod}+`).replace(/\+$/, 'Plus')).join(' '));
+}
+
+let watchingKeys = false;
+
+function tip(el: HTMLElement, label: string, keys: string | undefined, command: CommandId | undefined, pos?: TipPos): void {
+  ensureTooltips();
+  if (!watchingKeys) {
+    watchingKeys = true;
+    onKeymapChange(() => {
+      for (const node of document.querySelectorAll<HTMLElement>('[data-keys], [data-command]')) applyKeys(node);
+    });
+  }
+  el.setAttribute('aria-label', label);
+  el.dataset.tip = label;
+  if (keys) el.dataset.keys = keys;
+  else delete el.dataset.keys;
+  if (command) el.dataset.command = command;
+  else delete el.dataset.command;
+  applyKeys(el);
   if (pos) el.dataset.tipPos = pos;
+}
+
+/** aria-label + custom tooltip (data-tip / data-kbd, drawn by CSS). */
+export function setTip(el: HTMLElement, label: string, keys?: string, pos?: TipPos): void {
+  tip(el, label, keys, undefined, pos);
+}
+
+/** setTip with the shortcut of a command, kept up to date when it is rebound. */
+export function setCommandTip(el: HTMLElement, label: string, command: CommandId, pos?: TipPos): void {
+  tip(el, label, undefined, command, pos);
 }
 
 export interface IconButtonOpts {
   readonly icon: IconName;
   readonly label: string;
   readonly keys?: string;
+  /** Show this command's shortcut (instead of `keys`). */
+  readonly command?: CommandId;
   readonly tipPos?: TipPos;
   readonly className?: string;
   readonly onClick?: (e: MouseEvent) => void;
@@ -36,7 +78,7 @@ export interface IconButtonOpts {
 
 export function iconButton(opts: IconButtonOpts): HTMLButtonElement {
   const btn = h('button', { type: 'button', class: `icon-btn${opts.className ? ` ${opts.className}` : ''}` }, icon(opts.icon));
-  setTip(btn, opts.label, opts.keys, opts.tipPos);
+  tip(btn, opts.label, opts.keys, opts.command, opts.tipPos);
   if (opts.onClick) btn.addEventListener('click', opts.onClick);
   return btn;
 }
@@ -91,10 +133,16 @@ export function rovingRadios(group: HTMLElement): () => void {
 
 export type MenuEntry =
   | 'separator'
+  /** A title or a note above / below a group of items: not focusable. */
+  | { readonly text: string; readonly kind: 'heading' | 'note' }
   | {
       readonly label: string;
       readonly icon?: IconName;
       readonly keys?: string;
+      /** Show this command's shortcut (instead of `keys`). */
+      readonly command?: CommandId;
+      /** With `checked`: one of a set (role="menuitemradio"). */
+      readonly radio?: boolean;
       readonly disabled?: boolean;
       readonly danger?: boolean;
       /** Present = a checkable item (role="menuitemcheckbox" with a check mark when true). */
@@ -157,12 +205,17 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
       menu.append(h('div', { class: 'menu-sep', role: 'separator' }));
       continue;
     }
+    if ('kind' in entry) {
+      menu.append(h('div', { class: `menu-${entry.kind}`, role: 'presentation', text: entry.text }));
+      continue;
+    }
+    const keys = entry.command ? (bindingsOf(entry.command)[0] ?? '') : entry.keys ? hintKeys(entry.keys) : '';
     const item = h(
       'button',
       {
         type: 'button',
         class: `menu-item${entry.danger ? ' danger' : ''}`,
-        role: entry.checked === undefined ? 'menuitem' : 'menuitemcheckbox',
+        role: entry.checked === undefined ? 'menuitem' : entry.radio ? 'menuitemradio' : 'menuitemcheckbox',
         tabindex: '-1',
         disabled: entry.disabled === true,
         'aria-disabled': entry.disabled ? 'true' : undefined,
@@ -170,7 +223,7 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
       },
       entry.icon ? icon(entry.icon, 18) : h('span', { class: 'menu-icon-spacer' }),
       h('span', { class: 'menu-label', text: entry.label }),
-      entry.keys ? h('span', { class: 'menu-kbd', text: formatKeys(entry.keys) }) : null,
+      keys ? h('span', { class: 'menu-kbd', text: formatKeys(keys) }) : null,
       entry.checked === undefined ? null : h('span', { class: 'menu-check', 'aria-hidden': 'true' }, entry.checked ? icon('check', 16) : null),
     );
     item.addEventListener('click', () => {
@@ -188,7 +241,10 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
 
   const focusAt = (i: number): void => {
     if (items.length === 0) return;
-    items[(i + items.length) % items.length].focus({ preventScroll: true });
+    const item = items[(i + items.length) % items.length];
+    item.focus({ preventScroll: true });
+    // A menu taller than the window scrolls.
+    item.scrollIntoView({ block: 'nearest' });
   };
 
   menu.addEventListener('keydown', (e) => {
@@ -220,6 +276,7 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
             const it = items[(cur + k + items.length) % items.length];
             if ((it.textContent ?? '').trim().toLowerCase().startsWith(ch)) {
               it.focus({ preventScroll: true });
+              it.scrollIntoView({ block: 'nearest' });
               break;
             }
           }

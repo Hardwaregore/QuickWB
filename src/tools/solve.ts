@@ -16,9 +16,13 @@
  *  - If a solve is already 'working' when the press lands, there is no
  *    gesture: toast "Still solving the previous question." and return null.
  *  - Never touch a 'working' highlight.
+ *  - What is typed in the solve bar's question field goes with the highlight
+ *    (question.ts). The press blurs the field: the board's pointer handling
+ *    leaves text fields focused, and shortcuts must work again afterwards.
  */
 import { rectFromPoints } from '../core/geometry';
 import type { Rect } from '../core/types';
+import { armQuestion } from '../solve/question';
 import { screenDist } from './gesture';
 import type { Gesture, PointerSample, ToolContext } from './gesture';
 
@@ -33,6 +37,9 @@ export function solveGesture(ctx: ToolContext, p: PointerSample): Gesture | null
     app.toast(STILL_SOLVING);
     return null;
   }
+
+  const focused = typeof document === 'undefined' ? null : document.activeElement;
+  if (focused?.classList.contains('solve-question')) (focused as HTMLElement).blur();
 
   let active = false;
   let ended = false;
@@ -70,6 +77,7 @@ export function solveGesture(ctx: ToolContext, p: PointerSample): Gesture | null
       // Before the hand-over: a tool change cancels the running gesture, and from
       // solveRegion on the highlight is the session's to keep or clear.
       if (!store.toolLocked) store.setTool('select');
+      armQuestion();
       app.actions.solveRegion(rect);
     },
     cancel() {

@@ -14,6 +14,8 @@
  * sanitizeSolveResult. Do not name a property after the model's reasoning
  * ("reasoning", "thinking", "steps_of_thought"): that can trigger a refusal.
  */
+import { compileExpr } from './expr';
+import { mathSafeCut, restoreLatexEscapes } from './latex';
 import {
   CURVE_KINDS,
   DIAGRAM_ITEM_KINDS,
@@ -25,6 +27,7 @@ import {
   type SolveCurve,
   type SolveDiagram,
   type SolveGraph,
+  type SolveParam,
   type SolvePoint,
   type SolveResult,
 } from './types';
@@ -45,13 +48,13 @@ const curve = object('One curve of a graph.', {
     description:
       "How expr is read: 'function' y = expr(x); 'function_of_y' x = expr(y) (vertical lines, sideways parabolas); " +
       "'parametric' x = expr(t), y = expr2(t); 'polar' r = expr(t) with t the angle in radians; " +
-      "'implicit' an equation in x and y such as \"x^2 + y^2 = 25\".",
+      "'implicit' an equation in x and y such as \"x^2 + y^2 = 25\"; 'surface' z = expr(x, y), a 3D surface.",
   },
   expr: str('The expression, in the expression syntax given in the instructions, e.g. "x^2 - 4x + 3".'),
   expr2: str("y(t) for a 'parametric' curve; \"\" for every other kind."),
   tMin: num("Start of the parameter range for 'parametric' / 'polar'; 0 otherwise."),
   tMax: num("End of the parameter range for 'parametric' / 'polar'; 0 otherwise."),
-  label: str('Legend text such as "y = x² − 4x + 3"; "" for none.'),
+  label: str('Legend text in plain Unicode, no LaTeX, such as "y = x² − 4x + 3"; "" for none.'),
   color,
   dashed: bool('Draw dashed (asymptotes, reference lines).'),
 });
@@ -59,20 +62,31 @@ const curve = object('One curve of a graph.', {
 const point = object('A marked point on a graph (root, vertex, intercept, intersection).', {
   x: num('x coordinate in graph units.'),
   y: num('y coordinate in graph units.'),
-  label: str('Short label such as "(1, 0)" or "vertex (2, −1)"; "" for an unlabelled dot.'),
+  label: str('Short plain-text label such as "(1, 0)" or "vertex (2, −1)"; "" for an unlabelled dot.'),
   color,
 });
 
-const graph = object('A 2D graph on x / y axes.', {
-  title: str('Short title; "" for none.'),
+const param = object('A named constant of the expressions, which the user changes with a slider.', {
+  name: str('Letters only, usually one, e.g. "a"; not x, y, z, t, r, e, pi, theta or phi.'),
+  value: num('Starting value, between min and max.'),
+  min: num('Lowest value of the slider.'),
+  max: num('Highest value of the slider; greater than min.'),
+  step: num('Slider step, e.g. 0.1; 0 for continuous.'),
+});
+
+const graph = object('An interactive graph: 2D on x / y axes, or 3D when its curves are surfaces.', {
+  title: str('Short title in plain text; "" for none.'),
   xMin: num('Left edge of the view window.'),
   xMax: num('Right edge of the view window; must be greater than xMin.'),
   yMin: num('Bottom edge of the view window. Set yMin = yMax = 0 to fit the y range to the curves automatically.'),
   yMax: num('Top edge of the view window.'),
+  zMin: num('Bottom of the z range of a 3D graph; zMin = zMax = 0 fits it to the surfaces (and for every 2D graph).'),
+  zMax: num('Top of the z range of a 3D graph.'),
   xLabel: str('Name of the horizontal axis, usually "x" (or e.g. "t (s)").'),
   yLabel: str('Name of the vertical axis, usually "y" (or e.g. "v (m/s)").'),
   curves: { type: 'array', description: 'The curves to plot (at most 8).', items: curve },
   points: { type: 'array', description: 'Points worth marking (at most 24); [] for none.', items: point },
+  params: { type: 'array', description: 'Slider constants used by the expressions (at most 8); [] for none.', items: param },
 });
 
 const diagramItem = object('One primitive of a diagram.', {
@@ -88,14 +102,14 @@ const diagramItem = object('One primitive of a diagram.', {
   y1: num('In diagram units; y grows DOWNWARD (0 is the top).'),
   x2: num('Second corner / end point; repeat x1 for text and dot.'),
   y2: num('Second corner / end point; repeat y1 for text and dot.'),
-  text: str('Label; "" for none.'),
+  text: str('Label in plain Unicode, no LaTeX; "" for none.'),
   color,
   dashed: bool('Draw the outline / line dashed.'),
   filled: bool('rect / ellipse / diamond only: fill with a light tint of the colour; false otherwise.'),
 });
 
 const diagram = object('A simple labelled diagram built from shapes, lines, arrows and text (free-body diagram, circuit sketch, geometry figure, number line ...).', {
-  title: str('Short title; "" for none.'),
+  title: str('Short title in plain text; "" for none.'),
   width: num('Width of the diagram coordinate space, e.g. 100.'),
   height: num('Height of the diagram coordinate space, e.g. 70.'),
   items: { type: 'array', description: 'The primitives, drawn in order (at most 80).', items: diagramItem },
@@ -103,11 +117,11 @@ const diagram = object('A simple labelled diagram built from shapes, lines, arro
 
 /** Passed as `output_config.format.schema`. */
 export const SOLVE_RESULT_SCHEMA = object('The solution to the question highlighted on the whiteboard.', {
-  problem: str('One line stating the question as you read it from the board, e.g. "Solve 2x + 3 = 11 for x".'),
-  answer: str('The final answer, short, e.g. "x = 4" or "v ≈ 14.0 m/s"; "" when there is no single answer (for example a pure "graph this").'),
+  problem: str('One line stating the question as you read it, e.g. "Solve $2x + 3 = 11$ for $x$".'),
+  answer: str('The final answer, short, e.g. "$x = 4$" or "$v \\approx 14.0$ m/s"; "" when there is no single answer (for example a pure "graph this").'),
   solution: str(
-    'The worked solution, written for the person at the board: plain text, one short step per line, lines separated by "\\n". ' +
-      'Unicode maths (x², √, ·, ÷, ≈, ≤, π, θ, →, ⇒), no LaTeX and no Markdown. "" when nothing needs explaining.',
+    'The worked solution, written for the person at the board: one short step per line, lines separated by "\\n". ' +
+      'Maths in LaTeX between $…$ or $$…$$, no Markdown. "" when nothing needs explaining.',
   ),
   graphs: { type: 'array', description: 'Graphs to draw (at most 4); [] when a graph would not help.', items: graph },
   diagrams: { type: 'array', description: 'Diagrams to draw (at most 3); [] when a diagram would not help.', items: diagram },
@@ -141,12 +155,23 @@ function cleanText(value: unknown): string {
     .replace(/\p{Cs}/gu, '');
 }
 
-function text(value: unknown, max: number, multiline = false): string {
-  const s = cleanText(value);
+function shape(s: string, max: number, multiline: boolean, cutAt: (s: string, max: number) => number): string {
   const shaped = (multiline ? s.replace(/\n{3,}/g, '\n\n') : s.replace(/[\n\t]+/g, ' ')).trim();
   if (shaped.length <= max) return shaped;
   // The cut may land inside a surrogate pair: drop the half that is left.
-  return `${shaped.slice(0, max - 1).replace(/\p{Cs}$/u, '').trimEnd()}…`;
+  return `${shaped.slice(0, cutAt(shaped, max - 1)).replace(/\p{Cs}$/u, '').trimEnd()}…`;
+}
+
+function text(value: unknown, max: number, multiline = false): string {
+  return shape(cleanText(value), max, multiline, (_, at) => at);
+}
+
+/** Text with LaTeX in it: backslashes are kept (and restored), and a cut does not split a formula. */
+function mathText(value: unknown, max: number, multiline = false): string {
+  if (typeof value !== 'string') return '';
+  // Bounded first: the repairs below are not for a megabyte of junk.
+  const raw = value.length > 4 * max ? value.slice(0, 4 * max) : value;
+  return shape(cleanText(restoreLatexEscapes(raw)), max, multiline, mathSafeCut);
 }
 
 /**
@@ -217,6 +242,41 @@ function sanitizePoint(o: Json): SolvePoint {
   return { x: finite(own(o, 'x')), y: finite(own(o, 'y')), label: label(own(o, 'label')), color: colorOf(own(o, 'color')) };
 }
 
+/** Names a slider cannot have: the variables of the expressions. */
+const VARIABLE_NAMES: ReadonlySet<string> = new Set(['x', 'y', 'z', 't', 'r', 'theta']);
+
+/** True when expr.ts reads `name` as a variable of that name (not a constant or a function). */
+function usableName(name: string): boolean {
+  if (!/^[A-Za-z]{1,16}$/.test(name) || VARIABLE_NAMES.has(name.toLowerCase())) return false;
+  try {
+    return compileExpr(name, [name]).variables.has(name);
+  } catch {
+    return false;
+  }
+}
+
+/** Half the slider range given to a parameter that came without one. */
+const DEFAULT_PARAM_REACH = 5;
+
+function sanitizeParams(value: unknown): SolveParam[] {
+  const seen = new Set<string>();
+  return list(value, SOLVE_LIMITS.paramsPerGraph, (o) => {
+    const raw = own(o, 'name');
+    const name = typeof raw === 'string' ? raw.trim() : '';
+    // Names are case-insensitive in expressions.
+    if (!usableName(name) || seen.has(name.toLowerCase())) return null;
+    seen.add(name.toLowerCase());
+    const start = finite(own(o, 'value'));
+    let min = finite(own(o, 'min'));
+    let max = finite(own(o, 'max'));
+    if (!(max > min)) {
+      min = start - DEFAULT_PARAM_REACH;
+      max = start + DEFAULT_PARAM_REACH;
+    }
+    return { name, value: Math.min(max, Math.max(min, start)), min, max, step: Math.abs(finite(own(o, 'step'))) };
+  });
+}
+
 function sanitizeGraph(o: Json): SolveGraph | null {
   const curves = list(own(o, 'curves'), SOLVE_LIMITS.curvesPerGraph, sanitizeCurve);
   const points = list(own(o, 'points'), SOLVE_LIMITS.pointsPerGraph, sanitizePoint);
@@ -227,10 +287,13 @@ function sanitizeGraph(o: Json): SolveGraph | null {
     xMax: finite(own(o, 'xMax')),
     yMin: finite(own(o, 'yMin')),
     yMax: finite(own(o, 'yMax')),
+    zMin: finite(own(o, 'zMin')),
+    zMax: finite(own(o, 'zMax')),
     xLabel: label(own(o, 'xLabel')),
     yLabel: label(own(o, 'yLabel')),
     curves,
     points,
+    params: sanitizeParams(own(o, 'params')),
   };
 }
 
@@ -293,6 +356,11 @@ function emptyResult(): SolveResult {
  *  - expressions (expr / expr2): single-line like the above, but one longer
  *    than SOLVE_LIMITS.exprChars counts as EMPTY instead of being cut (a cut
  *    expression could plot the wrong curve).
+ *  - problem / answer / solution may hold LaTeX: escapes eaten by the JSON are
+ *    restored and a cut does not fall inside a formula (latex.ts).
+ *  - params: letters only, not a variable / constant / function name, no
+ *    duplicates; a range without max > min is widened around the value, which
+ *    is kept inside it.
  *  - numbers: non-finite or non-number becomes 0; clamped to +-1e100.
  *  - enums (kind, color): compared case-insensitively (surrounding space
  *    ignored, '-' / ' ' read as '_', "grey" as 'gray'); an unknown colour
@@ -314,9 +382,9 @@ export function sanitizeSolveResult(value: unknown): SolveResult {
   if (!isRecord(value)) return emptyResult();
   try {
     return {
-      problem: text(own(value, 'problem'), SOLVE_LIMITS.problemChars),
-      answer: text(own(value, 'answer'), SOLVE_LIMITS.answerChars),
-      solution: text(own(value, 'solution'), SOLVE_LIMITS.solutionChars, true),
+      problem: mathText(own(value, 'problem'), SOLVE_LIMITS.problemChars),
+      answer: mathText(own(value, 'answer'), SOLVE_LIMITS.answerChars),
+      solution: mathText(own(value, 'solution'), SOLVE_LIMITS.solutionChars, true),
       graphs: list(own(value, 'graphs'), SOLVE_LIMITS.graphs, sanitizeGraph),
       diagrams: list(own(value, 'diagrams'), SOLVE_LIMITS.diagrams, sanitizeDiagram),
     };

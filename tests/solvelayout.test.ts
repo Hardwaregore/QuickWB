@@ -1,20 +1,22 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { FILL_COLORS, LINE_HEIGHT, REF_FONT_PX, STROKE_COLORS } from '../src/core/constants';
-import { contentBounds, createShape, lineEnds, renderBounds, worldPoints } from '../src/core/elements';
+import { describe, expect, it } from 'vitest';
+import { FILL_COLORS, LINE_HEIGHT, STROKE_COLORS } from '../src/core/constants';
+import { contentBounds, createShape, DEFAULT_GRAPH_PITCH, DEFAULT_GRAPH_YAW, lineEnds, renderBounds } from '../src/core/elements';
 import { rectContainsRect, rectsIntersect } from '../src/core/geometry';
 import { sanitizeElements } from '../src/core/serialize';
-import { layoutText, setTextMeasurer } from '../src/core/text';
-import type { LineElement, PathElement, Point, Rect, ShapeElement, TextElement, WBElement } from '../src/core/types';
+import { layoutText } from '../src/core/text';
+import type { GraphElement, LineElement, Point, Rect, ShapeElement, TextElement, WBElement } from '../src/core/types';
 import {
-  AXIS_OVERHANG_PX,
   buildSolveBlock,
   chooseOrigin,
   COLUMN_PX,
   DIAGRAM_MAX_H_PX,
   DIAGRAM_MAX_W_PX,
+  GRAPH_3D_H_PX,
   GRAPH_H_PX,
   GRAPH_W_PX,
+  layoutNote,
   layoutSolveResult,
+  layoutSolveResultInView,
   REGION_GAP_PX,
   SECTION_GAP_PX,
   solveFillColor,
@@ -66,7 +68,7 @@ const build = (r: SolveResult) => buildSolveBlock(r, ORIGIN, 1);
 
 const texts = (els: readonly WBElement[]): TextElement[] => els.filter((e): e is TextElement => e.type === 'text');
 const lines = (els: readonly WBElement[]): LineElement[] => els.filter((e): e is LineElement => e.type === 'line');
-const paths = (els: readonly WBElement[]): PathElement[] => els.filter((e): e is PathElement => e.type === 'path');
+const graphs = (els: readonly WBElement[]): GraphElement[] => els.filter((e): e is GraphElement => e.type === 'graph');
 const shapes = (els: readonly WBElement[]): ShapeElement[] =>
   els.filter((e): e is ShapeElement => e.type === 'rect' || e.type === 'ellipse' || e.type === 'diamond');
 const textOf = (els: readonly WBElement[], text: string): TextElement => must(texts(els).find((t) => t.text === text));
@@ -80,25 +82,7 @@ const centre = (el: WBElement): Point => ({ x: el.x + el.w / 2, y: el.y + el.h /
 /** Overlap by more than a shared edge. */
 const overlap = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-/** The plot area and axes of the (only) graph among `els`. */
-function frame(els: readonly WBElement[]) {
-  const axes = lines(els).filter((l) => l.style.arrowEnd === 'arrow');
-  expect(axes).toHaveLength(2);
-  const xAxis = must(axes.find((l) => l.h === 0));
-  const yAxis = must(axes.find((l) => l.w === 0));
-  const x = lineEnds(xAxis);
-  const y = lineEnds(yAxis);
-  const plot: Rect = { x: x.start.x, y: y.end.y + AXIS_OVERHANG_PX, w: GRAPH_W_PX, h: GRAPH_H_PX };
-  return { plot, xAxis, yAxis, x, y, ax: y.start.x, ay: x.start.y };
-}
-const tickLabels = (els: readonly WBElement[]): TextElement[] => texts(els).filter((t) => t.style.fontSize === 11);
-const tickMarks = (els: readonly WBElement[]): LineElement[] => lines(els).filter((l) => l.style.strokeWidth === 1);
-/** The tick labels of the x axis: they all hang 6 px under it. */
-const xTickLabels = (els: readonly WBElement[], ay: number): TextElement[] =>
-  tickLabels(els).filter((l) => Math.abs(l.y - (ay + 6)) < 1e-6);
 const dots = (els: readonly WBElement[]): ShapeElement[] => shapes(els).filter((s) => s.type === 'ellipse' && s.w === 6 && s.h === 6);
-
-afterEach(() => setTextMeasurer(null));
 
 describe('colours', () => {
   it('maps every solve colour onto the board palette', () => {
@@ -169,352 +153,108 @@ describe('text sections', () => {
     expect(rows.slice(1, -2).join(' ')).toBe(long);
   });
 
+  it('never wraps inside a formula, and keeps the answer’s formula on the line of its prefix', () => {
+    const formula = '$a^{2} + b^{2} = c^{2}$';
+    const long = Array.from({ length: 12 }, (_, i) => `step ${i} gives ${formula},`).join(' ');
+    const { elements } = build(result({ answer: '$$x = 4$$', solution: long }));
+    const [answer, solution] = texts(elements);
+    expect(answer.text).toBe('Answer: $x = 4$');
+    const rows = solution.text.split('\n');
+    expect(rows.length).toBeGreaterThan(2);
+    for (const row of rows) expect((row.match(/\$/g) ?? []).length % 2).toBe(0);
+    expect(rows.join(' ')).toBe(long);
+  });
+
   it('gives no elements and a zero-size bounds at the origin for an empty result', () => {
     expect(buildSolveBlock(result(), { x: 5, y: -3 }, 2)).toEqual({ elements: [], bounds: { x: 5, y: -3, w: 0, h: 0 }, skipped: [] });
   });
 });
 
 describe('graph', () => {
-  const parabola = curve('function', 'x^2 - 4', { label: 'y = x² − 4' });
-  const circle = curve('parametric', 'cos(t)', { expr2: 'sin(t)', tMax: 2 * Math.PI, color: 'red', dashed: true, label: 'unit circle' });
-  const ring = curve('implicit', 'x^2 + y^2 = 9', { color: 'green' });
-  const full = graph({
-    title: 'Curves',
-    xLabel: 'x',
-    yLabel: 'y',
-    curves: [parabola, circle, ring],
-    points: [mark(2, 0, '(2, 0)'), mark(-2, 0), mark(1, 3, 'P', 'purple')],
-  });
+  const only = (g: SolveGraph, zoom = 1): { el: GraphElement; skipped: string[] } => {
+    const block = buildSolveBlock(result({ graphs: [g] }), ORIGIN, zoom);
+    expect(block.elements).toHaveLength(1);
+    return { el: graphs(block.elements)[0], skipped: block.skipped };
+  };
 
-  it('draws both axes through the origin with an arrow head at the positive end', () => {
-    const { elements, skipped } = build(result({ graphs: [full] }));
+  it('becomes one interactive graph element with the model’s curves and points', () => {
+    const { el, skipped } = only(
+      graph({
+        title: 'Curves',
+        xLabel: 't (s)',
+        curves: [curve('function', 'x^2 - 4', { label: 'y = x² − 4' }), curve('implicit', 'x^2 + y^2 = 9', { color: 'green', dashed: true })],
+        points: [mark(2, 0, '(2, 0)')],
+      }),
+    );
     expect(skipped).toEqual([]);
-    const f = frame(elements);
-    for (const axis of [f.xAxis, f.yAxis]) {
-      expect(axis.style).toMatchObject({ stroke: 'ink', strokeWidth: 1.5, dash: 'solid', arrowStart: 'none', arrowEnd: 'arrow' });
-    }
-    // x axis: left to right along y = 0; y axis: bottom to top along x = 0.
-    expect(f.x.start).toEqual({ x: f.plot.x, y: f.ay });
-    expect(f.x.end.x).toBeCloseTo(f.plot.x + GRAPH_W_PX + AXIS_OVERHANG_PX, 9);
-    expect(f.y.start.y).toBeCloseTo(f.plot.y + GRAPH_H_PX, 9);
-    expect(f.y.end.y).toBeLessThan(f.y.start.y);
-    expect(f.ax - f.plot.x).toBeCloseTo(GRAPH_W_PX / 2, 9);
-    expect(f.ay - f.plot.y).toBeCloseTo(GRAPH_H_PX / 2, 9);
-    // A graph stays light.
-    expect(elements.length).toBeGreaterThanOrEqual(20);
-    expect(elements.length).toBeLessThanOrEqual(45);
+    expect(el).toMatchObject({ w: GRAPH_W_PX, h: GRAPH_H_PX, title: 'Curves', xLabel: 't (s)', yLabel: 'y', params: [] });
+    expect(el.style).toMatchObject({ stroke: 'ink', fill: 'transparent', fontSize: 13 });
+    expect(el.curves).toEqual([
+      { kind: 'function', expr: 'x^2 - 4', expr2: '', tMin: 0, tMax: 0, color: BLUE, dashed: false, label: 'y = x² − 4' },
+      { kind: 'implicit', expr: 'x^2 + y^2 = 9', expr2: '', tMin: 0, tMax: 0, color: GREEN, dashed: true, label: '' },
+    ]);
+    expect(el.points).toEqual([{ x: 2, y: 0, label: '(2, 0)', color: RED }]);
+    expect(el.window).toEqual({ xMin: -5, xMax: 5, yMin: -5, yMax: 5, zMin: 0, zMax: 0 });
+    expect([el.yaw, el.pitch]).toEqual([DEFAULT_GRAPH_YAW, DEFAULT_GRAPH_PITCH]);
   });
 
-  it('keeps every curve inside the plot rectangle, in its colour and dash', () => {
-    const { elements } = build(result({ graphs: [full] }));
-    const { plot } = frame(elements);
-    const drawn = paths(elements);
-    expect(drawn.length).toBeGreaterThanOrEqual(3);
-    for (const path of drawn) {
-      expect(path.highlighter).toBe(false);
-      expect(path.style).toMatchObject({ strokeWidth: 2.5, fill: 'transparent' });
-      for (const p of worldPoints(path)) {
-        expect(p.x).toBeGreaterThanOrEqual(plot.x - 1e-9);
-        expect(p.x).toBeLessThanOrEqual(plot.x + plot.w + 1e-9);
-        expect(p.y).toBeGreaterThanOrEqual(plot.y - 1e-9);
-        expect(p.y).toBeLessThanOrEqual(plot.y + plot.h + 1e-9);
-      }
-    }
-    const cx = plot.x + plot.w / 2;
-    const cy = plot.y + plot.h / 2;
-    const onEllipse = (path: PathElement, rx: number, ry: number): void => {
-      for (const p of worldPoints(path)) expect(Math.hypot((p.x - cx) / rx, (p.y - cy) / ry)).toBeCloseTo(1, 1);
-    };
-    // The unit circle (parametric): 42 px per unit across, 30 px per unit up.
-    const red = drawn.filter((p) => p.style.stroke === RED);
-    expect(red).toHaveLength(1);
-    expect(red[0].style.dash).toBe('dashed');
-    onEllipse(red[0], 42, 30);
-    expect(red[0].w).toBeCloseTo(84, 0);
-    // x² + y² = 9 (implicit).
-    const green = drawn.filter((p) => p.style.stroke === GREEN);
-    expect(green.length).toBeGreaterThanOrEqual(1);
-    for (const piece of green) {
-      expect(piece.style.dash).toBe('solid');
-      onEllipse(piece, 126, 90);
-    }
-    // The parabola: its vertex (0, -4) is its LOWEST point on the board, 9 units below the top of the window.
-    const blue = drawn.filter((p) => p.style.stroke === BLUE);
-    expect(blue).toHaveLength(1);
-    const lowest = worldPoints(blue[0]).reduce((a, b) => (b.y > a.y ? b : a));
-    expect(lowest.x).toBeCloseTo(cx, 0);
-    expect(lowest.y).toBeCloseTo(plot.y + 9 * 30, 0);
-    // Simplified: far fewer points than were sampled.
-    expect(blue[0].points.length / 2).toBeLessThan(120);
+  it('leaves the height to be fitted and repairs an unusable x range', () => {
+    const { el } = only(graph({ xMin: 3, xMax: 3, yMin: 0, yMax: 0, curves: [curve('function', 'x')] }));
+    expect(el.window.xMin).toBeLessThan(el.window.xMax);
+    expect([el.window.yMin, el.window.yMax]).toEqual([0, 0]);
   });
 
-  it('flips y: a larger graph-y is a smaller board-y', () => {
-    const g = graph({ curves: [curve('function', 'x')], points: [mark(0, 3), mark(0, -3), mark(2, 1)] });
-    const { elements } = build(result({ graphs: [g] }));
-    const { plot } = frame(elements);
-    const [up, down, other] = dots(elements).map(centre);
-    expect(up.y).toBeLessThan(down.y);
-    expect(up.x).toBeCloseTo(plot.x + 210, 9);
-    expect(up.y).toBeCloseTo(plot.y + 60, 9);
-    expect(down.y).toBeCloseTo(plot.y + 240, 9);
-    expect(other.x).toBeCloseTo(plot.x + 7 * 42, 9);
-    expect(other.y).toBeCloseTo(plot.y + 4 * 30, 9);
-    // y = x rises to the right, which on the board is towards the top.
-    const pts = worldPoints(paths(elements)[0]);
-    const left = pts.reduce((a, b) => (b.x < a.x ? b : a));
-    const right = pts.reduce((a, b) => (b.x > a.x ? b : a));
-    expect(left).toEqual({ x: plot.x, y: plot.y + plot.h });
-    expect(right.x).toBeCloseTo(plot.x + plot.w, 9);
-    expect(right.y).toBeCloseTo(plot.y, 9);
-  });
-
-  it('labels the ticks: x under the axis and centred, y left of the axis and right-aligned, "0" once', () => {
-    const { elements } = build(result({ graphs: [full] }));
-    const f = frame(elements);
-    const labels = tickLabels(elements);
-    for (const l of labels) expect(l.style).toMatchObject({ stroke: GRAY, fill: 'transparent', fontFamily: 'sans' });
-    expect(labels.map((l) => l.text).sort()).toEqual(['0', '2', '2', '4', '4', '−2', '−2', '−4', '−4']);
-
-    const marks = tickMarks(elements);
-    // No mark on the crossing itself.
-    expect(marks).toHaveLength(8);
-    for (const m of marks) expect(Math.max(m.w, m.h)).toBe(5);
-    const xMarks = marks.filter((m) => m.w === 0).map((m) => m.x);
-    const yMarks = marks.filter((m) => m.h === 0).map((m) => m.y);
-    const rounded = (values: number[]): number[] => values.map((v) => Math.round(v * 1e6) / 1e6).sort((a, b) => a - b);
-    expect(rounded(xMarks.map((x) => (x - f.plot.x) / 42 - 5))).toEqual([-4, -2, 2, 4]);
-    expect(rounded(yMarks.map((y) => 5 - (y - f.plot.y) / 30))).toEqual([-4, -2, 2, 4]);
-
-    const under = xTickLabels(elements, f.ay);
-    const beside = labels.filter((l) => !under.includes(l));
-    expect(under.map((l) => l.text).sort()).toEqual(['0', '2', '4', '−2', '−4']);
-    for (const l of under) {
-      if (l.text === '0') {
-        // Tucked below-left of the crossing instead of sitting on the y axis.
-        expect(l.x + l.w).toBeCloseTo(f.ax - 6, 9);
-      } else {
-        expect(xMarks.some((x) => Math.abs(x - centre(l).x) < 1e-9)).toBe(true);
-      }
-    }
-    for (const l of beside) {
-      expect(l.x + l.w).toBeCloseTo(f.ax - 6, 9);
-      expect(yMarks.some((y) => Math.abs(y - centre(l).y) < 1e-9)).toBe(true);
-    }
-    // A label says what its tick is worth.
-    const two = must(under.find((l) => l.text === '2'));
-    expect(centre(two).x).toBeCloseTo(f.plot.x + 7 * 42, 9);
-    const minusFour = must(beside.find((l) => l.text === '−4'));
-    expect(centre(minusFour).y).toBeCloseTo(f.plot.y + 9 * 30, 9);
-
-    // Nothing collides: not with another label, not with an axis.
-    const axisBoxes = [f.xAxis, f.yAxis].map((a) => renderBounds({ ...a, style: { ...a.style, arrowEnd: 'none' } }));
-    labels.forEach((l, i) => {
-      for (const other of labels.slice(i + 1)) expect(overlap(boxOf(l), boxOf(other))).toBe(false);
-      for (const axis of axisBoxes) expect(overlap(boxOf(l), axis)).toBe(false);
-    });
-  });
-
-  it('thins the tick labels until they fit', () => {
-    // Glyphs 44 px wide: "−4" and "−2", 84 px apart, would run into each other.
-    setTextMeasurer((text) => text.length * REF_FONT_PX * 4);
-    const { elements } = build(result({ graphs: [graph()] }));
-    const f = frame(elements);
-    const under = xTickLabels(elements, f.ay).sort((a, b) => a.x - b.x);
-    // Every 2nd tick, counted from 0 (so 0 keeps its label); the marks all stay.
-    expect(under.map((l) => l.text)).toEqual(['−4', '0', '4']);
-    expect(tickMarks(elements).filter((m) => m.w === 0)).toHaveLength(4);
-    under.forEach((l, i) => {
-      if (i > 0) expect(l.x - (under[i - 1].x + under[i - 1].w)).toBeGreaterThanOrEqual(5);
-    });
-    // The y labels are only one line high: they all still fit.
-    expect(tickLabels(elements).filter((l) => !under.includes(l)).map((l) => l.text).sort()).toEqual(['2', '4', '−2', '−4']);
-  });
-
-  it('names the axes, titles the graph and lists the labelled curves below the plot', () => {
-    const { elements } = build(result({ graphs: [full] }));
-    const f = frame(elements);
-    const xName = textOf(elements, 'x');
-    expect(xName.x).toBeGreaterThan(f.x.end.x);
-    expect(centre(xName).y).toBeCloseTo(f.ay, 9);
-    const yName = textOf(elements, 'y');
-    expect(yName.y + yName.h).toBeLessThan(f.y.end.y);
-    expect(centre(yName).x).toBeCloseTo(f.ax, 9);
-    const title = textOf(elements, 'Curves');
-    expect(title.style.textAlign).toBe('center');
-    expect(centre(title).x).toBeCloseTo(f.plot.x + f.plot.w / 2, 9);
-    expect(title.y + title.h).toBeLessThan(yName.y);
-
-    const legend = texts(elements).filter((t) => t.text.includes('y = x² − 4') || t.text.includes('unit circle'));
-    expect(legend.map((t) => [t.text, t.style.stroke])).toEqual([['— y = x² − 4', BLUE], ['- - unit circle', RED]]);
-    const lowest = Math.max(...elements.filter((e) => !legend.includes(e as TextElement)).map((e) => e.y + e.h));
-    expect(legend[0].y).toBeGreaterThan(Math.max(lowest, f.plot.y + f.plot.h));
-    expect(legend[1].y).toBeGreaterThanOrEqual(legend[0].y + legend[0].h);
-    expect(legend[0].x).toBe(f.plot.x);
-  });
-
-  it('puts a long x-axis name under the right end of the axis', () => {
-    const { elements } = build(result({ graphs: [graph({ xLabel: 'time since launch (seconds)' })] }));
-    const f = frame(elements);
-    const name = textOf(elements, 'time since launch (seconds)');
-    expect(name.x + name.w).toBeCloseTo(f.x.end.x, 9);
-    expect(name.y).toBeGreaterThan(f.ay);
-    for (const l of tickLabels(elements)) expect(overlap(boxOf(l), boxOf(name))).toBe(false);
-  });
-
-  it('marks points with a filled dot and a label that keeps clear of it and inside the plot', () => {
-    const points = [
-      mark(2, 1, 'P'),
-      mark(-2, -1),
-      mark(4.9, -2, 'close to the right edge', 'blue'),
-      mark(-3, 4.9, 'top'),
-      mark(20, 20, 'outside the window'),
-      mark(NaN, 0, 'not a number'),
+  it('accepts every kind of 2D curve', () => {
+    const curves = [
+      curve('function', 'y = x'),
+      curve('function_of_y', 'y^2'),
+      curve('parametric', 'cos(t)', { expr2: 'sin(t)', tMax: 6 }),
+      curve('polar', '1 + cos(t)', { tMax: 6 }),
+      curve('implicit', 'x^2 - y^2 = 1'),
+      // Mislabelled, but the sampler reads it as the equation it is.
+      curve('function', 'x^2 + y^2 = 4'),
     ];
-    const { elements, skipped } = build(result({ graphs: [graph({ points })] }));
+    const { el, skipped } = only(graph({ curves }));
     expect(skipped).toEqual([]);
-    const { plot } = frame(elements);
-    const all = dots(elements);
-    expect(all).toHaveLength(4);
-    for (const d of all) expect(d.style).toMatchObject({ fill: d.style.stroke, strokeWidth: 1, dash: 'solid' });
-    expect(all.map((d) => d.style.stroke)).toEqual([RED, RED, BLUE, RED]);
-    expect(texts(elements).some((t) => t.text === 'outside the window' || t.text === 'not a number')).toBe(false);
-
-    const labelled: Array<[string, ShapeElement]> = [['P', all[0]], ['close to the right edge', all[2]], ['top', all[3]]];
-    for (const [text, dot] of labelled) {
-      const label = textOf(elements, text);
-      expect(label.style).toMatchObject({ stroke: dot.style.stroke, fontSize: 12 });
-      expect(overlap(boxOf(label), renderBounds(dot))).toBe(false);
-      expect(rectContainsRect(plot, boxOf(label))).toBe(true);
-      // Next to its dot, not somewhere else.
-      expect(Math.abs(centre(label).y - centre(dot).y)).toBeLessThan(20);
-    }
-    // Above-right by default; to the left near the right edge; below near the top.
-    const p = textOf(elements, 'P');
-    expect(p.x).toBeGreaterThan(centre(all[0]).x);
-    expect(p.y + p.h).toBeLessThan(centre(all[0]).y);
-    const edge = textOf(elements, 'close to the right edge');
-    expect(edge.x + edge.w).toBeLessThan(centre(all[2]).x);
-    const top = textOf(elements, 'top');
-    expect(top.y).toBeGreaterThan(centre(all[3]).y);
+    expect(el.curves).toHaveLength(curves.length);
   });
 
-  it('moves a point label off the curve it would cross', () => {
-    // y = 4x - 8 climbs steeply through (2, 0): the label goes to the upper left instead of the upper right.
-    const { elements } = build(result({ graphs: [graph({ curves: [curve('function', '4x - 8')], points: [mark(2, 0, '(2, 0)')] })] }));
-    const label = textOf(elements, '(2, 0)');
-    const dot = dots(elements)[0];
-    expect(label.x + label.w).toBeLessThan(centre(dot).x);
-    expect(label.y + label.h).toBeLessThan(centre(dot).y);
+  it('draws surfaces in a 3D graph, over a square domain unless told otherwise', () => {
+    const curves = [curve('surface', 'x^2 + y^2'), curve('surface', 'z = sin(x)*cos(y)')];
+    const { el, skipped } = only(graph({ xMin: -3, xMax: 3, yMin: 0, yMax: 0, curves, points: [mark(1, 1, 'P')] }));
+    expect(skipped).toEqual([]);
+    expect(el).toMatchObject({ w: GRAPH_W_PX, h: GRAPH_3D_H_PX, points: [] });
+    expect(el.curves.map((c) => c.kind)).toEqual(['surface', 'surface']);
+    expect(el.window).toEqual({ xMin: -3, xMax: 3, yMin: -3, yMax: 3, zMin: 0, zMax: 0 });
+    const given = only(graph({ curves: [curve('surface', 'x*y')], zMin: -2, zMax: 8 })).el;
+    expect([given.window.zMin, given.window.zMax]).toEqual([-2, 8]);
   });
 
-  it('keeps real corners sharp by storing the corner vertex twice', () => {
-    const { elements } = build(result({ graphs: [graph({ curves: [curve('function', 'abs(x)')] })] }));
-    const { plot } = frame(elements);
-    const pts = worldPoints(paths(elements)[0]);
-    const corner = pts.filter((p) => Math.abs(p.x - (plot.x + 210)) < 1e-6 && Math.abs(p.y - (plot.y + 150)) < 1e-6);
-    expect(corner).toHaveLength(2);
-    expect(pts.indexOf(corner[1]) - pts.indexOf(corner[0])).toBe(1);
-    // A smooth curve gets no doubled vertices.
-    const smooth = worldPoints(paths(build(result({ graphs: [graph({ curves: [curve('function', 'sin(x)')] })] })).elements)[0]);
-    expect(smooth.some((p, i) => i > 0 && p.x === smooth[i - 1].x && p.y === smooth[i - 1].y)).toBe(false);
+  it('keeps the sliders that are used and refuses letters nobody declared', () => {
+    const slider = (name: string) => ({ name, value: 2, min: -4, max: 4, step: 0.5 });
+    const curves = [curve('function', 'a*x^2 + b'), curve('function', 'k*x'), curve('function', 'foo(x)', { label: 'y = foo(x)' })];
+    const { el, skipped } = only(graph({ curves, params: [slider('a'), slider('b'), slider('unused')] }));
+    expect(el.curves.map((c) => c.expr)).toEqual(['a*x^2 + b']);
+    expect(el.params).toEqual([slider('a'), slider('b')]);
+    expect(skipped).toEqual(['Could not graph "k*x"', 'Could not graph "y = foo(x)"']);
   });
 
-  it('reports a curve that does not compile, and still draws the axes', () => {
+  it('reports a curve that does not compile, and still adds the graph', () => {
     const curves = [
       curve('function', 'foo(x) +'),
       curve('parametric', 'cos(t)', { expr2: ')', label: 'broken circle' }),
-      curve('function', 'x^2 + 100', { label: 'way up' }),
+      curve('surface', 'x + q', { label: 'broken sheet' }),
     ];
-    const { elements, skipped } = build(result({ graphs: [graph({ curves })] }));
-    expect(skipped).toEqual([
-      'Could not graph "foo(x) +"',
-      'Could not graph "broken circle"',
-      '"way up" is outside the graph\'s window',
-    ]);
-    frame(elements);
-    expect(paths(elements)).toEqual([]);
-    expect(tickLabels(elements).length).toBeGreaterThan(4);
-    // No legend entry for something that is not there.
-    expect(texts(elements).some((t) => t.text.includes('way up') || t.text.includes('broken circle'))).toBe(false);
+    const { el, skipped } = only(graph({ curves }));
+    expect(skipped).toEqual(['Could not graph "foo(x) +"', 'Could not graph "broken circle"', 'Could not graph "broken sheet"']);
+    expect(el.curves).toEqual([]);
+    expect(el.h).toBe(GRAPH_H_PX);
   });
 
-  it('pins an axis to the nearer edge when 0 is outside the window, with the labels inside the block', () => {
-    // 0 lies left of and below the window: y axis on the left edge, x axis on the bottom edge.
-    const low = build(result({ graphs: [graph({ xMin: 2, xMax: 10, yMin: 10, yMax: 50 })] }));
-    const f = frame(low.elements);
-    expect(f.ax).toBe(f.plot.x);
-    expect(f.ay).toBeCloseTo(f.plot.y + GRAPH_H_PX, 9);
-    const labels = tickLabels(low.elements);
-    expect(labels.map((l) => l.text)).not.toContain('0');
-    expect(labels.map((l) => l.text).sort()).toEqual(['10', '10', '2', '20', '30', '4', '40', '50', '6', '8']);
-    const beside = labels.filter((l) => l.x + l.w < f.plot.x);
-    expect(beside.map((l) => l.text).sort()).toEqual(['10', '20', '30', '40', '50']);
-    const under = labels.filter((l) => l.y > f.plot.y + GRAPH_H_PX);
-    expect(under.map((l) => l.text).sort()).toEqual(['10', '2', '4', '6', '8']);
-    for (const l of labels) {
-      expect(rectContainsRect(low.bounds, renderBounds(l))).toBe(true);
-      expect(l.x).toBeGreaterThanOrEqual(0);
-    }
-    // The labels left of the plot are what the block's left edge is made of: the plot moved right for them.
-    expect(f.plot.x).toBeGreaterThan(Math.min(...beside.map((l) => l.x)));
-
-    // 0 lies right of and above the window: y axis on the right edge, x axis on the top edge.
-    const high = build(result({ graphs: [graph({ xMin: -8, xMax: -2, yMin: -8, yMax: -2 })] }));
-    const g = frame(high.elements);
-    expect(g.ax).toBeCloseTo(g.plot.x + GRAPH_W_PX, 9);
-    expect(g.ay).toBe(g.plot.y);
-    const axes = [g.xAxis, g.yAxis].map((a) => renderBounds({ ...a, style: { ...a.style, arrowEnd: 'none' } }));
-    for (const l of tickLabels(high.elements)) {
-      expect(l.text).not.toBe('0');
-      for (const axis of axes) expect(overlap(boxOf(l), axis)).toBe(false);
-    }
-  });
-
-  it('writes "0" once in a first-quadrant graph, under the corner', () => {
-    const { elements } = build(result({ graphs: [graph({ xMin: 0, xMax: 10, yMin: 0, yMax: 50 })] }));
-    const f = frame(elements);
-    expect([f.ax, f.ay]).toEqual([f.plot.x, f.plot.y + GRAPH_H_PX]);
-    const zeros = tickLabels(elements).filter((l) => l.text === '0');
-    expect(zeros).toHaveLength(1);
-    expect(centre(zeros[0]).x).toBeCloseTo(f.ax, 9);
-    expect(zeros[0].y).toBeCloseTo(f.ay + 6, 9);
-    expect(tickLabels(elements).map((l) => l.text)).toEqual(expect.arrayContaining(['10', '50']));
-  });
-
-  it('drops a tick label that would lie on the other axis', () => {
-    // The x axis is pinned to the bottom edge (y = 10) and crosses the y axis there: no room for the y label "10".
-    const { elements } = build(result({ graphs: [graph({ yMin: 10, yMax: 50 })] }));
-    const f = frame(elements);
-    const beside = tickLabels(elements).filter((l) => !xTickLabels(elements, f.ay).includes(l));
-    expect(beside.map((l) => l.text).sort()).toEqual(['20', '30', '40', '50']);
-    expect(tickMarks(elements).filter((m) => m.h === 0)).toHaveLength(4);
-    // The x label at the crossing has room below the plot, where the y axis ends.
-    const zero = must(xTickLabels(elements, f.ay).find((l) => l.text === '0'));
-    expect(centre(zero).x).toBeCloseTo(f.ax, 9);
-  });
-
-  it('keeps the labels of the two axes apart where they meet in a corner', () => {
-    // Both axes are pinned, and "100" under the corner is wide enough to reach the "100" beside it.
-    const { elements } = build(result({ graphs: [graph({ xMin: 100, xMax: 500, yMin: 100, yMax: 500 })] }));
-    const f = frame(elements);
-    const labels = tickLabels(elements);
-    labels.forEach((l, i) => {
-      for (const other of labels.slice(i + 1)) expect(overlap(boxOf(l), boxOf(other))).toBe(false);
-    });
-    expect(xTickLabels(elements, f.ay).map((l) => l.text)).toContain('100');
-    expect(labels.filter((l) => l.text === '100')).toHaveLength(1);
-    expect(labels.filter((l) => l.text === '200')).toHaveLength(2);
-  });
-
-  it('fits the window to the curves when no y-range is given', () => {
-    const g = graph({ xMin: 0, xMax: 4, yMin: 0, yMax: 0, curves: [curve('function', '100x')] });
-    const { elements, skipped } = build(result({ graphs: [g] }));
-    expect(skipped).toEqual([]);
-    const { plot } = frame(elements);
-    const pts = worldPoints(paths(elements)[0]);
-    // The line fills most of the height.
-    expect(Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y))).toBeGreaterThan(0.8 * plot.h);
-    expect(tickLabels(elements).map((l) => l.text)).toContain('400');
+  it('is sized and lettered for the zoom it was asked at', () => {
+    const { el } = only(graph({ curves: [curve('function', 'x')] }), 1e6);
+    expect(el.w).toBeCloseTo(GRAPH_W_PX / 1e6, 12);
+    expect(el.style.fontSize).toBeCloseTo(13 / 1e6, 12);
   });
 });
 
@@ -729,6 +469,7 @@ function everything(): SolveResult {
           curve('parametric', '4cos(t)', { expr2: '2sin(t)', tMax: 2 * Math.PI, color: 'red' }),
         ],
       }),
+      graph({ curves: [curve('surface', 'a*(x^2 - y^2)')], params: [{ name: 'a', value: 1, min: -3, max: 3, step: 0.1 }] }),
     ],
     diagrams: [
       diagram(
@@ -756,37 +497,29 @@ describe('the block as a whole', () => {
       diagrams: [diagram([item('rect', 0, 0, 10, 5)], { title: 'D1' }), diagram([item('ellipse', 0, 0, 10, 5)], { title: 'D2' })],
     });
     const { elements } = build(r);
-    // Each section starts with (or, for a graph or diagram, is topped by) one of these.
-    const heads = ['See below.', 'G1', 'G2', 'D1', 'D2'].map((t) => textOf(elements, t));
-    const starts = heads.map((h) => elements.indexOf(h));
-    const sectionOf = (i: number): WBElement[] => {
-      // Titles come last within their own section.
-      if (i === 0) return [elements[0]];
-      return elements.slice(starts[i - 1] + 1, starts[i] + 1);
-    };
-    const bounds = heads.map((_, i) => must(contentBounds(sectionOf(i))));
-    for (let i = 1; i < bounds.length; i++) {
-      expect(bounds[i].y - (bounds[i - 1].y + bounds[i - 1].h)).toBeCloseTo(SECTION_GAP_PX, 6);
+    expect(elements.map((e) => e.type)).toEqual(['text', 'graph', 'graph', 'rect', 'text', 'ellipse', 'text']);
+    const sections = [[0, 1], [1, 2], [2, 3], [3, 5], [5, 7]].map(([from, to]) => must(contentBounds(elements.slice(from, to))));
+    for (let i = 1; i < sections.length; i++) {
+      expect(sections[i].y - (sections[i - 1].y + sections[i - 1].h)).toBeCloseTo(SECTION_GAP_PX, 6);
     }
   });
 
   it('only emits plain, unlocked, unrotated elements with unique ids', () => {
     const { elements, skipped } = build(everything());
     expect(skipped).toEqual(['Could not graph "broken"']);
-    expect(new Set(elements.map((e) => e.type))).toEqual(new Set(['text', 'line', 'path', 'rect', 'ellipse', 'diamond']));
+    expect(new Set(elements.map((e) => e.type))).toEqual(new Set(['text', 'graph', 'line', 'rect', 'ellipse', 'diamond']));
     expect(new Set(elements.map((e) => e.id)).size).toBe(elements.length);
     for (const el of elements) {
       expect(el.rotation).toBe(0);
       expect(el.style.opacity).toBe(1);
       expect('locked' in el).toBe(false);
       if (el.type === 'text') expect(el.style).toMatchObject({ fill: 'transparent', fontFamily: 'sans' });
-      if (el.type === 'path') expect(el.highlighter).toBe(false);
     }
   });
 
   it.each(ZOOMS)('survives sanitizeElements unchanged at zoom %s', (zoom) => {
     const { elements } = buildSolveBlock(everything(), { x: 1234.5 / zoom, y: -987 / zoom }, zoom);
-    expect(elements.length).toBeGreaterThan(60);
+    expect(elements.length).toBeGreaterThan(15);
     expect(sanitizeElements(elements)).toEqual(elements);
     // ... and through a saved file.
     expect(sanitizeElements(JSON.parse(JSON.stringify(elements)))).toEqual(elements);
@@ -1015,5 +748,32 @@ describe('layoutSolveResult', () => {
     expect(block.skipped).toEqual([]);
     expect(block.bounds).toMatchObject({ w: 0, h: 0 });
     expect(Number.isFinite(block.bounds.x) && Number.isFinite(block.bounds.y)).toBe(true);
+  });
+});
+
+describe('layoutSolveResultInView', () => {
+  const view = { x: 100, y: 50, w: 1000, h: 700 };
+
+  it('centres the block in the view', () => {
+    const block = layoutSolveResultInView(result({ answer: 'x = 4' }), view, 1);
+    expect(block.bounds.x + block.bounds.w / 2).toBeCloseTo(view.x + view.w / 2, 9);
+    expect(block.bounds.y + block.bounds.h / 2).toBeCloseTo(view.y + view.h / 2, 9);
+  });
+
+  it('starts a block that is taller than the view at its top', () => {
+    const block = layoutSolveResultInView(result({ solution: Array.from({ length: 60 }, () => 'line').join('\n') }), view, 1);
+    expect(block.bounds.h).toBeGreaterThan(view.h);
+    expect(block.bounds.y).toBeCloseTo(view.y, 9);
+  });
+});
+
+describe('layoutNote', () => {
+  it('puts a heading and its text beside the region', () => {
+    const region = { x: 0, y: 0, w: 300, h: 80 };
+    const block = layoutNote('Heading', 'First line\n\nSecond line', region, [], 2);
+    expect(texts(block.elements).map((t) => t.text)).toEqual(['Heading', 'First line\n\nSecond line']);
+    expect(block.bounds.y).toBeCloseTo(region.y + region.h + REGION_GAP_PX / 2, 9);
+    expect(sanitizeElements(block.elements)).toEqual(block.elements);
+    expect(layoutNote('Heading', '  ', region, [], 1).elements).toHaveLength(1);
   });
 });

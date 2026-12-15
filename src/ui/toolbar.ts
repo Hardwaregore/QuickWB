@@ -3,13 +3,14 @@
  * (thumb reach) on narrow screens (< 640 px). Owner: ui-chrome agent.
  *
  * Buttons, in order: select, hand | pen, highlighter, eraser | rect, ellipse,
- * diamond, arrow, line | text, note, image (calls actions.insertFiles) |
+ * diamond, arrow, line | text, note, image (calls actions.insertFiles),
+ * graph (calls actions.insertGraph) |
  * solve (drag over a question to have it answered, see src/solve/) |
  * tool-lock toggle (a pin icon: padlocks mean element locking). To stay
  * minimal, rect/ellipse/diamond collapse into ONE "shapes" button with a
  * small flyout (shows the last used shape); same for arrow/line. The
  * active tool is highlighted; reflects store.tool and store.toolLocked live.
- * Each button has a tooltip with its shortcut and an aria-label; the
+ * Each button has a tooltip with its current shortcut and an aria-label; the
  * toolbar has role="toolbar". Hidden in export mode.
  * Also mounts the empty-board hint (emptyhint.ts), which points at it.
  */
@@ -18,8 +19,8 @@ import type { ToolId } from '../core/types';
 import { h } from './dom';
 import { mountEmptyHint } from './emptyhint';
 import { icon, type IconName } from './icons';
-import { TOOL_KEYS, TOOL_LABELS } from './shortcutlist';
-import { iconButton, setButtonIcon, setTip, type TipPos } from './widgets';
+import { TOOL_LABELS } from './shortcutlist';
+import { iconButton, setButtonIcon, setCommandTip, type TipPos } from './widgets';
 
 interface Group {
   readonly label: string;
@@ -46,7 +47,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     const btn = iconButton({
       icon: tool as IconName,
       label: TOOL_LABELS[tool],
-      keys: TOOL_KEYS[tool],
+      command: `tool.${tool}`,
       tipPos: tipPos(),
       onClick: () => actions.setTool(tool),
     });
@@ -86,14 +87,21 @@ export function mountToolbar(app: App, root: HTMLElement): void {
   const imageBtn = iconButton({
     icon: 'image',
     label: 'Insert image or file',
-    keys: 'I',
+    command: 'insertFiles',
     tipPos: tipPos(),
     onClick: () => actions.insertFiles(),
+  });
+  const graphBtn = iconButton({
+    icon: 'graph',
+    label: 'Insert graph',
+    command: 'insertGraph',
+    tipPos: tipPos(),
+    onClick: () => actions.insertGraph(),
   });
   const lockBtn = iconButton({
     icon: 'pin',
     label: 'Keep tool active',
-    keys: 'Q',
+    command: 'toggleToolLock',
     tipPos: tipPos(),
     className: 'lock-btn',
     onClick: () => actions.toggleToolLock(),
@@ -113,6 +121,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     toolButton('text'),
     toolButton('note'),
     imageBtn,
+    graphBtn,
     sep(),
     toolButton('solve'),
     sep(),
@@ -163,7 +172,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
         { type: 'button', class: 'icon-btn', role: 'menuitemradio', tabindex: '-1', 'aria-checked': String(store.tool === tool) },
         icon(tool as IconName),
       );
-      setTip(item, TOOL_LABELS[tool], TOOL_KEYS[tool], tipPos());
+      setCommandTip(item, TOOL_LABELS[tool], `tool.${tool}`, tipPos());
       item.addEventListener('click', () => {
         actions.setTool(tool);
         close(true);
@@ -229,7 +238,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
         setButtonIcon(g.button, tool as IconName);
       }
       const name = TOOL_LABELS[g.last];
-      setTip(g.button, `${g.label} — ${name}`, TOOL_KEYS[g.last]);
+      setCommandTip(g.button, `${g.label} — ${name}`, `tool.${g.last}`);
       g.button.setAttribute('aria-pressed', String(on));
       g.button.classList.toggle('active', on);
     }
@@ -241,7 +250,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     }
     lockBtn.setAttribute('aria-pressed', String(store.toolLocked));
     lockBtn.classList.toggle('on', store.toolLocked);
-    setTip(lockBtn, store.toolLocked ? 'Tool stays active' : 'Keep tool active', 'Q');
+    setCommandTip(lockBtn, store.toolLocked ? 'Tool stays active' : 'Keep tool active', 'toggleToolLock');
     bar.hidden = store.mode === 'export';
     if (bar.hidden) flyout?.close(false);
     if (!bar.contains(document.activeElement)) setRoving();

@@ -4,7 +4,13 @@
  *
  * All measuring happens at REF_FONT_PX and is scaled by fontSize / REF_FONT_PX
  * so that it works for any (tiny or huge) world font size.
+ *
+ * Text with math markup ($...$, see math/segments.ts) also gets `rows`: the
+ * typeset lines the renderer draws.
  */
+import { mathGeneration } from '../math/engine';
+import { layoutMath, type MathRow, type RichLayout } from '../math/layout';
+import { hasMathMarkup, parseMath } from '../math/segments';
 import { LINE_HEIGHT, REF_FONT_PX } from './constants';
 import type { FontFamily, Style } from './types';
 
@@ -66,6 +72,7 @@ const cache = new Map<string, number>();
 export function setTextMeasurer(m: TextMeasurer | null): void {
   measurer = m ?? defaultMeasurer;
   cache.clear();
+  richCache.clear();
 }
 
 /** Width of one line at REF_FONT_PX, cached. */
@@ -86,14 +93,53 @@ function measureRef(text: string, family: FontFamily): number {
 }
 
 export interface TextLayout {
-  /** Visual lines after applying '\n' breaks and (optional) wrapping. */
+  /**
+   * Visual lines after applying '\n' breaks and (optional) wrapping, as
+   * source text: a formula is never split, so joining them with '\n' gives
+   * text that lays out the same way.
+   */
   readonly lines: readonly string[];
   /** Widest line, world units. */
   readonly width: number;
-  /** lines.length * lineHeight, world units. An empty string still has one line. */
+  /** lines.length * lineHeight (more with tall math), world units. An empty string still has one line. */
   readonly height: number;
   /** World units (fontSize * LINE_HEIGHT). */
   readonly lineHeight: number;
+  /** Set when there is math markup: what to draw, in REF units (x fontSize / REF_FONT_PX). */
+  readonly rows?: readonly MathRow[];
+  /** Messages for the formulas that are not valid TeX. */
+  readonly errors?: readonly string[];
+}
+
+export interface LayoutOptions {
+  /** Labels: scale down a formula that is wider than `maxWidth` on its own. */
+  readonly shrink?: boolean;
+}
+
+/** Width of one line at REF_FONT_PX taken literally (no math): file names, plain runs. */
+export function measureLine(text: string, family: FontFamily): number {
+  return measureRef(text, family);
+}
+
+// Typesetting is cheap to reuse and dear to redo: renderBounds lays labels out every frame.
+const RICH_LIMIT = 500;
+const richCache = new Map<string, RichLayout | null>();
+
+function richLayout(text: string, family: FontFamily, maxRef: number | null, shrink: boolean): RichLayout | null {
+  const key = `${mathGeneration()}\u0000${family}\u0000${maxRef}\u0000${shrink}\u0000${text}`;
+  const hit = richCache.get(key);
+  if (hit !== undefined) return hit;
+  const segments = parseMath(text);
+  // Nothing but plain text after all ("$5 and $10"): the plain path handles it.
+  // Remembered too: unclosed delimiters make parsing the expensive part.
+  const literal = segments.every((s) => s.type === 'text' && s.src === s.text);
+  const rich = literal ? null : layoutMath(segments, (t) => measureRef(t, family), maxRef, shrink);
+  if (richCache.size >= RICH_LIMIT) {
+    const oldest = richCache.keys().next();
+    if (!oldest.done) richCache.delete(oldest.value);
+  }
+  richCache.set(key, rich);
+  return rich;
 }
 
 /** Break a word that is wider than maxRef into chunks (at least one char each). */
@@ -146,11 +192,27 @@ export function layoutText(
   text: string,
   style: Pick<Style, 'fontSize' | 'fontFamily'>,
   maxWidth: number | null,
+  options: LayoutOptions = {},
 ): TextLayout {
   const fontSize = Number.isFinite(style.fontSize) && style.fontSize > 0 ? style.fontSize : 0;
   const family = style.fontFamily;
   const scale = fontSize / REF_FONT_PX;
-  const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
+  const source = text.replace(/\r\n?/g, '\n');
+  if (hasMathMarkup(source)) {
+    const maxRef = maxWidth === null || !Number.isFinite(maxWidth) || scale === 0 ? null : Math.max(0, maxWidth) / scale;
+    const rich = richLayout(source, family, maxRef, options.shrink === true);
+    if (rich) {
+      return {
+        lines: rich.lines,
+        width: rich.width * scale,
+        height: rich.height * scale,
+        lineHeight: fontSize * LINE_HEIGHT,
+        rows: rich.rows,
+        errors: rich.errors,
+      };
+    }
+  }
+  const paragraphs = source.split('\n');
   let lines: string[];
   if (maxWidth === null || !Number.isFinite(maxWidth) || scale === 0) {
     lines = paragraphs;

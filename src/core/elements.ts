@@ -329,7 +329,7 @@ function halfStroke(el: WBElement): number {
 function labelOverflow(el: ShapeElement): number {
   if (el.text === '' || el.type === 'note') return 0;
   const pad = labelPadding(el.style);
-  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad));
+  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
   return Math.max(0, (layout.height + 2 * pad - el.h) / 2);
 }
 
@@ -872,7 +872,7 @@ export function relayout<T extends WBElement>(el: T): T {
   if (el.type === 'note') {
     if (el.text === '') return el;
     const pad = labelPadding(el.style);
-    const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad));
+    const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
     const needed = layout.height + 2 * pad;
     return needed > el.h ? resizeKeepingTopLeft(el, el.w, needed) : el;
   }

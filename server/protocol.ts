@@ -86,11 +86,19 @@ export interface PasswordChange {
   readonly newPassword: string;
 }
 
-/** The Solve tool's settings (src/solve/types.ts SolveSettings). */
+/** The Solve tool's settings (src/solve/types.ts SolveSettings). An absent option means its default. */
 export interface AccountSettings {
   readonly apiKey: string;
   readonly model: string;
+  readonly effort?: string;
+  readonly showWork?: boolean;
+  readonly visuals?: boolean;
+  readonly instructions?: string;
+  readonly showThinking?: boolean;
 }
+
+/** Longest custom instructions of AccountSettings (UTF-16 units). */
+export const INSTRUCTIONS_MAX = 4000;
 
 export interface BoardMeta {
   readonly id: string;

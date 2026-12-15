@@ -8,6 +8,7 @@ import { THEMES } from '../core/constants';
 import { cropHandles, frameCorners, frameHandles, lineHandles, selectionFrame } from '../core/handles';
 import type { Store } from '../core/store';
 import type { ChangeKind, Handle, Point, Viewport } from '../core/types';
+import { watchMath } from '../math/sync';
 import type { ImageCache } from './images';
 import { PathBuilder, fillPath, strokePath, viewBox } from './path';
 import { type Ctx2D, drawElement, drawGrid, elementScreenOutline, renderScene } from './renderer';
@@ -22,6 +23,7 @@ const IGNORED: ReadonlySet<ChangeKind> = new Set<ChangeKind>(['history', 'tool',
 export class Board {
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly unsubscribe: () => void;
+  private readonly unwatchMath: () => void;
   private readonly resizeObserver: ResizeObserver | null = null;
   private dprQuery: MediaQueryList | null = null;
   private frame = 0;
@@ -56,6 +58,8 @@ export class Board {
   ) {
     this.ctx = canvas.getContext('2d');
     images.onReady = () => this.requestRender();
+    // Loads the math engine and repaints once formulas can be typeset.
+    this.unwatchMath = watchMath(store, () => this.requestRender());
     this.unsubscribe = store.subscribe((changed) => {
       for (const kind of changed) {
         if (!IGNORED.has(kind)) {
@@ -86,6 +90,7 @@ export class Board {
     if (this.frame !== 0) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.unsubscribe();
+    this.unwatchMath();
     this.resizeObserver?.disconnect();
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
     this.dprQuery = null;

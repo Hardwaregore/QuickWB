@@ -106,7 +106,7 @@ export type AuthMode = 'login' | 'register';
 export function authDialog(
   root: HTMLElement,
   api: Api,
-  opts: { signupAllowed: boolean; username?: string },
+  opts: { signupAllowed: boolean; username?: string; intro?: string; cancelLabel?: string },
 ): Promise<User | null> {
   return new Promise((resolve) => {
     let modal: ModalHandle | null = null;
@@ -155,7 +155,7 @@ export function authDialog(
         h(
           'div',
           { class: 'dialog-actions qwb-actions' },
-          h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => finish(null) }),
+          h('button', { type: 'button', class: 'btn qwb-auth-cancel', text: opts.cancelLabel ?? 'Cancel', onclick: () => finish(null) }),
           submit,
         ),
       );
@@ -206,7 +206,7 @@ export function authDialog(
       onCancel: () => {
         if (!busy) finish(null);
       },
-      build: () => [title, body],
+      build: () => [title, ...(opts.intro ? [h('p', { class: 'dialog-message', text: opts.intro })] : []), body],
     });
     modal.dialog.setAttribute('aria-labelledby', titleId);
     render(opts.username ?? '');

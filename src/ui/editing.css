@@ -47,6 +47,31 @@
   outline: none;
 }
 
+/* Typeset math below the editor (math/preview.ts). Presses pass through to the board. */
+.math-preview {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+.math-preview[hidden] {
+  display: none;
+}
+.math-preview canvas {
+  display: block;
+}
+.math-preview-errors p {
+  margin: 4px 0 0;
+  max-width: 320px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- export bar ---------- */
 
 .export-bar {

@@ -1,5 +1,6 @@
 /**
- * Entry point: builds the App object and mounts every module.
+ * Entry point: shows the home page or a board (home/route.ts); for a board,
+ * builds the App object and mounts every module.
  * Wiring only -- behaviour lives in the modules.
  */
 import './styles.css';
@@ -11,6 +12,10 @@ import * as act from './core/actions';
 import { contentBounds } from './core/elements';
 import { expandRect } from './core/geometry';
 import { Store } from './core/store';
+import { mountBoardView } from './home/board';
+import { currentStartRoute, HOME, parseHash, recall, showRoute, watchRoute } from './home/route';
+import { startHome } from './home/start';
+import { mountTopBar } from './home/topbar';
 import { copySelection, cutSelection, initClipboard, pasteFromMenu } from './io/clipboard';
 import { beginExport, endExport } from './io/export';
 import {
@@ -41,8 +46,21 @@ import { mountToolbar } from './ui/toolbar';
 import { mountZoomControls } from './ui/zoom';
 
 async function start(): Promise<void> {
+  // The address names the view; without one (the site was just opened), the last one.
+  const named = parseHash(location.hash);
+  const route = currentStartRoute();
+  const remembered = recall().route;
+  watchRoute();
+
   const canvas = document.getElementById('board') as HTMLCanvasElement;
   const ui = document.getElementById('ui') as HTMLElement;
+
+  const showHome = async (visit: Awaited<ReturnType<typeof detectAccount>>): Promise<void> => {
+    canvas.hidden = true;
+    await startHome(ui, visit);
+  };
+  const visit = await detectAccount();
+  if (route.view === 'home') return showHome(visit);
 
   const store = new Store();
   const images = new ImageCache(store.assets);
@@ -58,16 +76,25 @@ async function start(): Promise<void> {
   });
 
   // Signed in, the board comes from the server and never touches this browser's storage.
-  const visit = await detectAccount();
-  const session = await openAccountBoard(ui, visit, store);
+  const session = await openAccountBoard(ui, visit, store, route.id);
 
   // Otherwise restore the autosaved board before anything renders (gives up on a hanging IndexedDB).
   let persisted: PersistenceInit | null = null;
   if (!session) {
+    // With a server that lost or refused the session, the address may still name an account board.
+    const lost = visit.startup.kind === 'expired' || visit.startup.kind === 'offline';
     try {
-      persisted = await initPersistence(store);
+      persisted = await initPersistence(store, {
+        boardId: !lost && named?.view === 'board' ? named.id : null,
+        remembered: remembered?.view === 'board' ? remembered.id : null,
+      });
     } catch (err) {
       console.warn('Persistence unavailable', err);
+    }
+    // No such board (any more): show those there are.
+    if (persisted?.missing) {
+      showRoute(HOME, 'replace');
+      return showHome(visit);
     }
   }
   applyTheme();
@@ -138,7 +165,7 @@ async function start(): Promise<void> {
       else beginExport(store);
     },
     insertGraph: () => act.insertGraph(store, chromeFreeArea(store.viewport.w, store.viewport.h)),
-    goHome: () => undefined,
+    goHome: () => view.goHome(),
     cancelExport: () => endExport(store),
     downloadFile: (id) => downloadFileElement(app, id),
     showHelp,
@@ -168,7 +195,15 @@ async function start(): Promise<void> {
   initClipboard(app);
   initDragAndDrop(app, ui);
   if (persisted?.otherTabOpen) mountOtherTabNotice(ui, persisted.autosaving);
-  mountAccount(app, ui, visit, session, persisted);
+  const top = mountTopBar(app, ui);
+  const account = mountAccount(app, ui, visit, session, persisted, top);
+  const view = mountBoardView({
+    app,
+    top,
+    account,
+    persisted,
+    boardId: session?.board.meta.id ?? persisted?.boardId ?? null,
+  });
 
   // Handy for debugging and for the e2e tests.
   (window as unknown as { __quickwb: App }).__quickwb = app;

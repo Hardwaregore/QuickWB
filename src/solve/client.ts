@@ -7,16 +7,18 @@
  *   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
  *   const stream = client.beta.messages.stream(buildSolveParams(capture, settings), { signal });
  *   stream.on('streamEvent', ...)   // content_block_start: 'thinking' -> onStage('thinking'), 'text' -> onStage('writing')
+ *                                   // content_block_delta: 'thinking_delta' -> onThinking(delta)
  *   const message = await stream.finalMessage();
  * with buildSolveParams returning
- *   { model: settings.model, max_tokens: SOLVE_MAX_TOKENS,
+ *   { model: settings.model, max_tokens: maxTokensFor(effort),
  *     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',   // not for Claude Haiku 5.5
- *     system: SOLVE_SYSTEM_PROMPT,
- *     output_config: { effort: 'high', format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
+ *     system: buildSystemPrompt(options),
+ *     thinking: { type: 'adaptive', display: 'summarized' },             // 'omitted' with "show thinking" off
+ *     output_config: { effort, format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
  *     messages: [{ role: 'user', content: buildUserContent(capture) }] }
- *  - No `thinking` parameter: every offered model thinks adaptively by default
- *    and several reject other settings. No temperature / top_p / top_k
- *    (rejected by current models). No assistant prefill.
+ *  - Adaptive thinking is what every offered model accepts (several reject
+ *    anything else). No temperature / top_p / top_k (rejected by current
+ *    models). No assistant prefill.
  *  - `fallbacks: 'default'` lets the API retry a policy decline on the model's
  *    default fallback inside the same call. Models without a server-side
  *    fallback (NO_FALLBACK_MODELS) are sent neither `fallbacks` nor its beta.
@@ -40,12 +42,21 @@ import Anthropic, {
   type ClientOptions,
 } from '@anthropic-ai/sdk';
 import type { BetaMessageStreamParams, BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages';
-import { buildUserContent, SOLVE_SYSTEM_PROMPT } from './prompt';
+import { buildSystemPrompt, buildUserContent } from './prompt';
 import { isEmptyResult, sanitizeSolveResult, SOLVE_RESULT_SCHEMA } from './schema';
-import type { SolveCapture, SolveErrorKind, SolveResult, SolveSettings, SolveStage } from './types';
-import { SolveError } from './types';
+import type { SolveCapture, SolveEffort, SolveErrorKind, SolveOptions, SolveResult, SolveSettings, SolveStage } from './types';
+import { SolveError, solveOptions } from './types';
 
 export const SOLVE_MAX_TOKENS = 32000;
+
+/**
+ * max_tokens covers thinking and the answer, so the two highest efforts get
+ * more room (every offered model takes 128K; the reply is streamed).
+ */
+export function maxTokensFor(effort: SolveEffort): number {
+  if (effort === 'max') return 128000;
+  return effort === 'xhigh' ? 64000 : SOLVE_MAX_TOKENS;
+}
 
 /** The body of the streaming request, in the SDK's own type for `client.beta.messages.stream`. */
 export type SolveParams = BetaMessageStreamParams;
@@ -77,6 +88,8 @@ export interface SolveRequest {
   readonly signal?: AbortSignal;
   /** Called with 'sending' before the request and with later stages as the reply streams (each stage at most once, in order). */
   readonly onStage?: (stage: SolveStage) => void;
+  /** Called with each piece of the thinking summary as it streams (only when settings.showThinking is not off). */
+  readonly onThinking?: (delta: string) => void;
 }
 
 /**
@@ -99,12 +112,15 @@ export function buildSolveParams(capture: SolveCapture, settings: SolveSettings)
   const fallback: Pick<SolveParams, 'betas' | 'fallbacks'> = NO_FALLBACK_MODELS.has(settings.model)
     ? {}
     : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+  const options = solveOptions(settings);
   return {
     model: settings.model,
-    max_tokens: SOLVE_MAX_TOKENS,
+    max_tokens: maxTokensFor(options.effort),
     ...fallback,
-    system: SOLVE_SYSTEM_PROMPT,
-    output_config: { effort: 'high', format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
+    system: buildSystemPrompt(options),
+    // The raw reasoning is never sent; 'summarized' streams a readable summary of it for the side panel.
+    thinking: { type: 'adaptive', display: options.showThinking ? 'summarized' : 'omitted' },
+    output_config: { effort: options.effort, format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
     messages: [{ role: 'user', content: buildUserContent(capture) }],
   };
 }
@@ -236,6 +252,15 @@ export function toSolveError(err: unknown, signal?: AbortSignal): SolveError {
   return new SolveError(kind, message, { cause: err });
 }
 
+/** What the user turned off is left out even when the model sends it anyway. */
+function applyOptions(result: SolveResult, options: SolveOptions): SolveResult {
+  const visuals = options.visuals ? result : { ...result, graphs: [], diagrams: [] };
+  if (options.showWork) return visuals;
+  // The solution stays when it is all there is (an explanation, "there is no question here").
+  const replied = visuals.answer !== '' || visuals.graphs.length > 0 || visuals.diagrams.length > 0;
+  return replied ? { ...visuals, solution: '' } : visuals;
+}
+
 const STAGE_ORDER: readonly SolveStage[] = ['sending', 'thinking', 'writing'];
 
 /**
@@ -245,7 +270,8 @@ const STAGE_ORDER: readonly SolveStage[] = ['sending', 'thinking', 'writing'];
  * 'aborted'). `createClient` exists for tests; the default is the official SDK.
  */
 export async function requestSolve(req: SolveRequest, createClient: SolveClientFactory = sdkClientFactory()): Promise<SolveResult> {
-  const { capture, settings, signal, onStage } = req;
+  const { capture, settings, signal, onStage, onThinking } = req;
+  const options = solveOptions(settings);
   const apiKey = settings.apiKey.trim();
   if (apiKey === '') throw new SolveError('auth', 'Add your Claude API key in Solve settings.');
 
@@ -266,15 +292,33 @@ export async function requestSolve(req: SolveRequest, createClient: SolveClientF
     if (signal?.aborted) throw new SolveError('aborted', MESSAGES.aborted);
     report('sending');
     const stream = createClient(apiKey).stream(buildSolveParams(capture, settings), { signal });
+    let thought = false;
+    let newBlock = false;
+    const think = (delta: string) => {
+      if (settled || !options.showThinking || delta === '') return;
+      try {
+        // A later thinking block (after a fallback, say) starts its own paragraph.
+        onThinking?.(thought && newBlock ? `\n\n${delta}` : delta);
+      } catch {
+        // As above: a display problem is not a failed request.
+      }
+      thought = true;
+      newBlock = false;
+    };
     stream.on('streamEvent', (event) => {
+      if (event.type === 'content_block_delta') {
+        if (event.delta?.type === 'thinking_delta') think(event.delta.thinking);
+        return;
+      }
       if (event.type !== 'content_block_start') return;
       const type = event.content_block.type;
+      if (type === 'thinking') newBlock = true;
       if (type === 'thinking' || type === 'redacted_thinking') report('thinking');
       else if (type === 'text') report('writing');
     });
     const message = await stream.finalMessage();
     if (signal?.aborted) throw new SolveError('aborted', MESSAGES.aborted);
-    return parseSolveMessage(message);
+    return applyOptions(parseSolveMessage(message), options);
   } catch (err) {
     throw toSolveError(err, signal);
   } finally {

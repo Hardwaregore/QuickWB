@@ -30,7 +30,10 @@ import { visibleWorldRect } from '../core/camera';
 import { NOTE_TEXT_COLOR, REF_FONT_PX, THEMES } from '../core/constants';
 import { lineEnds, renderBounds } from '../core/elements';
 import { rectsIntersect } from '../core/geometry';
-import { fontCss, fontStack, labelPadding, layoutText, type TextLayout } from '../core/text';
+import { fontCss, fontStack, labelPadding, layoutText, measureLine, type TextLayout } from '../core/text';
+import { drawGraphic } from '../math/draw';
+import { mathGeneration } from '../math/engine';
+import type { MathRow } from '../math/layout';
 import type {
   Camera,
   Color,
@@ -50,6 +53,8 @@ import type {
 } from '../core/types';
 import { type Box, CLIP_LIMIT, boxIntersects } from './clip';
 import type { ImageCache } from './images';
+import { type UnitRect, covers, visibleUnitRect } from '../pdf/geometry';
+import type { PdfLayer } from '../pdf/pages';
 import { PathBuilder, fillPath, fillStrokeOutline, strokePath, viewBox } from './path';
 import { drawGraph } from '../graph/render';
 
@@ -306,7 +311,7 @@ function fontMetrics(ctx: Ctx2D, font: string): FontMetrics {
 
 /** Width of a line at REF_FONT_PX using the shared (cached) layout measurer. */
 function refWidth(line: string, family: FontFamily): number {
-  return layoutText(line, { fontSize: REF_FONT_PX, fontFamily: family }, null).width;
+  return measureLine(line, family);
 }
 
 interface TextBlock {
@@ -324,6 +329,8 @@ interface TextBlock {
   readonly top: number;
   readonly lineHeight: number;
   readonly color: string;
+  /** Typeset lines of text with math markup, drawn instead of `lines`. */
+  readonly rows?: readonly MathRow[];
 }
 
 /**
@@ -359,6 +366,10 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   const lh = block.lineHeight;
   if (!(lh > 0) || block.lines.length === 0) return;
   const view = viewBox(vp.w, vp.h, 2);
+  if (block.rows) {
+    drawMathRows(ctx, f, block, block.rows, view, pr);
+    return;
+  }
   let widths = block.font ? undefined : lineWidthCache.get(block.lines);
   if (!block.font && !widths) {
     widths = new Float64Array(block.lines.length).fill(NaN);
@@ -433,20 +444,99 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
   ctx.restore();
 }
 
-const layoutCache = new WeakMap<WBElement, TextLayout>();
+/** Formula source that is not valid TeX, on light and on dark backgrounds. */
+const MATH_ERROR = { light: '#c92a2a', dark: '#ff8787' } as const;
+
+/**
+ * Text with math: runs of text are filled like plain lines, formulas as paths
+ * in the same colour. Invalid TeX shows its source in red over a dashed line.
+ */
+function drawMathRows(ctx: Ctx2D, f: Frame, block: TextBlock, rows: readonly MathRow[], view: Box, pr: number): void {
+  const k = block.fontSize / REF_FONT_PX;
+  const s = k * f.z;
+  const screenPx = block.fontSize * f.z;
+  const font = fontCss(block.family, REF_FONT_PX);
+  const fm = fontMetrics(ctx, font);
+  // As in the plain path: where CSS puts the baseline of a normal line, in REF units.
+  const textBase = (block.lineHeight / k - (fm.ascent + fm.descent)) / 2 + fm.ascent;
+  // Dark text means a light background (and the other way round), in either theme.
+  const errorColor = lightness(block.color) > 0.5 ? MATH_ERROR.dark : MATH_ERROR.light;
+  const anchor = (lx: number, ly: number): boolean => {
+    const ax = sx(f, lx, ly);
+    const ay = sy(f, lx, ly);
+    if (!allFinite(pr * s * f.cos, pr * s * f.sin, pr * ax, pr * ay)) return false;
+    ctx.setTransform(pr * s * f.cos, pr * s * f.sin, -pr * s * f.sin, pr * s * f.cos, pr * ax, pr * ay);
+    return true;
+  };
+  const bars = new PathBuilder(view);
+  ctx.save();
+  for (const row of rows) {
+    const top = block.top + row.y * k;
+    const h = row.height * k;
+    const w = row.width * k;
+    const align = row.baseline !== null ? 'center' : block.align;
+    const x0 = block.left + (align === 'center' ? (block.width - w) / 2 : align === 'right' ? block.width - w : 0);
+    // A margin for glyphs that overhang their row.
+    const m = block.fontSize * 0.2;
+    const xs = [sx(f, x0 - m, top - m), sx(f, x0 + w + m, top - m), sx(f, x0 + w + m, top + h + m), sx(f, x0 - m, top + h + m)];
+    const ys = [sy(f, x0 - m, top - m), sy(f, x0 + w + m, top - m), sy(f, x0 + w + m, top + h + m), sy(f, x0 - m, top + h + m)];
+    if (row.parts.length === 0 || !boxIntersects(view, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys))) continue;
+    if (screenPx < MIN_TEXT_PX) {
+      const y0 = top + h * 0.3;
+      const y1 = top + h * 0.7;
+      bars.polygon([sx(f, x0, y0), sy(f, x0, y0), sx(f, x0 + w, y0), sy(f, x0 + w, y0), sx(f, x0 + w, y1), sy(f, x0 + w, y1), sx(f, x0, y1), sy(f, x0, y1)]);
+      continue;
+    }
+    const baseline = top + (row.baseline ?? row.above + textBase) * k;
+    for (const part of row.parts) {
+      if (!anchor(x0 + part.x * k, baseline)) continue;
+      if ('graphic' in part) {
+        ctx.scale(part.scale, part.scale);
+        drawGraphic(ctx, part.graphic, block.color);
+        continue;
+      }
+      ctx.font = font;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = part.error ? errorColor : block.color;
+      ctx.fillText(part.text, 0, 0);
+      if (part.error) {
+        ctx.strokeStyle = errorColor;
+        ctx.lineWidth = REF_FONT_PX * 0.05;
+        ctx.setLineDash([REF_FONT_PX * 0.12, REF_FONT_PX * 0.09]);
+        ctx.beginPath();
+        ctx.moveTo(0, REF_FONT_PX * 0.2);
+        ctx.lineTo(part.width, REF_FONT_PX * 0.2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+  }
+  ctx.restore();
+  if (screenPx < MIN_TEXT_PX && screenPx * 0.5 >= 0.05) {
+    ctx.save();
+    ctx.globalAlpha *= 0.3;
+    ctx.fillStyle = block.color;
+    fillPath(ctx, bars);
+    ctx.restore();
+  }
+}
+
+const layoutCache = new WeakMap<WBElement, { layout: TextLayout; generation: number }>();
 
 /** Label / text layout, cached per (immutable) element. */
 function elementLayout(el: ShapeElement | TextElement): TextLayout {
+  const generation = mathGeneration();
   const hit = layoutCache.get(el);
-  if (hit) return hit;
+  if (hit && hit.generation === generation) return hit.layout;
   let layout: TextLayout;
   if (el.type === 'text') {
     layout = layoutText(el.text, el.style, null);
   } else {
     const pad = labelPadding(el.style);
-    layout = layoutText(el.text, el.style, Math.max(0, finite(el.w) - 2 * pad));
+    layout = layoutText(el.text, el.style, Math.max(0, finite(el.w) - 2 * pad), { shrink: true });
   }
-  layoutCache.set(el, layout);
+  layoutCache.set(el, { layout, generation });
   return layout;
 }
 
@@ -492,6 +582,7 @@ function drawShape(ctx: Ctx2D, el: ShapeElement, f: Frame, vp: Viewport, opts: R
     f,
     {
       lines: layout.lines,
+      rows: layout.rows,
       fontSize: el.style.fontSize,
       family: el.style.fontFamily,
       align: isNote ? el.style.textAlign : 'center',
@@ -514,6 +605,7 @@ function drawTextElement(ctx: Ctx2D, el: TextElement, f: Frame, vp: Viewport, op
     f,
     {
       lines: layout.lines,
+      rows: layout.rows,
       fontSize: el.style.fontSize,
       family: el.style.fontFamily,
       align: el.style.textAlign,
@@ -728,6 +820,74 @@ function allFinite(...ns: number[]): boolean {
 }
 
 /**
+ * A page of a PDF: white paper until its first bitmap arrives, then the
+ * whole-page bitmap and, when magnified beyond that, a sharp bitmap of the
+ * visible region over it (see pdf/pages.ts).
+ */
+function drawPdfPage(ctx: Ctx2D, el: ImageElement, f: Frame, w: number, h: number, vp: Viewport, opts: RenderOptions): void {
+  const visible = visibleUnitRect({ cx: f.cx, cy: f.cy, cos: f.cos, sin: f.sin, w: w * f.z, h: h * f.z }, vp);
+  if (!visible) return;
+  const pr = opts.pixelRatio;
+  const page = opts.images.getPage(el, w * f.z * pr, h * f.z * pr, visible);
+  if (!page) {
+    const view = viewBox(vp.w, vp.h, 8);
+    ctx.fillStyle = '#ffffff';
+    fillPath(ctx, roundRect(new PathBuilder(view), f, 0, 0, w, h, 0));
+    const size = Math.min(36, Math.min(w, h) * f.z * 0.35);
+    if (size >= 6) {
+      const status = opts.images.pageStatus(el);
+      drawImageGlyph(ctx, f, size, CARD.light.icon, status === 'error' || status === 'missing', view);
+    }
+    return;
+  }
+  const { base, detail } = page;
+  // Translucent pages must not be painted twice where the region covers everything in view.
+  if (base && !(detail && ctx.globalAlpha < 1 && covers(detail, visible))) drawPdfLayer(ctx, base, f, w, h, visible, pr);
+  if (detail) drawPdfLayer(ctx, detail, f, w, h, visible, pr);
+}
+
+/** The visible part of one page bitmap, in its place on the element. */
+function drawPdfLayer(ctx: Ctx2D, layer: PdfLayer, f: Frame, w: number, h: number, visible: UnitRect, pr: number): void {
+  const du = layer.u1 - layer.u0;
+  const dv = layer.v1 - layer.v0;
+  if (!(du > 0 && dv > 0 && layer.width > 0 && layer.height > 0)) return;
+  // Visible part in bitmap px.
+  const i0 = Math.max(0, Math.floor(((visible.u0 - layer.u0) / du) * layer.width));
+  const j0 = Math.max(0, Math.floor(((visible.v0 - layer.v0) / dv) * layer.height));
+  const i1 = Math.min(layer.width, Math.ceil(((visible.u1 - layer.u0) / du) * layer.width));
+  const j1 = Math.min(layer.height, Math.ceil(((visible.v1 - layer.v0) / dv) * layer.height));
+  if (!(i1 > i0 && j1 > j0)) return;
+  // Element-local world coordinates of its corners.
+  const lx0 = (layer.u0 + (du * i0) / layer.width) * w;
+  const ly0 = (layer.v0 + (dv * j0) / layer.height) * h;
+  const lx1 = (layer.u0 + (du * i1) / layer.width) * w;
+  const ly1 = (layer.v0 + (dv * j1) / layer.height) * h;
+  const x = sx(f, lx0, ly0);
+  const y = sy(f, lx0, ly0);
+  if (!allFinite(x, y)) return;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (f.sin === 0 && f.cos > 0) {
+    // Whole device pixels: text rendered at this very size stays crisp.
+    const left = Math.round(x * pr);
+    const top = Math.round(y * pr);
+    const right = Math.round(sx(f, lx1, ly1) * pr);
+    const bottom = Math.round(sy(f, lx1, ly1) * pr);
+    if (!allFinite(left, top, right, bottom)) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(layer.source, i0, j0, i1 - i0, j1 - j0, left, top, right - left, bottom - top);
+    return;
+  }
+  const a = (f.ux * (lx1 - lx0)) / (i1 - i0);
+  const b = (f.uy * (lx1 - lx0)) / (i1 - i0);
+  const c = (f.vx * (ly1 - ly0)) / (j1 - j0);
+  const d = (f.vy * (ly1 - ly0)) / (j1 - j0);
+  if (!allFinite(pr * a, pr * b, pr * c, pr * d, pr * x, pr * y)) return;
+  ctx.setTransform(pr * a, pr * b, pr * c, pr * d, pr * x, pr * y);
+  ctx.drawImage(layer.source, i0, j0, i1 - i0, j1 - j0, 0, 0, i1 - i0, j1 - j0);
+}
+
+/**
  * Images. The bitmap comes from the cache's level of detail for the
  * on-screen size (rasters: the smallest power-of-two downscale at least as
  * large as the device px drawn). Source-rect math is in NATURAL px and scaled
@@ -747,6 +907,10 @@ function drawImageElement(ctx: Ctx2D, el: ImageElement, f: Frame, vp: Viewport, 
   const w = finite(el.w);
   const h = finite(el.h);
   if (!(w > 0) || !(h > 0)) return;
+  if (el.page !== undefined) {
+    drawPdfPage(ctx, el, f, w, h, vp, opts);
+    return;
+  }
   const pr = opts.pixelRatio;
   const wantW = w * f.z * pr;
   const wantH = h * f.z * pr;

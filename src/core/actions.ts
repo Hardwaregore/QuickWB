@@ -148,10 +148,15 @@ export function insertElements(store: Store, els: readonly WBElement[], center?:
 
 /** Size of a new graph on screen (px), and the share of the free area it may fill. */
 const NEW_GRAPH_PX = { w: 480, h: 360, fill: 0.8 };
+/** Width the graph panel (src/graph/) takes at the left of a wide screen, margins included. */
+const GRAPH_PANEL_PX = 312;
 
 /** A new interactive graph in the middle of `area` (screen px), selected. */
-export function insertGraph(store: Store, area: Rect): void {
+export function insertGraph(store: Store, free: Rect): void {
   const z = store.camera.z;
+  // On wide screens the new graph sits beside its panel, not under it.
+  const shift = store.viewport.w >= 640 ? Math.max(0, GRAPH_PANEL_PX - free.x) : 0;
+  const area = free.w - shift >= 240 ? { ...free, x: free.x + shift, w: free.w - shift } : free;
   const k = Math.min(1, (area.w * NEW_GRAPH_PX.fill) / NEW_GRAPH_PX.w, (area.h * NEW_GRAPH_PX.fill) / NEW_GRAPH_PX.h);
   const w = (NEW_GRAPH_PX.w * (k > 0 ? k : 1)) / z;
   const h = (NEW_GRAPH_PX.h * (k > 0 ? k : 1)) / z;

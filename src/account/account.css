@@ -1,4 +1,4 @@
-/* Accounts: dialogs, the button beside Export, the save status and notices. Uses the tokens from styles.css. */
+/* Accounts: dialogs, the button beside Export and notices (the save status is in home/home.css). Uses the tokens from styles.css. */
 
 /* The menu grows by the account entries: it must still fit a small screen. */
 .menu.main-menu {
@@ -30,46 +30,6 @@
   .qwb-account-btn {
     display: flex;
   }
-}
-
-/* ---------- save status (below Export) ---------- */
-
-.qwb-sync {
-  position: fixed;
-  top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
-  right: calc(var(--gap) + var(--safe-r));
-}
-.qwb-sync-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  color: var(--ink-2);
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.qwb-sync-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-3);
-}
-.qwb-sync[data-status='saving'] .qwb-sync-dot {
-  background: var(--accent);
-}
-.qwb-sync:not([data-status='saved'], [data-status='saving']) .qwb-sync-dot {
-  background: var(--danger);
-}
-.qwb-sync:not([data-status='saved'], [data-status='saving']) .qwb-sync-btn {
-  color: var(--danger);
-  font-weight: 500;
-}
-/* Export mode has its own bar up there. */
-#ui:has(.export-bar:not([hidden])) > .qwb-sync {
-  display: none;
 }
 
 .qwb-sr {
@@ -336,10 +296,4 @@ input.qwb-hidden {
 .qwb-board-time {
   color: var(--ink-2);
   font-size: 12px;
-}
-
-@media (forced-colors: active) {
-  .qwb-sync-dot {
-    background: CanvasText !important;
-  }
 }

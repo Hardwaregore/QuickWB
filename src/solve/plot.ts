@@ -142,6 +142,11 @@ export function resolveXRange(graph: Pick<SolveGraph, 'xMin' | 'xMax'>): { xMin:
 
 type Fn1 = (u: number) => number;
 
+/** Fixed values of named constants in the expressions (the sliders of a graph element). */
+export type PlotScope = Readonly<Record<string, number>>;
+
+const NO_SCOPE: PlotScope = {};
+
 /** A curve whose expressions compiled, as plain number -> number closures. */
 type Prepared =
   /** y = f(x); `constant` when f does not depend on x. */
@@ -162,34 +167,35 @@ const FUNCTION_TARGETS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /** Compile "…(name)" as a closure of that one variable; null when it does not compile. */
-function compileFn(source: string, name: string, targets: readonly string[]): { f: Fn1; constant: boolean } | null {
+function compileFn(source: string, name: string, targets: readonly string[], scope: PlotScope): { f: Fn1; constant: boolean } | null {
   try {
-    const compiled = compileExpr(stripAssignment(source, targets), [name]);
-    const vars: Record<string, number> = { [name]: 0 };
+    const compiled = compileExpr(stripAssignment(source, targets), [name, ...Object.keys(scope)]);
+    const vars: Record<string, number> = { ...scope, [name]: 0 };
     return {
       f: (u) => {
         vars[name] = u;
         return compiled.evaluate(vars);
       },
-      constant: compiled.variables.size === 0,
+      constant: !compiled.variables.has(name),
     };
   } catch {
     return null;
   }
 }
 
-function prepareImplicit(source: string): Prepared | null {
+function prepareImplicit(source: string, scope: PlotScope): Prepared | null {
   try {
     const eq = splitEquation(source);
-    const lhs = compileExpr(eq ? eq.lhs : source, ['x', 'y']);
-    const rhs = eq ? compileExpr(eq.rhs, ['x', 'y']) : null;
+    const names = ['x', 'y', ...Object.keys(scope)];
+    const lhs = compileExpr(eq ? eq.lhs : source, names);
+    const rhs = eq ? compileExpr(eq.rhs, names) : null;
 
     // Solved for one variable: sample it as a function, which is exact at poles and jumps.
     if (rhs) {
       for (const [solved, other] of [[lhs, rhs], [rhs, lhs]] as const) {
         const name = solved.source.toLowerCase();
         if ((name === 'y' || name === 'x') && !other.variables.has(name)) {
-          const vars: Record<string, number> = { x: 0, y: 0 };
+          const vars: Record<string, number> = { ...scope, x: 0, y: 0 };
           const free = name === 'y' ? 'x' : 'y';
           const f: Fn1 = (u) => {
             vars[free] = u;
@@ -200,7 +206,7 @@ function prepareImplicit(source: string): Prepared | null {
       }
     }
 
-    const vars = { x: 0, y: 0 };
+    const vars = { ...scope, x: 0, y: 0 };
     const F = rhs
       ? (x: number, y: number): number => {
         vars.x = x;
@@ -218,18 +224,21 @@ function prepareImplicit(source: string): Prepared | null {
   }
 }
 
-function prepareCurve(curve: SolveCurve): Prepared | null {
+function prepareCurve(curve: SolveCurve, scope: PlotScope = NO_SCOPE): Prepared | null {
   const expr = typeof curve.expr === 'string' ? curve.expr : '';
   switch (curve.kind) {
+    // A surface is not a curve in the plane: src/graph/ draws it.
+    case 'surface':
+      return null;
     case 'function': {
-      const fn = compileFn(expr, 'x', FUNCTION_TARGETS.x) ?? compileFn(expr, 't', FUNCTION_TARGETS.t);
+      const fn = compileFn(expr, 'x', FUNCTION_TARGETS.x, scope) ?? compileFn(expr, 't', FUNCTION_TARGETS.t, scope);
       if (fn) return { kind: 'function', ...fn };
-      return splitEquation(expr) ? prepareImplicit(expr) : null;
+      return splitEquation(expr) ? prepareImplicit(expr, scope) : null;
     }
     case 'function_of_y': {
-      const fn = compileFn(expr, 'y', FUNCTION_TARGETS.y);
+      const fn = compileFn(expr, 'y', FUNCTION_TARGETS.y, scope);
       if (fn) return { kind: 'function_of_y', ...fn };
-      return splitEquation(expr) ? prepareImplicit(expr) : null;
+      return splitEquation(expr) ? prepareImplicit(expr, scope) : null;
     }
     case 'parametric':
     case 'polar': {
@@ -237,24 +246,24 @@ function prepareCurve(curve: SolveCurve): Prepared | null {
       const t0 = finite ? Math.min(curve.tMin, curve.tMax) : 0;
       const t1 = finite ? Math.max(curve.tMin, curve.tMax) : TWO_PI;
       if (curve.kind === 'polar') {
-        const r = compileFn(expr, 't', ['r', 'r(t)']);
+        const r = compileFn(expr, 't', ['r', 'r(t)'], scope);
         if (!r) return null;
         return { kind: 'param', fx: (t) => r.f(t) * Math.cos(t), fy: (t) => r.f(t) * Math.sin(t), t0, t1 };
       }
-      const fx = compileFn(expr, 't', ['x', 'x(t)']);
-      const fy = compileFn(typeof curve.expr2 === 'string' ? curve.expr2 : '', 't', ['y', 'y(t)']);
+      const fx = compileFn(expr, 't', ['x', 'x(t)'], scope);
+      const fy = compileFn(typeof curve.expr2 === 'string' ? curve.expr2 : '', 't', ['y', 'y(t)'], scope);
       return fx && fy ? { kind: 'param', fx: fx.f, fy: fy.f, t0, t1 } : null;
     }
     case 'implicit':
-      return prepareImplicit(expr);
+      return prepareImplicit(expr, scope);
     default:
       return null;
   }
 }
 
 /** True when the curve's expression(s) compile for its kind (used to tell the user about skipped curves). */
-export function curveIsValid(curve: SolveCurve): boolean {
-  return prepareCurve(curve) !== null;
+export function curveIsValid(curve: SolveCurve, scope?: PlotScope): boolean {
+  return prepareCurve(curve, scope) !== null;
 }
 
 // ------------------------------------------------------------------ clipping
@@ -842,10 +851,10 @@ function samplePrepared(prepared: Prepared, win: PlotWindow): Point[][] {
  * comment for how a mislabelled kind is handled.
  * Returns [] when an expression does not compile or nothing is visible.
  */
-export function sampleCurve(curve: SolveCurve, win: PlotWindow): Point[][] {
+export function sampleCurve(curve: SolveCurve, win: PlotWindow, scope?: PlotScope): Point[][] {
   try {
     if (!saneWindow(win)) return [];
-    const prepared = prepareCurve(curve);
+    const prepared = prepareCurve(curve, scope);
     return prepared ? samplePrepared(prepared, win) : [];
   } catch {
     return [];
@@ -1013,7 +1022,7 @@ function fitCurve(prepared: Prepared, xMin: number, xMax: number): [number, numb
  *    by 8% and make a zero-height range non-empty. With no usable data:
  *    DEFAULT_WINDOW's y-range.
  */
-export function resolveWindow(graph: SolveGraph): PlotWindow {
+export function resolveWindow(graph: SolveGraph, scope?: PlotScope): PlotWindow {
   const { xMin, xMax } = resolveXRange(graph);
   if (saneRange(graph.yMin, graph.yMax)) return { xMin, xMax, yMin: graph.yMin, yMax: graph.yMax };
 
@@ -1025,7 +1034,7 @@ export function resolveWindow(graph: SolveGraph): PlotWindow {
   };
   try {
     for (const curve of Array.isArray(graph.curves) ? graph.curves : []) {
-      const prepared = prepareCurve(curve);
+      const prepared = prepareCurve(curve, scope);
       const range = prepared ? fitCurve(prepared, xMin, xMax) : null;
       if (range) include(range[0], range[1]);
     }

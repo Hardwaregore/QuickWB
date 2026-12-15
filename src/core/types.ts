@@ -325,7 +325,9 @@ export type ChangeKind =
   | 'mode'
   | 'crop'
   | 'assets'
-  | 'solve';
+  | 'solve'
+  /** Derived sizes changed (math engine loaded): repaint, nothing to save. */
+  | 'measure';
 
 /** Oriented box around the current selection (see core/handles.ts). */
 export interface SelectionFrame {

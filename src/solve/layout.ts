@@ -22,38 +22,16 @@
  * layoutText(text, style, columnWidth) and the lines are joined with '\n'.
  * A graph or diagram may be wider than the column (axis names, labels).
  *
- * A GRAPH is drawn with native elements so it can be restyled, erased and
- * exported like anything else:
- *   - optional title (text, centred above the plot),
- *   - x and y axes as 'line' elements with an arrow head at the positive end,
- *     placed at 0 when 0 is inside the window, else on the nearer edge. The
- *     axes run AXIS_OVERHANG_PX past the plot at their positive end, so the
- *     arrow heads sit outside the window and no tick is ever under one,
- *   - tick marks (short 'line' elements) and tick labels (small grey text)
- *     from niceTicks / formatTick: x labels centred under their tick, y labels
- *     right-aligned left of theirs. Labels are thinned to every 2nd, 3rd ...
- *     tick until they no longer touch each other, a label that would lie on
- *     the other axis is dropped, and where the axes cross at the origin "0"
- *     is drawn once (below-left of the crossing); there is no tick mark on the
- *     crossing itself,
- *   - axis names (xLabel right of the x axis -- a long one goes under its
- *     right end instead --, yLabel above the y axis),
- *   - each curve: one 'path' element (highlighter: false) per polyline from
- *     sampleCurve, simplified (simplifyPoints, ~0.3 px) to stay light, in the
- *     curve's colour, dashed when asked. The renderer smooths a path through
- *     its segment midpoints, which would round off real corners (|x|), so a
- *     corner vertex is stored twice: that makes the stroke pass through it,
- *   - marked points inside the window: a small filled 'ellipse' (dot) plus its
- *     label (text) offset so it does not cover the dot, kept inside the plot
- *     (above-right by default, flipped to the left near the right edge and
- *     below near the top; a spot that is not crossed by a curve or an axis is
- *     preferred),
- *   - a legend (one line of text per labelled curve that was drawn, in the
- *     curve's colour) below the plot.
- *   The plot area is GRAPH_W_PX x GRAPH_H_PX screen px; graph y grows UP,
- *   board y grows DOWN. A graph whose curves all fail to compile still draws
- *   its axes; such curves are reported through `skipped`, and so is a curve
- *   that compiles but has nothing inside the window.
+ * A GRAPH is one interactive 'graph' element (src/graph/ draws it, sliders and
+ * all) of GRAPH_W_PX x GRAPH_H_PX screen px (GRAPH_3D_H_PX high for surfaces),
+ * with GRAPH_FONT_PX text. Curves that do not compile are left out and
+ * reported through `skipped`; a graph whose curves all fail still shows its
+ * axes (graphspec.ts).
+ *
+ * Lines of problem / answer / solution are never broken inside a $…$ / $$…$$
+ * formula (core/text.ts layoutText); a formula wider than the column stands on
+ * its own line. Sizes are those of the typeset formulas once the math engine is
+ * loaded (session.ts loads it first).
  *
  * A DIAGRAM maps its width x height units into a box at most DIAGRAM_MAX_W_PX
  * wide and DIAGRAM_MAX_H_PX high (uniform scale), optional title above:
@@ -75,11 +53,11 @@
  * Every created element has rotation 0, opacity 1, is unlocked, and passes
  * core/serialize.ts's sanitizeElements unchanged (finite numbers, valid colours).
  */
-import { LINE_HEIGHT, NOTE_TEXT_COLOR } from '../core/constants';
+import { NOTE_TEXT_COLOR } from '../core/constants';
 import {
   contentBounds,
+  createGraph,
   createLine,
-  createPath,
   createShape,
   createText,
   defaultPrefs,
@@ -89,15 +67,17 @@ import {
   styleForTool,
   translateElement,
 } from '../core/elements';
-import { distanceToSegment, rectContainsRect, rectsIntersect, segmentIntersectsRect, simplifyPoints } from '../core/geometry';
+import { rectContainsRect, rectsIntersect } from '../core/geometry';
 import { labelPadding, layoutText } from '../core/text';
 import type { ArrowHead, Color, Point, Rect, ShapeElement, Style, TextAlign, TextElement, WBElement } from '../core/types';
-import { curveIsValid, formatTick, niceTicks, resolveWindow, sampleCurve } from './plot';
-import type { DiagramItem, SolveColor, SolveCurve, SolveDiagram, SolveGraph, SolvePoint, SolveResult } from './types';
+import { graphContentOf } from './graphspec';
+import { inlineMath } from './latex';
+import type { DiagramItem, SolveColor, SolveCurve, SolveDiagram, SolveGraph, SolveResult } from './types';
 
 export const COLUMN_PX = 460;
 export const GRAPH_W_PX = 420;
 export const GRAPH_H_PX = 300;
+export const GRAPH_3D_H_PX = 360;
 export const DIAGRAM_MAX_W_PX = 420;
 export const DIAGRAM_MAX_H_PX = 320;
 /** Gap between the highlighted region and the result block. */
@@ -106,44 +86,22 @@ export const REGION_GAP_PX = 28;
 export const SECTION_GAP_PX = 18;
 /** chooseOrigin's last resort goes right instead of down only when the way right is shorter than this share of the way down. */
 export const SWEEP_RIGHT_BIAS = 0.9;
-/** How far the axes run past the plot area at their positive (arrow) end. */
-export const AXIS_OVERHANG_PX = 12;
 
 const PROBLEM_FONT_PX = 13;
 const ANSWER_FONT_PX = 22;
 const BODY_FONT_PX = 16;
 const TITLE_FONT_PX = 14;
-const TICK_FONT_PX = 11;
-const AXIS_NAME_FONT_PX = 13;
-const LEGEND_FONT_PX = 13;
-const POINT_FONT_PX = 12;
+const GRAPH_FONT_PX = 13;
 const DIAGRAM_FONT_PX = 14;
 const DIAGRAM_LABEL_FONT_PX = 13;
 
-const CURVE_STROKE_PX = 2.5;
-const AXIS_STROKE_PX = 1.5;
-const TICK_STROKE_PX = 1;
-const TICK_LENGTH_PX = 5;
 const DIAGRAM_STROKE_PX = 2;
 /** Outer diameter of a dot (its outline included). */
 const DOT_PX = 7;
 const DOT_STROKE_PX = 1;
 
-const X_TICK_TARGET = 7;
-const Y_TICK_TARGET = 5;
-/** Distance between an axis and the labels of its ticks. */
-const TICK_LABEL_GAP_PX = 6;
-/** Free space kept between neighbouring tick labels along the x axis. */
-const TICK_LABEL_SPACING_PX = 5;
-/** An x-axis name up to this wide sits right of the arrow; a wider one goes under the axis' right end. */
-const AXIS_NAME_INLINE_PX = 64;
-/** Wrapping width of labels that have no natural width (axis names, point / line / dot labels, diagram text). */
+/** Wrapping width of labels that have no natural width (line / dot labels, diagram text). */
 const LABEL_WRAP_PX = 200;
-const CURVE_TOLERANCE_PX = 0.3;
-/** A vertex the renderer's smoothing would miss by more than this is kept sharp. */
-const CORNER_PX = 0.4;
-/** Pieces of one curve that are drawn (the longest ones); far more than any sane curve has. */
-const MAX_PIECES_PER_CURVE = 48;
 
 const INK: Color = 'ink';
 const GRAY: Color = '#868e96';
@@ -221,7 +179,7 @@ function listOf<T>(value: readonly T[]): readonly T[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** `text` wrapped to `width` px, as a text element with its top-left at (x, y). */
+/** `text` wrapped to `width` px, as a text element with its top-left at (x, y). layoutText never breaks a formula. */
 function wrappedText(x: number, y: number, text: string, style: Style, width: number): TextElement {
   return createText({ x, y }, layoutText(text, style, width).lines.join('\n'), style);
 }
@@ -268,66 +226,6 @@ function quote(text: string): string {
 
 // --------------------------------------------------------------------- graph
 
-interface Tick {
-  /** Position along the axis, plot px. */
-  readonly pos: number;
-  /** The tick's value as a multiple of the step (labels are thinned to multiples of 2, 3 ... steps). */
-  readonly index: number;
-  readonly text: string;
-}
-
-function ticksFor(min: number, max: number, target: number, toPx: (v: number) => number): Tick[] {
-  const values = niceTicks(min, max, target);
-  const step = values.length > 1 ? values[1] - values[0] : NaN;
-  return values.map((value) => ({
-    pos: toPx(value),
-    index: step > 0 ? Math.round(value / step) : 0,
-    text: formatTick(value, step),
-  }));
-}
-
-/**
- * The ticks that get a label: every tick, or every 2nd, 3rd ... (those at
- * multiples of that many steps, so 0 stays labelled) until neighbouring labels
- * are `spacing` px apart along the axis.
- */
-function thinLabels(ticks: readonly Tick[], rectOf: (t: Tick) => Rect, horizontal: boolean, spacing: number): Tick[] {
-  for (let stride = 1; stride <= ticks.length; stride++) {
-    const chosen = ticks.filter((t) => t.index % stride === 0);
-    if (chosen.length === 0) continue;
-    const spans = chosen
-      .map(rectOf)
-      .map((r) => (horizontal ? { from: r.x, to: r.x + r.w } : { from: r.y, to: r.y + r.h }))
-      .sort((a, b) => a.from - b.from);
-    if (spans.every((s, i) => i === 0 || s.from - spans[i - 1].to >= spacing)) return chosen;
-  }
-  return ticks.slice(0, 1);
-}
-
-/** Double the vertices the renderer's midpoint smoothing would visibly cut off (see the file comment). */
-function keepCorners(pts: readonly Point[]): Point[] {
-  if (pts.length < 3) return pts.slice();
-  const out: Point[] = [pts[0]];
-  for (let i = 1; i + 1 < pts.length; i++) {
-    const prev = pts[i - 1];
-    const v = pts[i];
-    const next = pts[i + 1];
-    out.push(v);
-    // The smoothed stroke runs from one midpoint to the next and passes halfway between their chord and the vertex.
-    const m1 = { x: (prev.x + v.x) / 2, y: (prev.y + v.y) / 2 };
-    const m2 = { x: (v.x + next.x) / 2, y: (v.y + next.y) / 2 };
-    if (distanceToSegment(v, m1, m2) / 2 > CORNER_PX) out.push(v);
-  }
-  out.push(pts[pts.length - 1]);
-  return out;
-}
-
-function polylineLength(pts: readonly Point[]): number {
-  let length = 0;
-  for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-  return length;
-}
-
 function curveName(curve: SolveCurve): string {
   const label = cleanLabel(curve.label);
   if (label !== '') return quote(label);
@@ -336,186 +234,12 @@ function curveName(curve: SolveCurve): string {
   return quote(curve.kind === 'parametric' && expr2 !== '' ? `${expr}, ${expr2}` : expr);
 }
 
-/** One graph, in px, left-aligned at x = 0 (see alignLeft; its y is up to the caller). */
+/** One graph element, in px, at x = 0. */
 function buildGraph(graph: SolveGraph, skipped: string[]): WBElement[] {
-  const win = resolveWindow(graph);
-  const W = GRAPH_W_PX;
-  const H = GRAPH_H_PX;
-  const X = (x: number): number => ((x - win.xMin) / (win.xMax - win.xMin)) * W;
-  const Y = (y: number): number => ((win.yMax - y) / (win.yMax - win.yMin)) * H;
-  const zeroX = win.xMin <= 0 && win.xMax >= 0;
-  const zeroY = win.yMin <= 0 && win.yMax >= 0;
-  // Where the y axis (a vertical line at ax) and the x axis (a horizontal line at ay) go.
-  const ax = zeroX ? X(0) : win.xMin > 0 ? 0 : W;
-  const ay = zeroY ? Y(0) : win.yMin > 0 ? H : 0;
-  const xTip = W + AXIS_OVERHANG_PX;
-  const yTip = -AXIS_OVERHANG_PX;
-
-  const els: WBElement[] = [];
-  const axisStyle = strokeStyle(INK, AXIS_STROKE_PX, false, 'none', 'arrow');
-  els.push(createLine({ x: 0, y: ay }, { x: xTip, y: ay }, axisStyle));
-  els.push(createLine({ x: ax, y: H }, { x: ax, y: yTip }, axisStyle));
-
-  // Tick marks; none on the crossing, where the other axis is.
-  const xTicks = ticksFor(win.xMin, win.xMax, X_TICK_TARGET, X);
-  const yTicks = ticksFor(win.yMin, win.yMax, Y_TICK_TARGET, Y);
-  const onYAxis = (t: Tick): boolean => Math.abs(t.pos - ax) < 0.5;
-  const onXAxis = (t: Tick): boolean => Math.abs(t.pos - ay) < 0.5;
-  const tickStyle = strokeStyle(INK, TICK_STROKE_PX, false);
-  const half = TICK_LENGTH_PX / 2;
-  for (const t of xTicks) {
-    if (!onYAxis(t)) els.push(createLine({ x: t.pos, y: ay - half }, { x: t.pos, y: ay + half }, tickStyle));
-  }
-  for (const t of yTicks) {
-    if (!onXAxis(t)) els.push(createLine({ x: ax - half, y: t.pos }, { x: ax + half, y: t.pos }, tickStyle));
-  }
-
-  // Tick labels.
-  const tickText = textStyle(TICK_FONT_PX, GRAY);
-  const tickH = TICK_FONT_PX * LINE_HEIGHT;
-  const tickW = (t: Tick): number => layoutText(t.text, tickText, null).width;
-  const xLabelRect = (t: Tick): Rect => {
-    const w = tickW(t);
-    const y = ay + TICK_LABEL_GAP_PX;
-    // On the crossing, with the y axis running on below it: beside that axis instead of on it.
-    if (onYAxis(t) && y < H) return { x: ax - TICK_LABEL_GAP_PX - w, y, w, h: tickH };
-    return { x: t.pos - w / 2, y, w, h: tickH };
-  };
-  const yLabelRect = (t: Tick): Rect => {
-    const w = tickW(t);
-    return { x: ax - TICK_LABEL_GAP_PX - w, y: t.pos - tickH / 2, w, h: tickH };
-  };
-  const axisRects: Rect[] = [
-    { x: 0, y: ay - AXIS_STROKE_PX / 2, w: xTip, h: AXIS_STROKE_PX },
-    { x: ax - AXIS_STROKE_PX / 2, y: yTip, w: AXIS_STROKE_PX, h: H - yTip },
-  ];
-  /** Rects of the labels placed so far (tick labels, later the labels of marked points). */
-  const labels: Rect[] = [];
-  const placeTickLabel = (t: Tick, rect: Rect): void => {
-    const roomy = grow(rect, 2);
-    if (axisRects.some((a) => overlaps(roomy, a)) || labels.some((l) => overlaps(roomy, l))) return;
-    labels.push(rect);
-    els.push(createText({ x: rect.x, y: rect.y }, t.text, tickText));
-  };
-  for (const t of thinLabels(xTicks, xLabelRect, true, TICK_LABEL_SPACING_PX)) placeTickLabel(t, xLabelRect(t));
-  // Where the axes cross at the origin, the x axis' "0" stands for both.
-  const yLabelled = yTicks.filter((t) => !(zeroX && zeroY && onXAxis(t)));
-  for (const t of thinLabels(yLabelled, yLabelRect, false, 0)) placeTickLabel(t, yLabelRect(t));
-
-  // Curves.
-  const legend: SolveCurve[] = [];
-  const drawn: Point[][] = [];
-  for (const curve of listOf(graph.curves)) {
-    if (!curveIsValid(curve)) {
-      skipped.push(`Could not graph "${curveName(curve)}"`);
-      continue;
-    }
-    let pieces: Point[][] = [];
-    for (const polyline of sampleCurve(curve, win)) {
-      const px = polyline.map((p) => ({ x: X(p.x), y: Y(p.y) })).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
-      const piece = simplifyPoints(px, CURVE_TOLERANCE_PX);
-      // Specks (a curve that only grazes the window) would render as stray dots.
-      if (piece.length >= 2 && polylineLength(piece) >= 0.5) pieces.push(piece);
-    }
-    if (pieces.length === 0) {
-      skipped.push(`"${curveName(curve)}" is outside the graph's window`);
-      continue;
-    }
-    if (pieces.length > MAX_PIECES_PER_CURVE) {
-      pieces = pieces
-        .map((piece) => ({ piece, length: polylineLength(piece) }))
-        .sort((a, b) => b.length - a.length)
-        .slice(0, MAX_PIECES_PER_CURVE)
-        .map((entry) => entry.piece);
-    }
-    const style = strokeStyle(solveStrokeColor(curve.color), CURVE_STROKE_PX, curve.dashed === true);
-    for (const piece of pieces) els.push(createPath(keepCorners(piece), style, false));
-    drawn.push(...pieces);
-    if (cleanLabel(curve.label) !== '') legend.push(curve);
-  }
-
-  // Marked points: all dots first, so that every label can keep clear of every dot.
-  const marks: Array<{ point: SolvePoint; x: number; y: number }> = [];
-  for (const point of listOf(graph.points)) {
-    const x = X(point.x);
-    const y = Y(point.y);
-    if (x >= -0.5 && x <= W + 0.5 && y >= -0.5 && y <= H + 0.5) marks.push({ point, x, y });
-  }
-  for (const m of marks) els.push(dotAt(m.x, m.y, solveStrokeColor(m.point.color)));
-  const dots = marks.map((m): Rect => ({ x: m.x - DOT_PX / 2, y: m.y - DOT_PX / 2, w: DOT_PX, h: DOT_PX }));
-  for (const m of marks) {
-    const label = cleanLabel(m.point.label);
-    if (label === '') continue;
-    const style = textStyle(POINT_FONT_PX, solveStrokeColor(m.point.color));
-    const size = measure(label, style, LABEL_WRAP_PX);
-    const dx = DOT_PX / 2 + 2;
-    const dy = DOT_PX / 2 - 1;
-    // Above-right first; left near the right edge, below near the top, and preferably not across a curve or an axis.
-    const spots: Rect[] = [
-      { x: m.x + dx, y: m.y - dy - size.h, w: size.w, h: size.h },
-      { x: m.x - dx - size.w, y: m.y - dy - size.h, w: size.w, h: size.h },
-      { x: m.x + dx, y: m.y + dy, w: size.w, h: size.h },
-      { x: m.x - dx - size.w, y: m.y + dy, w: size.w, h: size.h },
-    ];
-    const insideX = (r: Rect): boolean => r.x >= 0 && r.x + r.w <= W;
-    const inside = (r: Rect): boolean => insideX(r) && r.y >= 0 && r.y + r.h <= H;
-    const clear = (r: Rect): boolean => !dots.some((d) => overlaps(r, d)) && !labels.some((l) => overlaps(grow(r, 2), l));
-    const quiet = (r: Rect): boolean =>
-      !axisRects.some((a) => overlaps(r, a))
-      && !drawn.some((piece) => piece.some((p, i) => i > 0 && segmentIntersectsRect(piece[i - 1], p, r)));
-    const spot = spots.find((r) => inside(r) && clear(r) && quiet(r))
-      ?? spots.find((r) => inside(r) && clear(r))
-      ?? spots.find(inside)
-      ?? spots.find(insideX)
-      ?? spots[0];
-    const rect = { ...spot, x: clamp(spot.x, 0, Math.max(0, W - size.w)) };
-    labels.push(rect);
-    els.push(createText({ x: rect.x, y: rect.y }, size.text, style));
-  }
-
-  // Axis names.
-  const xName = cleanLabel(graph.xLabel);
-  if (xName !== '') {
-    const style = textStyle(AXIS_NAME_FONT_PX, INK);
-    const inline = measure(xName, style, null);
-    if (inline.w <= AXIS_NAME_INLINE_PX) {
-      els.push(createText({ x: xTip + 6, y: ay - inline.h / 2 }, inline.text, style));
-    } else {
-      const right = textStyle(AXIS_NAME_FONT_PX, INK, 'right');
-      const size = measure(xName, right, LABEL_WRAP_PX);
-      els.push(createText({ x: xTip - size.w, y: ay + TICK_LABEL_GAP_PX + tickH + 2 }, size.text, right));
-    }
-  }
-  const yName = cleanLabel(graph.yLabel);
-  if (yName !== '') {
-    const style = textStyle(AXIS_NAME_FONT_PX, INK, 'center');
-    const size = measure(yName, style, LABEL_WRAP_PX);
-    // Centred over the axis, but never wider to the left than the tick labels already are.
-    const left = Math.min(0, elementsAABB(els)?.x ?? 0);
-    const x = clamp(ax - size.w / 2, left, Math.max(left, xTip - size.w));
-    els.push(createText({ x, y: yTip - 4 - size.h }, size.text, style));
-  }
-
-  const title = cleanLabel(graph.title);
-  if (title !== '') {
-    const style = textStyle(TITLE_FONT_PX, INK, 'center');
-    const size = measure(title, style, W);
-    const top = contentBounds(els)?.y ?? yTip;
-    els.push(createText({ x: (W - size.w) / 2, y: top - 6 - size.h }, size.text, style));
-  }
-
-  if (legend.length > 0) {
-    const b = contentBounds(els);
-    let y = (b ? b.y + b.h : H) + 8;
-    for (const curve of legend) {
-      const style = textStyle(LEGEND_FONT_PX, solveStrokeColor(curve.color));
-      const entry = wrappedText(0, y, `${curve.dashed === true ? '- -' : '—'} ${cleanLabel(curve.label)}`, style, W);
-      els.push(entry);
-      y += entry.h;
-    }
-  }
-
-  return alignLeft(els);
+  const { content, rejected } = graphContentOf(graph, solveStrokeColor);
+  for (const curve of rejected) skipped.push(`Could not graph "${curveName(curve)}"`);
+  const height = content.curves.some((c) => c.kind === 'surface') ? GRAPH_3D_H_PX : GRAPH_H_PX;
+  return [createGraph({ x: 0, y: 0, w: GRAPH_W_PX, h: height }, content, textStyle(GRAPH_FONT_PX, INK))];
 }
 
 // ------------------------------------------------------------------- diagram
@@ -673,7 +397,7 @@ function buildStage(result: SolveResult): Stage {
 
   const answer = cleanText(result.answer);
   if (answer !== '') {
-    const text = /^answer\b/i.test(answer) ? answer : `Answer: ${answer}`;
+    const text = /^answer\b/i.test(answer) ? answer : `Answer: ${inlineMath(answer)}`;
     add([wrappedText(0, 0, text, textStyle(ANSWER_FONT_PX, GREEN), COLUMN_PX)]);
   }
 
@@ -726,6 +450,37 @@ function place(stage: Stage, origin: Point, zoom: number): SolveBlock {
  */
 export function buildSolveBlock(result: SolveResult, origin: Point, zoom: number): SolveBlock {
   return place(buildStage(result), origin, zoom);
+}
+
+/**
+ * The block for a question that has no place on the board: in the middle of
+ * `view` (the visible part of the board, world units); one taller than the view
+ * starts at its top.
+ */
+export function layoutSolveResultInView(result: SolveResult, view: Rect, zoom: number): SolveBlock {
+  const stage = buildStage(result);
+  const k = 1 / zoomOf(zoom);
+  const w = stage.size.w * k;
+  const h = stage.size.h * k;
+  return place(stage, { x: view.x + (view.w - w) / 2, y: h <= view.h ? view.y + (view.h - h) / 2 : view.y }, zoom);
+}
+
+/**
+ * A heading and a body of plain text (the thinking summary) as a block placed
+ * beside `region`, clear of what is on the board.
+ */
+export function layoutNote(heading: string, body: string, region: Rect, existing: readonly WBElement[], zoom: number): SolveBlock {
+  const elements = [wrappedText(0, 0, heading, textStyle(PROBLEM_FONT_PX, GRAY), COLUMN_PX)];
+  const text = cleanText(body);
+  if (text !== '') elements.push(wrappedText(0, elements[0].h + SECTION_GAP_PX / 2, text, textStyle(PROBLEM_FONT_PX, INK), COLUMN_PX));
+  const b = contentBounds(elements);
+  const stage: Stage = {
+    elements: b ? elements.map((el) => translateElement(el, -b.x, -b.y)) : elements,
+    size: { w: b?.w ?? 0, h: b?.h ?? 0 },
+    skipped: [],
+  };
+  const k = 1 / zoomOf(zoom);
+  return place(stage, chooseOrigin(region, { w: stage.size.w * k, h: stage.size.h * k }, existing, zoom), zoom);
 }
 
 /**

@@ -9,7 +9,7 @@ export type IconName =
   // tools
   | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
-  | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings'
+  | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings' | 'graph' | 'mouse'
   // accounts
   | 'user' | 'boards' | 'signout'
   // actions
@@ -75,6 +75,9 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     p('M11 17h9'),
     ['circle', { cx: 9, cy: 17, r: 2 }],
   ],
+  // Axes with a curve.
+  graph: [p('M4 4v16h16'), p('M7 16c1.8 0 2.4-9 5-9s2.6 6 4.5 6c1.4 0 2.3-2 3.5-6')],
+  mouse: [['rect', { x: 7, y: 3, width: 10, height: 18, rx: 5 }], p('M12 7v3.5')],
   lock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 8 0V11')],
   unlock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 7.7-1.5')],
   // Keep tool active (tool persistence); the padlocks are for element locking only.

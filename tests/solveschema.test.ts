@@ -30,6 +30,9 @@ const graph = (over: Json = {}): Json => ({
   yLabel: 'y',
   curves: [curve()],
   points: [point()],
+  params: [],
+  zMin: 0,
+  zMax: 0,
   ...over,
 });
 
@@ -125,7 +128,8 @@ describe('SOLVE_RESULT_SCHEMA', () => {
       // Second corners differ from first ones, so no generated shape is degenerate.
       if (node.type === 'number') return key === 'x2' || key === 'y2' ? 4 : key === 'x1' || key === 'y1' ? 1 : 5;
       if (node.type === 'boolean') return true;
-      return Array.isArray(node.enum) ? node.enum[0] : 'x';
+      // A slider may not be called like a variable.
+      return Array.isArray(node.enum) ? node.enum[0] : key === 'name' ? 'a' : 'x';
     };
     const shape = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(shape);
@@ -209,6 +213,9 @@ describe('sanitizeSolveResult', () => {
       yLabel: '',
       curves: [{ kind: 'function', expr: 'x^2 - 4', expr2: '', tMin: 0, tMax: 0, label: '', color: 'ink', dashed: false }],
       points: [{ x: 0, y: 0, label: '', color: 'ink' }],
+      params: [],
+      zMin: 0,
+      zMax: 0,
     });
     expect(result.diagrams[0]).toEqual({
       title: '',
@@ -563,7 +570,7 @@ describe('sanitizeSolveResult', () => {
       expect(({} as Json).polluted).toBeUndefined();
       expect(result.answer).toBe('x = 4');
       expect(Object.keys(result)).toEqual(['problem', 'answer', 'solution', 'graphs', 'diagrams']);
-      expect(Object.keys(result.graphs[0])).toEqual(['title', 'xMin', 'xMax', 'yMin', 'yMax', 'xLabel', 'yLabel', 'curves', 'points']);
+      expect(Object.keys(result.graphs[0])).toEqual(['title', 'xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax', 'xLabel', 'yLabel', 'curves', 'points', 'params']);
       expect(Object.keys(result.graphs[0].curves[0])).toEqual(['kind', 'expr', 'expr2', 'tMin', 'tMax', 'label', 'color', 'dashed']);
       expect(result.graphs[0].points[0]).toEqual({ x: 1, y: 2, label: '', color: 'ink' });
       expect(Object.keys(result.diagrams[0].items[0])).toEqual(['kind', 'x1', 'y1', 'x2', 'y2', 'text', 'color', 'dashed', 'filled']);
