@@ -17,6 +17,7 @@ export function loadEquationField(): Promise<boolean> {
       lib.MathfieldElement.fontsDirectory = null;
       lib.MathfieldElement.soundsDirectory = null;
       Field = lib.MathfieldElement;
+      tapToShift();
       return true;
     })
     .catch((err: unknown) => {
@@ -39,9 +40,47 @@ export function createEquationField(): MathfieldElement | null {
 /** Options that MathLive only takes once the field is in the document. */
 export function setUpEquationField(field: MathfieldElement, tex: string): void {
   field.inlineShortcuts = { ...field.inlineShortcuts, ...EQUATION_SHORTCUTS };
+  typedBraces(field);
   field.menuItems = [];
   field.setValue(tex, { silenceNotifications: true });
   field.position = field.lastOffset;
+}
+
+const bracesOf = new WeakMap<MathfieldElement, { open: number; last: string }>();
+
+/**
+ * Typing LaTeX such as x^{2}: the slot MathLive opens for ^ and _ already is the braces, and a { there would be
+ * a literal brace character. So a { straight after ^ or _ is skipped and its matching } steps out of the slot.
+ * (After a backslash MathLive is in LaTeX mode and takes everything as typed.)
+ */
+function typedBraces(field: MathfieldElement): void {
+  const known = bracesOf.get(field);
+  if (known) {
+    known.open = 0;
+    known.last = '';
+    return;
+  }
+  const state = { open: 0, last: '' };
+  bracesOf.set(field, state);
+  field.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || field.mode === 'latex') return;
+      const before = state.last;
+      state.last = e.key;
+      if (e.key === '{' && (before === '^' || before === '_')) {
+        state.open++;
+      } else if (e.key === '}' && state.open > 0) {
+        state.open--;
+        field.executeCommand('moveToNextChar');
+      } else {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
 }
 
 /** The field's LaTeX, after turning a half-typed \command into what it means. */
@@ -71,4 +110,49 @@ export function closeEquationKeyboard(): void {
   stopWatching();
   stopWatching = () => {};
   window.mathVirtualKeyboard?.hide();
+}
+
+interface ShiftState {
+  shiftPressCount: number;
+}
+
+let shiftInstalled = false;
+
+/**
+ * MathLive's Shift key only stays on while it is held (the browser's pointerleave and
+ * pointercancel at the end of a touch switch it off again). Here a tap turns it on for the
+ * next key, a second tap makes it stay (caps lock), a third turns it off.
+ */
+function tapToShift(): void {
+  if (shiftInstalled) return;
+  shiftInstalled = true;
+  const shiftKey = (target: EventTarget | null): Element | null =>
+    target instanceof Element ? target.closest('.ML__keyboard .shift') : null;
+  let pressed: number | null = null;
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!shiftKey(e.target)) return;
+      pressed = e.pointerId;
+      // Not MathLive's: it would also keep the focus in the field, which this does too.
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    },
+    true,
+  );
+  document.addEventListener(
+    'pointerup',
+    (e) => {
+      if (pressed !== e.pointerId) return;
+      pressed = null;
+      const keyboard = window.mathVirtualKeyboard as unknown as ShiftState;
+      if (!shiftKey(document.elementFromPoint(e.clientX, e.clientY))) return;
+      keyboard.shiftPressCount = (keyboard.shiftPressCount + 1) % 3;
+      e.preventDefault();
+    },
+    true,
+  );
+  document.addEventListener('pointercancel', (e) => {
+    if (pressed === e.pointerId) pressed = null;
+  }, true);
 }

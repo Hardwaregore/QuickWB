@@ -3574,8 +3574,13 @@ test('equation mode: int becomes an integral with slots, unused limits go, and L
   assert.equal(await last(), '$$\\int_0^1{x^2}dx$$');
 
   await open(500, 600);
+  await page.keyboard.type('x^{2}+1', { delay: 20 });
   await off();
-  assert.equal((await els(page)).length, 2, 'a box left empty goes');
+  assert.equal(await last(), '$$x^2+1$$', 'braces typed after ^ are not literal braces');
+
+  await open(500, 700);
+  await off();
+  assert.equal((await els(page)).length, 3, 'a box left empty goes');
 });
 
 test('LaTeX in text: typeset on the board, the source in the editor, kept over a reload', async ({ page }) => {

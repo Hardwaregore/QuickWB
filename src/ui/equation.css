@@ -44,3 +44,11 @@ math-field.equation-input::part(virtual-keyboard-toggle) {
 .text-editor math-field.equation-input.pending {
   opacity: 0 !important;
 }
+
+/* MathLive pins the glyph of Shift, Backspace and Return to a corner of the key: centre it. */
+.MLK__rows > .MLK__row :is(.shift, .action, .bottom):is(.left, .right, .bottom) {
+  align-items: center;
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
