@@ -7,6 +7,8 @@ import './home.css';
 import type { App, ToastKind } from '../app';
 import { mountStatus, type StatusView } from '../account/chrome';
 import type { LocalSaveStatus, Persistence } from '../io/persist';
+import { BOARD_NAME_MAX } from '../../server/protocol';
+import { openModal } from '../ui/dialogs';
 import { h } from '../ui/dom';
 import { iconButton } from '../ui/widgets';
 
@@ -14,13 +16,88 @@ export interface TopBar {
   /** Where the save status goes. */
   readonly status: HTMLElement;
   setName(name: string): void;
+  /** Clicking the name or the save status renames the board with `rename` (null: it cannot be renamed). */
+  onRename(rename: ((name: string) => Promise<void>) | null): void;
 }
 
 export function mountTopBar(app: App, root: HTMLElement): TopBar {
   const home = iconButton({ icon: 'boards', label: 'All boards', tipPos: 'bottom', className: 'qwb-home-btn', onClick: () => app.actions.goHome() });
   const name = h('span', { class: 'qwb-board-title', hidden: true });
   const status = h('div', { class: 'qwb-status-slot' });
-  const el = h('div', { class: 'qwb-topleft card' }, home, h('div', { class: 'qwb-board-status' }, name, status));
+  const rename = h('div', { class: 'qwb-board-status' }, name, status);
+  const el = h('div', { class: 'qwb-topleft card' }, home, rename);
+  let renamer: ((name: string) => Promise<void>) | null = null;
+  let current = '';
+  const ask = (): void => {
+    const apply = renamer;
+    if (!apply || document.querySelector('.qwb-rename-dialog')) return;
+    const input = h('input', {
+      type: 'text',
+      class: 'qwb-input',
+      name: 'quickwb-board-name',
+      'aria-label': 'Board name',
+      maxlength: String(BOARD_NAME_MAX),
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    input.value = current;
+    const error = h('p', { class: 'qwb-error', role: 'alert', hidden: true });
+    const note = status.querySelector<HTMLElement>('.qwb-status-btn')?.title ?? '';
+    const close = (): void => modal.close();
+    let busy = false;
+    const save = h('button', { type: 'submit', class: 'btn primary', text: 'Rename' });
+    const form = h(
+      'form',
+      { class: 'qwb-form', novalidate: true },
+      h('label', { class: 'qwb-label', text: 'Board name' }, input),
+      error,
+      note ? h('p', { class: 'qwb-note', text: note }) : null,
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: close }), save),
+    );
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const next = input.value.trim();
+      if (busy) return;
+      if (next === '' || next === current) return close();
+      busy = true;
+      save.disabled = true;
+      void apply(next).then(
+        () => {
+          setName(next);
+          close();
+        },
+        (err: unknown) => {
+          busy = false;
+          save.disabled = false;
+          error.textContent = err instanceof Error && err.message ? err.message : 'Could not rename the board.';
+          error.hidden = false;
+        },
+      );
+    });
+    const modal = openModal(root, {
+      title: 'Rename board',
+      className: 'qwb-rename-dialog',
+      onCancel: close,
+      build: (titleId) => [h('h2', { class: 'dialog-title', id: titleId, text: 'Rename board' }), form],
+    });
+    input.focus({ preventScroll: true });
+    input.select();
+  };
+  // A click anywhere beside the Home button; a status that needs attention keeps its own action.
+  rename.addEventListener('click', (e) => {
+    if (!renamer) return;
+    const problem = (e.target as Element).closest('.qwb-status')?.getAttribute('data-tone') === 'problem';
+    if (problem) return;
+    // Instead of the status button's own toast.
+    e.stopPropagation();
+    ask();
+  }, true);
+  rename.addEventListener('keydown', (e) => {
+    if (e.target === name && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      ask();
+    }
+  });
   // After the menu button in the tab order.
   const menu = root.querySelector('.menu-wrap');
   if (menu) menu.after(el);
@@ -34,13 +111,28 @@ export function mountTopBar(app: App, root: HTMLElement): TopBar {
     if (changed.has('mode')) sync();
   });
 
+  function setName(next: string): void {
+    current = next;
+    name.textContent = next;
+    name.title = renamer ? `${next} (click to rename)` : next;
+    name.hidden = next === '';
+    document.title = next ? `${next} · QuickWB` : 'QuickWB';
+  }
+
   return {
     status,
-    setName(next) {
-      name.textContent = next;
-      name.title = next;
-      name.hidden = next === '';
-      document.title = next ? `${next} · QuickWB` : 'QuickWB';
+    setName,
+    onRename(next) {
+      renamer = next;
+      rename.classList.toggle('renamable', next !== null);
+      if (next) {
+        name.setAttribute('role', 'button');
+        name.tabIndex = 0;
+      } else {
+        name.removeAttribute('role');
+        name.removeAttribute('tabindex');
+      }
+      setName(current);
     },
   };
 }

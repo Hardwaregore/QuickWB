@@ -1,8 +1,9 @@
 /* The math field of equation mode, over the element being edited (texteditor.ts sets font and colour). */
 .text-editor math-field.equation-input {
   position: absolute;
-  left: 0;
-  top: 0;
+  /* Room round the formula for limits, fractions and slots that stand out of its line; the offsets keep the formula where the text was. */
+  left: -0.25em;
+  top: -0.45em;
   display: inline-block;
   width: max-content;
   min-width: 2em;
@@ -14,7 +15,7 @@
   white-space: normal;
   pointer-events: auto;
   outline: 1px dashed var(--accent, #2f6fed);
-  outline-offset: 4px;
+  outline-offset: 2px;
   --caret-color: currentcolor;
   --selection-background-color: rgba(47, 111, 237, 0.25);
   --contains-highlight-background-color: transparent;
@@ -22,11 +23,13 @@
 
 math-field.equation-input::part(container) {
   min-height: 0;
-  padding: 0;
+  padding: 0.45em 0.25em;
+  overflow: visible;
 }
 
 math-field.equation-input::part(content) {
   padding: 0;
+  overflow: visible;
 }
 
 math-field.equation-input::part(menu-toggle),

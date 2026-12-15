@@ -22,6 +22,10 @@ export interface Actions {
   selectAll(): void;
   /** Lock the selected elements so they stay put while drawing on top of them. */
   lockSelection(): void;
+  /** Make the selected elements one unit (they are selected, moved and deleted together). */
+  groupSelection(): void;
+  /** Dissolve the groups of the selected elements. */
+  ungroupSelection(): void;
   /** Unlock a locked element (context menu). */
   unlockElement(id: string): void;
   /** Unlock every locked element and select them (main menu / context menu). */
@@ -69,7 +73,10 @@ export interface Actions {
   /** Cancel the solve in progress, if any. */
   cancelSolve(): void;
   /** Open the solve settings dialog (API key, model). */
+  /** The Solve settings (API key, model ...): the account page. */
   openSolveSettings(): void;
+  /** The account page. */
+  openAccount(): void;
 }
 
 export interface ToolsApi {

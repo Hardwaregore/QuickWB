@@ -21,19 +21,32 @@
 .solve-chip {
   grid-column: 2;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: min(440px, calc(100vw - 2 * var(--gap)));
+  min-width: 0;
+  padding: 10px;
+  border-radius: 16px;
+  pointer-events: auto;
+  animation: pop-in 0.14s var(--ease);
+}
+.solve-status-row {
+  display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   min-width: 0;
-  min-height: var(--bar);
-  padding: calc(var(--pad) - 1px) calc(var(--pad) - 1px) calc(var(--pad) - 1px) 14px;
-  border-radius: calc(var(--bar) / 2);
-  pointer-events: auto;
-  animation: pop-in 0.14s var(--ease);
+}
+.solve-chip:not(.has-status) > .solve-status-row {
+  display: none;
+}
+.solve-chip.working {
+  width: auto;
+  padding: 8px 10px 8px 14px;
 }
 .solve-text {
-  /* Two lines at most (long progress messages on phones); stays inside the pill's height. */
+  /* Two lines at most (long progress messages on phones). */
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -53,18 +66,49 @@
 }
 .solve-question-box {
   display: flex;
-  flex: 1 1 220px;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 8px;
   min-width: 0;
 }
+/* The field is an oval, the card around it a rounded rectangle. */
 .solve-chip .solve-question {
-  flex: 1 1 auto;
-  width: 220px;
-  border-radius: calc(var(--btn) / 2);
-  padding: 0 12px;
+  display: block;
+  width: 100%;
+  min-height: 56px;
+  max-height: 140px;
+  padding: 10px 16px;
+  border-radius: 28px;
+  line-height: 20px;
+  resize: none;
   user-select: text;
   -webkit-user-select: text;
+}
+.solve-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.solve-spacer {
+  flex: 1;
+}
+.solve-selection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 0 10px;
+}
+.solve-selection.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.solve-chip .solve-send {
+  width: var(--btn);
+  background: var(--ink);
+  color: var(--bg);
+}
+.solve-chip .solve-send:hover {
+  background: var(--ink);
+  opacity: 0.85;
 }
 .solve-sr {
   position: absolute;
@@ -131,21 +175,10 @@
   }
   .solve-chip {
     transform-origin: bottom center;
-    /* Room around the hint and the field when they stack; the radius is the field's plus the padding, so the corners nest. */
-    row-gap: 6px;
-    padding: 10px 8px 8px 14px;
-    border-radius: calc(var(--btn) / 2 + 8px);
   }
   /* Toasts would cover the chip (and the hint in it): stand above it. */
   #ui:has(> .solve-bar:not([hidden])) > .toasts {
-    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 2 * var(--btn) + 24px);
-  }
-  /* With a summary to show as well, the field takes a row of its own; its placeholder stands in for the hint. */
-  .solve-chip:not(.working):has(> .solve-thinking-toggle:not([hidden])) > .solve-text {
-    display: none;
-  }
-  .solve-chip:has(> .solve-thinking-toggle:not([hidden])) > .solve-question-box:not([hidden]) {
-    flex-basis: 100%;
+    bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 2 * var(--btn) + 110px);
   }
 }
 

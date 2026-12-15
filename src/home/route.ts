@@ -11,15 +11,17 @@
  */
 import type { ThemeName } from '../core/types';
 
-export type Route = { readonly view: 'home' } | { readonly view: 'board'; readonly id: string | null };
+export type Route = { readonly view: 'home' } | { readonly view: 'account' } | { readonly view: 'board'; readonly id: string | null };
 
 export const VIEW_KEY = 'quickwb.view';
 export const HOME: Route = { view: 'home' };
+export const ACCOUNT: Route = { view: 'account' };
 
 const BOARD_ID = /^[A-Za-z0-9_-]{1,200}$/;
 
 export function parseHash(hash: string): Route | null {
   if (hash === '#home') return HOME;
+  if (hash === '#account') return ACCOUNT;
   if (hash === '#board') return { view: 'board', id: null };
   const id = hash.startsWith('#board/') ? hash.slice('#board/'.length) : '';
   return BOARD_ID.test(id) ? { view: 'board', id } : null;
@@ -27,6 +29,7 @@ export function parseHash(hash: string): Route | null {
 
 export function hashFor(route: Route): string {
   if (route.view === 'home') return '#home';
+  if (route.view === 'account') return '#account';
   return route.id !== null && BOARD_ID.test(route.id) ? `#board/${route.id}` : '#board';
 }
 
@@ -94,7 +97,8 @@ export function currentStartRoute(): Route {
 }
 
 export function rememberView(route: Route, theme: ThemeName): void {
-  const text = JSON.stringify(route.view === 'home' ? { view: 'home', theme } : { view: 'board', id: route.id ?? undefined, theme });
+  // The account page is not a place to come back to by itself: the site then opens on the home page.
+  const text = JSON.stringify(route.view === 'board' ? { view: 'board', id: route.id ?? undefined, theme } : { view: 'home', theme });
   for (const storage of [() => globalThis.sessionStorage, () => globalThis.localStorage]) {
     try {
       storage()?.setItem(VIEW_KEY, text);

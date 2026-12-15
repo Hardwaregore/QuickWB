@@ -293,10 +293,18 @@ export class Store {
   // ---------------------------------------------------------- UI state
   /** Outside the select tool only the element being edited can be selected (see the selection invariant). */
   setSelection(ids: Iterable<string>): void {
-    const next = this.allowedSelection(new Set(ids));
+    const next = this.allowedSelection(this.withGroups(new Set(ids)));
     if (sameSet(next, this._selection)) return;
     this._selection = next;
     this.emit(['selection']);
+  }
+  /** `ids` plus every element that is grouped with one of them (a group is selected as a whole). */
+  private withGroups(ids: Set<string>): Set<string> {
+    const groups = new Set<string>();
+    for (const el of this._elements) if (el.group !== undefined && ids.has(el.id)) groups.add(el.group);
+    if (groups.size === 0) return ids;
+    for (const el of this._elements) if (el.group !== undefined && groups.has(el.group) && !el.locked) ids.add(el.id);
+    return ids;
   }
   /** Zoom is clamped with clampZoom; non-finite x/y are rejected (camera unchanged). */
   setCamera(camera: Camera): void {

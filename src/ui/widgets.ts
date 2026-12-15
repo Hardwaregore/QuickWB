@@ -223,8 +223,9 @@ export function openMenu(opts: OpenMenuOpts): MenuHandle {
       },
       entry.icon ? icon(entry.icon, 18) : h('span', { class: 'menu-icon-spacer' }),
       h('span', { class: 'menu-label', text: entry.label }),
-      keys ? h('span', { class: 'menu-kbd', text: formatKeys(keys) }) : null,
+      // The mark before the keys: the keys of every row then end at the same edge.
       entry.checked === undefined ? null : h('span', { class: 'menu-check', 'aria-hidden': 'true' }, entry.checked ? icon('check', 16) : null),
+      keys ? h('span', { class: 'menu-kbd', text: formatKeys(keys) }) : null,
     );
     item.addEventListener('click', () => {
       if (entry.disabled) return;

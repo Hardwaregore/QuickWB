@@ -16,6 +16,7 @@
  */
 import type { App } from '../app';
 import type { ToolId } from '../core/types';
+import { SOLVE_AVAILABILITY_EVENT, solveAvailable } from '../solve/settings';
 import { h } from './dom';
 import { mountEmptyHint } from './emptyhint';
 import { icon, type IconName } from './icons';
@@ -53,6 +54,15 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     });
     btn.setAttribute('aria-pressed', 'false');
     toolButtons.set(tool, btn);
+    if (tool === 'solve') {
+      // Not `disabled`: pressing it says why.
+      const refresh = (): void => {
+        if (solveAvailable()) btn.removeAttribute('aria-disabled');
+        else btn.setAttribute('aria-disabled', 'true');
+      };
+      refresh();
+      window.addEventListener(SOLVE_AVAILABILITY_EVENT, refresh);
+    }
     return btn;
   };
 

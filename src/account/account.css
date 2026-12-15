@@ -297,3 +297,36 @@ input.qwb-hidden {
   color: var(--ink-2);
   font-size: 12px;
 }
+
+/* ---------- the account page ---------- */
+
+.qwb-account-inner {
+  max-width: 680px;
+}
+.qwb-acct-section {
+  margin-bottom: 16px;
+  padding: 4px 20px 20px;
+}
+.qwb-acct-section .qwb-form {
+  margin-top: 8px;
+}
+.qwb-acct-section .qwb-section {
+  margin: 12px 0 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.qwb-back {
+  display: inline-block;
+  margin: 0 0 6px -4px;
+  padding: 2px 4px;
+  font-size: 14px;
+}
+.qwb-saved {
+  margin-right: auto;
+  align-self: center;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.qwb-saved.problem {
+  color: var(--danger);
+}

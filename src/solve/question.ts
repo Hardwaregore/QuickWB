@@ -4,12 +4,27 @@
  * over, and Enter in the field asks it on its own. Pure; no DOM.
  */
 import type { App } from '../app';
+import type { Rect } from '../core/types';
 import { QUESTION_MAX_CHARS } from './types';
 
 let draft = '';
 let armed = '';
 const listeners = new Set<() => void>();
 const askers = new WeakMap<App, (question: string) => void>();
+
+/** The area chosen for the next question (world units), or null: then the question is about what is in view. */
+let selection: Rect | null = null;
+
+export function pendingSelection(): Rect | null {
+  return selection;
+}
+
+export function setPendingSelection(rect: Rect | null): void {
+  const same = rect === selection || (rect !== null && selection !== null && rect.x === selection.x && rect.y === selection.y && rect.w === selection.w && rect.h === selection.h);
+  if (same) return;
+  selection = rect;
+  for (const listener of [...listeners]) listener();
+}
 
 export function questionDraft(): string {
   return draft;

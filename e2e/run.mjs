@@ -2261,7 +2261,7 @@ test('import frames the group clear of the toolbar and the style panel', async (
 
 const CLAUDE_API = 'https://api.anthropic.com/';
 const SOLVE_KEY = 'sk-ant-api03-quickwb-e2e-0123456789abcdefghijklmnopqrstuvwxyz-AA';
-const SOLVE_HINT = 'Drag over a question to solve it';
+const SOLVE_NEEDS_ACCOUNT = 'Solve needs an account: sign in to use it.';
 
 const curve = (kind, expr, over = {}) => ({ kind, expr, expr2: '', tMin: 0, tMax: 0, label: '', color: 'blue', dashed: false, ...over });
 const item = (kind, x1, y1, x2, y2, over = {}) => ({ kind, x1, y1, x2, y2, text: '', color: 'ink', dashed: false, filled: false, ...over });
@@ -2420,15 +2420,27 @@ async function mockClaude(page, reply = { result: LINEAR_ANSWER }) {
 /** The API key a request carried, whichever of the API's two auth headers the SDK used. */
 const sentKey = (req) => req.headers['x-api-key'] ?? (req.headers.authorization ?? '').replace(/^Bearer /, '');
 
-/** Store an API key the way the settings dialog does, for tests that are not about the dialog. */
-const giveKey = (page, apiKey = SOLVE_KEY) =>
-  page.evaluate((v) => localStorage.setItem('quickwb.solve', JSON.stringify({ apiKey: v, model: 'claude-opus-5-5' })), apiKey);
+/**
+ * Stand in for an account: Solve is only available once the account's settings were attached, and
+ * the key then lives in memory (and with the writer) only. Writes are recorded in window.__solveWrites.
+ * Needed again after every reload of the page.
+ */
+const giveKey = (page, apiKey = SOLVE_KEY, extra = {}) =>
+  page.evaluate(
+    async ([key, extra]) => {
+      const m = await import('/src/solve/settings.ts');
+      window.__solveWrites = [];
+      m.useAccountSettings({ apiKey: key, model: 'claude-opus-5-5', ...extra }, (s) => window.__solveWrites.push(s));
+    },
+    [apiKey, extra],
+  );
 
 const solveState = (page) => page.evaluate(() => window.__quickwb.store.solve);
 const waitSolveIdle = (page) => page.waitForFunction(() => window.__quickwb.store.solve === null);
 const waitSolveWorking = (page) => page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'working');
 const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor();
-const settingsDialog = (page) => page.getByRole('dialog', { name: 'Solve settings' });
+const quickSettings = (page) => page.getByRole('dialog', { name: 'Quick settings' });
+const solveQuestion = (page) => page.locator('.solve-chip textarea.solve-question');
 
 /** Type a text element with the text tool; returns it. */
 async function typeText(page, x, y, text) {
@@ -2455,24 +2467,28 @@ async function boundsOf(page, ids) {
 
 const rectsTouch = (a, b) => a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
 
-/** Pick the solve tool and drag a highlight around the given elements (`pad` screen px of air). Returns the highlight in world units. */
-async function solveOver(page, ids, pad = 14) {
+/**
+ * Pick the solve tool and drag a highlight around the given elements (`pad` screen px of air). With the
+ * question field empty the area is only held as the selection: `send` (default) then presses Enter in the
+ * field to ask about it. Returns the highlight in world units.
+ */
+async function solveOver(page, ids, pad = 14, { send = true } = {}) {
   const b = await boundsOf(page, ids);
   const c = await cam(page);
   const a = await toScreen(page, b.x, b.y);
   const z = await toScreen(page, b.x + b.w, b.y + b.h);
+  // A field that still has the focus would take the S.
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
   await useTool(page, 's', 'solve');
   await drag(page, a.x - pad, a.y - pad, z.x + pad, z.y + pad);
+  if (send) await sendSelection(page);
   return { x: b.x - pad / c.z, y: b.y - pad / c.z, w: b.w + (2 * pad) / c.z, h: b.h + (2 * pad) / c.z };
 }
 
-/** Enter `apiKey` in the open settings dialog and save. */
-async function saveKey(page, apiKey = SOLVE_KEY) {
-  const dlg = settingsDialog(page);
-  await dlg.waitFor();
-  await dlg.getByLabel('Claude API key').fill(apiKey);
-  await dlg.getByRole('button', { name: 'Save' }).click();
-  await dlg.waitFor({ state: 'detached' });
+/** The dragged area is held as the selection ('ready'), the field has the focus; Enter asks. */
+async function sendSelection(page) {
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await solveQuestion(page).press('Enter');
 }
 
 /** The screen px sizes the layout draws a graph with. */
@@ -2508,8 +2524,37 @@ function expectHttpErrors(errors, statuses) {
   }
 }
 
-test('solve tool: the toolbar button and S activate it, the hint chip shows, Escape returns to select', async ({ page }) => {
+test('solve needs an account: signed out the button is disabled, S and the menu say so, and the tool stays', async ({ page }) => {
   const api = await mockClaude(page);
+  const button = page.locator('.toolbar button[aria-label="Solve"]');
+  assert.equal(await button.getAttribute('aria-disabled'), 'true', 'the toolbar button is disabled');
+  // Playwright does not click what is aria-disabled: force it, as a finger would.
+  await button.click({ force: true });
+  await toast(page, SOLVE_NEEDS_ACCOUNT);
+  assert.equal(await page.locator('.toast.error', { hasText: SOLVE_NEEDS_ACCOUNT }).count(), 1, 'an error toast');
+  assert.equal(await tool(page), 'select');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await key(page, 's');
+  await toast(page, SOLVE_NEEDS_ACCOUNT);
+  assert.equal(await tool(page), 'select');
+  assert.equal(await page.locator('.solve-bar').isVisible(), false, 'no solve chip');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await menu(page, 'Solve settings');
+  await toast(page, SOLVE_NEEDS_ACCOUNT);
+  assert.ok((await page.evaluate(() => location.hash)).startsWith('#board'), 'the menu stays on the board');
+  assert.equal(await page.evaluate(() => localStorage.getItem('quickwb.solve')), null, 'nothing is kept in this browser');
+
+  // With an account's settings the same button is live.
+  await giveKey(page);
+  await page.waitForFunction(() => !document.querySelector('.toolbar button[aria-label="Solve"]').hasAttribute('aria-disabled'));
+  await key(page, 's');
+  await page.waitForFunction(() => window.__quickwb.store.tool === 'solve');
+  assert.equal(api.requests.length, 0);
+});
+
+test('solve tool: the toolbar button and S activate it, the question chip shows, Escape returns to select', async ({ page }) => {
+  const api = await mockClaude(page);
+  await giveKey(page);
   const bar = page.locator('.solve-bar');
   const chip = page.locator('.solve-chip');
   assert.equal(await bar.isVisible(), false, 'no chip with the select tool');
@@ -2519,7 +2564,14 @@ test('solve tool: the toolbar button and S activate it, the hint chip shows, Esc
   assert.equal(await page.locator('.toolbar button[aria-label="Solve"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('.toolbar [aria-pressed="true"]:not(.lock-btn)').count(), 1, 'one active button');
   await chip.waitFor({ state: 'visible' });
-  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+  // No hint text: the field, the selection button, the quick settings and Send.
+  assert.equal(await chip.locator('.solve-text').isVisible(), false, 'the progress text is for working only');
+  const field = solveQuestion(page);
+  assert.equal(await field.getAttribute('placeholder'), 'Ask a question');
+  assert.equal(await chip.locator('button.solve-selection').textContent(), 'Add selection');
+  assert.ok(await chip.getByRole('button', { name: 'Quick settings' }).isVisible());
+  assert.ok(await chip.getByRole('button', { name: 'Send' }).isVisible());
+  assert.equal(await chip.getByRole('button', { name: 'Ask', exact: true }).count(), 0, 'no Ask button any more');
   assert.equal(await chip.getByRole('button', { name: 'Cancel' }).isVisible(), false, 'nothing to cancel');
   // Below the toolbar, inside the window.
   const cb = await chip.boundingBox();
@@ -2533,17 +2585,38 @@ test('solve tool: the toolbar button and S activate it, the hint chip shows, Esc
 
   await useTool(page, 's', 'solve');
   await chip.waitFor({ state: 'visible' });
-  // The chip's button opens the settings; Escape there closes the dialog, not the tool.
-  await chip.getByRole('button', { name: 'Solve settings' }).click();
-  const dlg = settingsDialog(page);
+  // Enter and Send with nothing typed and nothing selected say what is missing.
+  await field.click();
+  await field.press('Enter');
+  await toast(page, 'Type a question, or drag over the board to add a selection.');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await chip.getByRole('button', { name: 'Send' }).click();
+  await toast(page, 'Type a question, or drag over the board to add a selection.');
+  // Shift+Enter is a new line, not a question.
+  await field.click();
+  await field.type('first');
+  await field.press('Shift+Enter');
+  await field.type('second');
+  assert.equal(await field.inputValue(), 'first\nsecond');
+  assert.equal(api.requests.length, 0, 'nothing asked yet');
+  await field.fill('');
+  await field.blur();
+  // The chip's button opens the quick settings: only the three switches; Escape there closes the dialog, not the tool.
+  await chip.getByRole('button', { name: 'Quick settings' }).click();
+  const dlg = quickSettings(page);
   await dlg.waitFor();
-  assert.equal(await dlg.getByLabel('Claude API key').getAttribute('type'), 'password');
+  for (const name of ['Show work', 'Include graphs and diagrams', 'Show thinking']) assert.ok(await dlg.getByLabel(name).isChecked(), `${name} is on`);
+  assert.equal(await dlg.getByLabel('Claude API key').count(), 0, 'the key is on the account page');
+  assert.equal(await dlg.getByLabel('Effort').count(), 0);
+  await dlg.getByRole('button', { name: 'Solve settings of your account' }).waitFor();
+  // (The dialog does not take the focus by itself, so Escape needs it moved in first.)
+  await dlg.focus();
   await key(page, 'Escape');
   await dlg.waitFor({ state: 'detached' });
   assert.equal(await tool(page), 'solve');
-  // A tap is not a highlight.
+  // A tap is not a selection.
   await page.mouse.click(700, 500);
-  await toast(page, 'Drag over a question to solve it.');
+  await toast(page, 'Drag over the board to select an area.');
   assert.equal(await solveState(page), null);
   assert.equal(await tool(page), 'solve');
   // The shortcut is in the help dialog.
@@ -2558,45 +2631,104 @@ test('solve tool: the toolbar button and S activate it, the hint chip shows, Esc
   assert.equal(api.requests.length, 0);
 });
 
-test('solve without a key opens the settings dialog; cancelling clears the highlight and sends nothing', async ({ page }) => {
+test('solve selection: dragging over the board with an empty question keeps the area for Enter; Escape and the x drop it', async ({ page }) => {
   const api = await mockClaude(page);
+  await giveKey(page);
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
-  const dlg = settingsDialog(page);
-  const highlight = async () => {
-    const region = await solveOver(page, [q.id]);
-    await dlg.waitFor();
-    // The highlight stays behind the dialog while it asks for the key.
-    const s = await solveState(page);
-    assert.equal(s.phase, 'selecting');
-    approx(s.rect.x, region.x, 1, 'highlight x');
-    approx(s.rect.w, region.w, 2, 'highlight w');
-  };
-
-  await highlight();
-  await dlg.getByRole('button', { name: 'Cancel' }).click();
-  await dlg.waitFor({ state: 'detached' });
-  await waitSolveIdle(page);
-
-  await highlight();
+  const region = await solveOver(page, [q.id], 14, { send: false });
+  // Held, not sent: the tool stays, the field has the focus.
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  const s = await solveState(page);
+  approx(s.rect.x, region.x, 1, 'selection x');
+  approx(s.rect.w, region.w, 2, 'selection w');
+  assert.equal(await tool(page), 'solve');
+  await page.waitForFunction(() => document.activeElement?.classList.contains('solve-question'));
+  const chip = page.locator('.solve-chip');
+  assert.equal(await chip.locator('button.solve-selection').textContent(), 'Selection', 'the held selection is shown');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(api.requests.length, 0, 'nothing is sent by the drag');
+  // Escape drops the selection (the field is empty), the x does the same.
   await key(page, 'Escape');
-  await dlg.waitFor({ state: 'detached' });
+  await waitSolveIdle(page);
+  assert.equal(await tool(page), 'solve', 'the tool stays');
+  assert.equal(await chip.locator('button.solve-selection').textContent(), 'Add selection');
+  await solveOver(page, [q.id], 14, { send: false });
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await chip.locator('button.solve-selection').click();
+  await waitSolveIdle(page);
+  assert.equal(await chip.locator('button.solve-selection').textContent(), 'Add selection');
+
+  // Enter asks about the selection, a question typed with it goes along.
+  await solveOver(page, [q.id], 14, { send: false });
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await solveQuestion(page).fill('what is x?');
+  await solveQuestion(page).press('Enter');
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.equal(api.requests.length, 1);
+  const { content } = api.requests[0].body.messages[0];
+  assert.equal(content[0].type, 'image', 'the selection is pictured');
+  assert.ok(content.at(-1).text.includes('what is x?'), 'the question goes along');
+  assert.equal(await tool(page), 'select');
+
+  // Typed first, then dragged: released, it is asked at once.
+  await useTool(page, 's', 'solve');
+  await solveQuestion(page).fill('and now?');
+  const b = await boundsOf(page, [q.id]);
+  const from = await toScreen(page, b.x, b.y);
+  const to = await toScreen(page, b.x + b.w, b.y + b.h);
+  await drag(page, from.x - 14, from.y - 14, to.x + 14, to.y + 14);
+  await until(() => api.requests.length === 2);
+  assert.ok(api.requests[1].body.messages[0].content.at(-1).text.includes('and now?'));
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.equal(await tool(page), 'select', 'handed back as before');
+});
+
+test('solve without a key: the toast points to the account settings, no dialog, the highlight is cleared and nothing is sent', async ({ page }) => {
+  const api = await mockClaude(page);
+  await giveKey(page, '');
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  const noKey = 'Add your Claude API key in the Solve settings of your account.';
+
+  // A selection sent with Enter.
+  const region = await solveOver(page, [q.id], 14, { send: false });
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  const s = await solveState(page);
+  approx(s.rect.x, region.x, 1, 'highlight x');
+  await sendSelection(page);
+  await page.locator('.toast.error', { hasText: noKey }).waitFor();
+  await waitSolveIdle(page);
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no dialog asks for the key');
+
+  // A typed question with the dragged area (sent on release).
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await useTool(page, 's', 'solve');
+  await solveQuestion(page).fill('what is x?');
+  const b = await boundsOf(page, [q.id]);
+  const from = await toScreen(page, b.x, b.y);
+  const to = await toScreen(page, b.x + b.w, b.y + b.h);
+  await drag(page, from.x - 14, from.y - 14, to.x + 14, to.y + 14);
+  await page.locator('.toast.error', { hasText: noKey }).waitFor();
   await waitSolveIdle(page);
 
-  // Saved, but still without a key: told once, not asked again.
-  await highlight();
-  await dlg.getByRole('button', { name: 'Save' }).click();
-  await dlg.waitFor({ state: 'detached' });
-  await toast(page, 'Add your Claude API key in Solve settings.');
+  // A question about the view.
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+  await useTool(page, 's', 'solve');
+  await solveQuestion(page).fill('what is on the board?');
+  await solveQuestion(page).press('Enter');
+  await page.locator('.toast.error', { hasText: noKey }).waitFor();
   await waitSolveIdle(page);
-  assert.equal(await dlg.count(), 0, 'the dialog is not reopened');
+  assert.equal(await page.getByRole('dialog').count(), 0, 'still no dialog');
 
   assert.equal(api.requests.length, 0, 'nothing was sent');
   assert.deepEqual(await els(page), [q], 'the board is untouched');
   assert.equal(await page.evaluate(() => window.__quickwb.store.canRedo), false);
 });
 
-test('solve happy path: one request, the answer lands beside the question as one undo step, the key stays in this browser', async ({ page }) => {
+test('solve happy path: one request, the answer lands beside the question as one undo step, the key stays out of the board and the browser', async ({ page }) => {
   const api = await mockClaude(page);
+  await giveKey(page);
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
   await useTool(page, 'p', 'pen');
   await stroke(page, wave(520, 380, 180, 8));
@@ -2606,7 +2738,6 @@ test('solve happy path: one request, the answer lands beside the question as one
   const ids = question.map((e) => e.id);
 
   const region = await solveOver(page, ids);
-  await saveKey(page);
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
 
@@ -2616,7 +2747,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   const url = new URL(req.url);
   assert.equal(req.method, 'POST');
   assert.equal(url.origin + url.pathname, 'https://api.anthropic.com/v1/messages');
-  assert.equal(sentKey(req), SOLVE_KEY, 'the entered key authenticates the request');
+  assert.equal(sentKey(req), SOLVE_KEY, 'the account key authenticates the request');
   assert.ok(req.headers['anthropic-version'], 'anthropic-version header');
   assert.ok(req.headers['anthropic-beta'].includes('server-side-fallback-2026-07-01'), `beta header: ${req.headers['anthropic-beta']}`);
   assert.equal(req.headers['anthropic-dangerous-direct-browser-access'], 'true');
@@ -2686,9 +2817,9 @@ test('solve happy path: one request, the answer lands beside the question as one
   await waitCount(page, after.length);
   assert.deepEqual(await els(page), after, 'redo restores it');
 
-  // ---- the key lives in localStorage only
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('quickwb.solve') ?? 'null'));
-  assert.deepEqual(await stored(), { apiKey: SOLVE_KEY, model: 'claude-opus-5-5' });
+  // ---- the key lives in the account's settings (memory) only
+  assert.equal(await page.evaluate(() => localStorage.getItem('quickwb.solve')), null, 'the key is not written to this browser');
+  assert.deepEqual(await page.evaluate(() => window.__solveWrites), [], 'and nothing was written to the account either');
   await until(async () => (await savedBoard(page))?.document.elements.length === after.length);
   assert.ok(!JSON.stringify(await savedBoard(page)).includes(SOLVE_KEY), 'the key is not in the autosaved board');
   const saved = await download(page, () => menu(page, 'Save to file'));
@@ -2696,21 +2827,17 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.ok(fileText.includes('"app":"quickwb"') && fileText.includes('Answer: x = 4'), 'the .qwb holds the board');
   assert.ok(!fileText.includes(SOLVE_KEY) && !fileText.includes('sk-ant'), 'the key is not in the .qwb file');
 
+  // A page that is not in an account has no key, and no Solve: nothing outlives the reload.
   await reload(page);
-  assert.deepEqual(await stored(), { apiKey: SOLVE_KEY, model: 'claude-opus-5-5' }, 'the key survives a reload');
+  assert.equal(await page.evaluate(() => localStorage.getItem('quickwb.solve')), null);
+  assert.equal(await page.locator('.toolbar button[aria-label="Solve"]').getAttribute('aria-disabled'), 'true');
   assert.deepEqual(await els(page), after);
-  await menu(page, 'Solve settings');
-  const dlg = settingsDialog(page);
-  await dlg.waitFor();
-  assert.equal(await dlg.getByLabel('Claude API key').inputValue(), SOLVE_KEY);
-  assert.match(await dlg.textContent(), /Saved in this browser: sk-ant-…z-AA/);
-  await key(page, 'Escape');
-  await dlg.waitFor({ state: 'detached' });
-  // With a stored key the next solve goes straight out.
+  // With the account's settings again the next solve goes straight out.
+  await giveKey(page);
   await solveOver(page, ids);
   await until(() => api.requests.length === 2);
   await toast(page, 'Solved.');
-  assert.equal(await dlg.count(), 0, 'no dialog this time');
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no dialog this time');
   assert.equal(sentKey(api.requests[1]), SOLVE_KEY);
   assert.equal(await count(page), after.length + 3);
 });
@@ -2829,6 +2956,13 @@ test('solve result with a graph and a diagram becomes an interactive graph eleme
   api.reply = {
     result: { ...GRAPH_ANSWER, diagrams: [], graphs: [{ ...GRAPH_ANSWER.graphs[0], curves: [curve('function', 'x^2 - 4'), curve('function', 'foo(x) +', { label: 'y = foo(x)' })] }] },
   };
+  // The first answer scrolled the question under the chip: bring it down, where a drag can start.
+  await page.evaluate((id) => {
+    const { store } = window.__quickwb;
+    const e = store.elements.find((x) => x.id === id);
+    const { z } = store.camera;
+    store.setCamera({ x: e.x - 300 / z, y: e.y - 450 / z, z });
+  }, q.id);
   await solveOver(page, [q.id]);
   await toast(page, 'Could not graph "y = foo(x)"');
   await waitSolveIdle(page);
@@ -2854,7 +2988,8 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   await page.locator('.solve-text', { hasText: 'Sending…' }).waitFor();
   assert.ok(await cancel.isVisible(), 'Cancel is offered');
   assert.ok(await chip.locator('.solve-spinner').isVisible(), 'spinner');
-  assert.equal(await chip.getByRole('button', { name: 'Solve settings' }).isVisible(), false);
+  assert.equal(await chip.getByRole('button', { name: 'Quick settings' }).isVisible(), false, 'no question field while solving');
+  assert.equal(await solveQuestion(page).isVisible(), false);
   assert.equal(await page.locator('.solve-live').textContent(), 'Sending…', 'announced to screen readers');
   // The highlight stays on the board while the answer is worked out: a yellow wash over the region.
   const s = await solveState(page);
@@ -2876,8 +3011,9 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   await waitSolveIdle(page);
   await until(() => api.failed.length === 1);
   assert.match(api.failed[0], /ABORTED/i, 'the request was aborted');
-  // Back to the hint (the solve tool is still active).
-  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+  // Back to the question field (the solve tool is still active).
+  assert.ok(await solveQuestion(page).isVisible());
+  assert.equal(await chip.locator('.solve-text').isVisible(), false);
   assert.equal(await cancel.isVisible(), false);
   release();
   await new Promise((r) => setTimeout(r, 300));
@@ -2930,10 +3066,11 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   await waitCount(page, 5);
   assert.equal(await tool(page), 'solve', 'the kept solve tool stays');
   assert.deepEqual(await selection(page), []);
-  assert.equal(await chip.locator('.solve-text').textContent(), SOLVE_HINT);
+  assert.ok(await solveQuestion(page).isVisible(), 'ready for the next question');
+  assert.equal(await chip.locator('.solve-text').isVisible(), false);
 });
 
-test('solve errors: a rejected key reopens the settings; rate limit, server error, refusal and unusable answers give an error toast', async ({ page, errors }) => {
+test('solve errors: a rejected key only gives its toast; rate limit, server error, refusal and unusable answers give an error toast', async ({ page, errors }) => {
   const api = await mockClaude(page);
   await giveKey(page);
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
@@ -2952,16 +3089,12 @@ test('solve errors: a rejected key reopens the settings; rate limit, server erro
     return api.requests.length - sent;
   };
 
-  // 401: told, and offered the settings with the stored key to correct.
+  // 401: told, nothing opens (the key is kept in the account settings).
   assert.equal(
     await attempt({ status: 401, type: 'authentication_error', message: 'invalid x-api-key' }, 'The API key was rejected. Check it in Solve settings.'),
     1,
   );
-  const dlg = settingsDialog(page);
-  await dlg.waitFor();
-  assert.equal(await dlg.getByLabel('Claude API key').inputValue(), SOLVE_KEY);
-  await dlg.getByRole('button', { name: 'Cancel' }).click();
-  await dlg.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog').count(), 0, 'a rejected key reopens no dialog');
   assert.equal(api.requests.length, 1, 'the solve is not retried by itself');
 
   // 429: the SDK retries twice before giving up.
@@ -2988,7 +3121,7 @@ test('solve errors: a rejected key reopens the settings; rate limit, server erro
     ),
     1,
   );
-  assert.equal(await dlg.count(), 0, 'only a rejected key opens the settings');
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no error opens a dialog');
 
   assert.equal(await attempt({ text: '', stopReason: 'refusal' }, 'The model declined to answer this one.'), 1);
   assert.equal(await attempt({ text: '{"problem": "Solve 2x + 3', stopReason: 'max_tokens' }, 'The answer was too long and got cut off.'), 1);
@@ -3014,21 +3147,28 @@ test('solve over an empty area: the "Nothing to solve there" toast and no reques
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
   await useTool(page, 's', 'solve');
   await drag(page, 800, 500, 1100, 700);
+  // Held as the selection until asked about.
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await sendSelection(page);
   await toast(page, 'Nothing to solve there. Write or draw a question, then drag over it.');
   await waitSolveIdle(page);
   assert.equal(api.requests.length, 0, 'nothing was sent');
   assert.deepEqual(await els(page), [q]);
-  assert.equal(await settingsDialog(page).count(), 0);
+  assert.equal(await page.getByRole('dialog').count(), 0);
   // Without a key the answer is the same: there is nothing to ask the key for.
-  await page.evaluate(() => localStorage.removeItem('quickwb.solve'));
+  await giveKey(page, '');
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
   await useTool(page, 's', 'solve');
   await drag(page, 800, 500, 1100, 700);
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  await sendSelection(page);
+  await toast(page, 'Nothing to solve there.');
   await waitSolveIdle(page);
-  assert.equal(await settingsDialog(page).count(), 0, 'no settings dialog for an empty highlight');
+  assert.equal(await page.locator('.toast.error').count(), 0, 'no key error for an empty highlight');
   assert.equal(api.requests.length, 0);
 });
 
-test('solve selection from the context menu sends the bounds of the selection', async ({ page }) => {
+test('solve selection from the context menu holds the bounds of the selection; Enter sends them', async ({ page }) => {
   const api = await mockClaude(page);
   await giveKey(page);
   await typeText(page, 560, 300, 'area of this rectangle?');
@@ -3046,14 +3186,25 @@ test('solve selection from the context menu sends the bounds of the selection', 
   const cm = page.getByRole('menu');
   await cm.waitFor();
   await cm.getByRole('menuitem', { name: 'Solve selection' }).click();
-  await waitSolveWorking(page);
+  // The solve tool holds the selection, nothing is sent until Enter / Send.
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  assert.equal(await tool(page), 'solve');
+  await page.waitForFunction(() => document.activeElement?.classList.contains('solve-question'));
+  assert.equal(await page.locator('.solve-chip button.solve-selection').textContent(), 'Selection');
   // The highlight is the selection's box with a little air (4 % of its longer side).
   const pad = Math.max(box.w, box.h) * 0.04;
+  const held = await solveState(page);
+  approx(held.rect.x, box.x - pad, 0.5, 'region x');
+  approx(held.rect.y, box.y - pad, 0.5, 'region y');
+  approx(held.rect.w, box.w + 2 * pad, 0.5, 'region w');
+  approx(held.rect.h, box.h + 2 * pad, 0.5, 'region h');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(api.requests.length, 0, 'not sent by choosing the entry');
+  await page.locator('.solve-chip').getByRole('button', { name: 'Send' }).click();
+  await waitSolveWorking(page);
   const s = await solveState(page);
-  approx(s.rect.x, box.x - pad, 0.5, 'region x');
-  approx(s.rect.y, box.y - pad, 0.5, 'region y');
-  approx(s.rect.w, box.w + 2 * pad, 0.5, 'region w');
-  approx(s.rect.h, box.h + 2 * pad, 0.5, 'region h');
+  approx(s.rect.x, held.rect.x, 0.01, 'the same region is sent');
+  approx(s.rect.h, held.rect.h, 0.01, 'the same region is sent');
   await until(() => api.requests.length === 1);
   const [req] = api.requests;
   const size = pngSize(sentImage(req));
@@ -3080,6 +3231,7 @@ test('solve selection from the context menu sends the bounds of the selection', 
 
 test('solve on a phone: the tool is reachable, the chip and the dialog fit, the answer is brought into view', async ({ page }) => {
   const api = await mockClaude(page);
+  await giveKey(page);
   const inViewport = (b) => b.x >= 0 && b.y >= 0 && b.x + b.width <= MOBILE.width + 0.5 && b.y + b.height <= MOBILE.height + 0.5;
   const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
   const toolbar = page.locator('.toolbar');
@@ -3117,25 +3269,36 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   const chip = page.locator('.solve-chip');
   await chip.waitFor({ state: 'visible' });
   const hint = await chip.boundingBox();
-  assert.ok(inViewport(hint), `hint chip inside the viewport: ${JSON.stringify(hint)}`);
-  assert.ok(hint.y + hint.height <= bar.y, 'hint chip above the toolbar');
+  assert.ok(inViewport(hint), `question chip inside the viewport: ${JSON.stringify(hint)}`);
+  assert.ok(hint.y + hint.height <= bar.y, 'question chip above the toolbar');
   for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.export-btn']) {
     const other = page.locator(sel).first();
-    if (await other.isVisible()) assert.ok(apart(hint, await other.boundingBox()), `hint chip clear of ${sel}`);
+    if (await other.isVisible()) assert.ok(apart(hint, await other.boundingBox()), `question chip clear of ${sel}`);
   }
-
-  const release = api.hold();
-  // From right of the Home / save-status card, which covers the left edge up there.
-  await swipe(80, 170, 310, 260);
-  const dlg = settingsDialog(page);
+  for (const sel of ['textarea.solve-question', 'button.solve-selection', '.solve-settings-btn', 'button.solve-send']) {
+    assert.ok(inViewport(await chip.locator(sel).boundingBox()), `${sel} is on screen`);
+  }
+  // The quick settings fit the phone.
+  await chip.getByRole('button', { name: 'Quick settings' }).tap();
+  const dlg = quickSettings(page);
   await dlg.waitFor();
   const db = await dlg.boundingBox();
   assert.ok(inViewport(db), `dialog inside the viewport: ${JSON.stringify(db)}`);
-  for (const name of ['Cancel', 'Save']) assert.ok(inViewport(await dlg.getByRole('button', { name }).boundingBox()), `${name} is on screen`);
-  await dlg.getByLabel('Claude API key').fill(SOLVE_KEY);
+  for (const name of ['Solve settings of your account', 'Done']) assert.ok(inViewport(await dlg.getByRole('button', { name }).boundingBox()), `${name} is on screen`);
   await until(async () => {
-    await dlg.getByRole('button', { name: 'Save' }).tap({ timeout: 1000 }).catch(() => {});
+    await dlg.getByRole('button', { name: 'Done' }).tap({ timeout: 1000 }).catch(() => {});
     return (await dlg.count()) === 0;
+  });
+
+  const release = api.hold();
+  // From right of the Home / save-status card, which covers the left edge up there. The area waits for Send.
+  await swipe(80, 170, 310, 260);
+  await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
+  assert.equal(api.requests.length, 0, 'the swipe only selects');
+  assert.ok(inViewport(await chip.boundingBox()), 'the chip with a selection is inside the viewport');
+  await until(async () => {
+    await chip.getByRole('button', { name: 'Send' }).tap({ timeout: 1000 }).catch(() => {});
+    return (await solveState(page))?.phase !== 'ready';
   });
 
   await waitSolveWorking(page);
@@ -3733,7 +3896,7 @@ test('solve: a typed question alone is asked without a picture; the thinking can
   const api = await mockClaude(page, { result: { problem: 'What is $6 \\cdot 7$?', answer: '$42$', solution: '', graphs: [], diagrams: [] } });
   await giveKey(page);
   await key(page, 's');
-  const question = page.getByLabel('Ask a question (optional)', { exact: true });
+  const question = solveQuestion(page);
   await question.fill('What is six times seven?');
   await question.press('Enter');
   await toast(page, 'Solved.');
@@ -3770,20 +3933,124 @@ test('solve: a typed question alone is asked without a picture; the thinking can
   await offer.waitFor({ state: 'hidden', timeout: 4000 });
 });
 
-test('solve settings: effort, show work, graphs, thinking and custom instructions shape the request and the answer', async ({ page }) => {
-  const api = await mockClaude(page, { result: { ...GRAPH_ANSWER, answer: 'Two roots' } });
+test('rename board: clicking the name or status opens the dialog; Rename changes the title and keeps it', async ({ page }) => {
+  await drawRect(page, 500, 300, 700, 420);
+  await savedHere(page);
+  const before = await page.locator('.qwb-board-title').textContent();
+  await page.locator('.qwb-board-status').click();
+  const dlg = page.locator('.qwb-rename-dialog');
+  await dlg.waitFor();
+  assert.equal(await dlg.getByLabel('Board name').inputValue(), before, 'the dialog starts from the current name');
+  // Cancel keeps the name.
+  await dlg.getByLabel('Board name').fill('Not this');
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.qwb-board-title').textContent(), before);
+  // The home button is not a rename.
+  await page.getByRole('button', { name: 'All boards' }).hover();
+  assert.equal(await dlg.count(), 0);
+
+  await page.locator('.qwb-board-status').click();
+  await dlg.waitFor();
+  await dlg.getByLabel('Board name').fill('Statics');
+  await dlg.getByRole('button', { name: 'Rename' }).click();
+  await dlg.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.qwb-board-title').textContent(), 'Statics');
+  await savedHere(page);
+  await reload(page);
+  assert.equal(await page.locator('.qwb-board-title').textContent(), 'Statics', 'kept over a reload');
+  assert.equal(await count(page), 1);
+});
+
+test('groups: Ctrl+G groups, one click selects the group and it moves as one; Ctrl+Shift+G, the menu and undo', async ({ page }) => {
+  const a = await drawRect(page, 300, 300, 420, 380);
+  const b = await drawRect(page, 600, 300, 720, 380);
+  const c = await drawRect(page, 900, 300, 1020, 380);
+  await useTool(page, 'v', 'select');
+  await drag(page, 250, 250, 780, 450);
+  assert.deepEqual((await selection(page)).sort(), [a.id, b.id].sort());
+  await key(page, 'ControlOrMeta+g');
+  await page.waitForFunction(() => new Set(window.__quickwb.store.elements.map((e) => e.group).filter(Boolean)).size === 1);
+  const grouped = await els(page);
+  assert.equal(grouped[0].group, grouped[1].group);
+  assert.equal(grouped[2].group, undefined, 'the third stays alone');
+  // Selecting one selects both.
+  await key(page, 'Escape');
+  await page.mouse.click(330, 300);
+  assert.deepEqual((await selection(page)).sort(), [a.id, b.id].sort(), 'a click on one takes the whole group');
+  // And they move together.
+  await drag(page, 390, 300, 390, 500); // not where it was clicked: that would be a double click
+  const moved = await els(page);
+  approx(moved[0].y - a.y, 200, 1, 'first moved');
+  approx(moved[1].y - b.y, 200, 1, 'second moved with it');
+  approx(moved[2].y, c.y, 0.01, 'the third stays');
+  // The context menu offers Ungroup for it, and Group for a selection of several.
+  await page.mouse.click(390, 500, { button: 'right' });
+  const cm = page.getByRole('menu');
+  await cm.waitFor();
+  assert.equal(await cm.getByRole('menuitem', { name: /^Group/ }).count(), 1);
+  await cm.getByRole('menuitem', { name: 'Ungroup' }).click();
+  await page.waitForFunction(() => window.__quickwb.store.elements.every((e) => e.group === undefined));
+  await key(page, 'Escape');
+  await page.mouse.click(330, 500);
+  assert.deepEqual(await selection(page), [a.id], 'ungrouped: one at a time');
+  // Group again with the shortcut, ungroup with Ctrl+Shift+G, undo and redo.
+  await key(page, 'ControlOrMeta+a');
+  await key(page, 'ControlOrMeta+g');
+  await page.waitForFunction(() => window.__quickwb.store.elements.every((e) => e.group !== undefined));
+  await key(page, 'ControlOrMeta+Shift+g');
+  await page.waitForFunction(() => window.__quickwb.store.elements.every((e) => e.group === undefined));
+  await key(page, 'ControlOrMeta+z');
+  await page.waitForFunction(() => window.__quickwb.store.elements.every((e) => e.group !== undefined));
+  await key(page, 'ControlOrMeta+Shift+z');
+  await page.waitForFunction(() => window.__quickwb.store.elements.every((e) => e.group === undefined));
+});
+
+test('solve: a typed question with nothing selected is pictured from what is in view, and the answer is laid out in view', async ({ page }) => {
+  const api = await mockClaude(page, { result: { problem: 'Solve 2x + 3 = 11 for x', answer: 'x = 4', solution: '', graphs: [], diagrams: [] } });
   await giveKey(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  await key(page, 's');
+  const question = solveQuestion(page);
+  await question.fill('Is this right?');
+  await question.press('Enter');
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.equal(api.requests.length, 1);
+  const { content } = api.requests[0].body.messages[0];
+  assert.deepEqual(content.map((c) => c.type), ['image', 'text'], 'a picture of the visible board goes along');
+  const size = pngSize(sentImage(api.requests[0]));
+  assert.ok(size.width > 100 && size.height > 50, `picture ${size.width} x ${size.height}`);
+  assert.ok(content[1].text.includes('Is this right?'), content[1].text);
+  const list = await els(page);
+  assert.deepEqual(list[0], q, 'the question is untouched');
+  assert.ok(list.length > 1 && list.every(finiteEl), 'the answer was added');
+  // Laid out in view, not beside a highlight.
+  const box = await boundsOf(page, list.slice(1).map((e) => e.id));
+  const c = await cam(page);
+  const a = await toScreen(page, box.x, box.y);
+  assert.ok(a.x >= 0 && a.y >= 0 && a.x + box.w * c.z <= DESKTOP.width && a.y + box.h * c.z <= DESKTOP.height, 'the answer is in view');
+  assert.equal(await tool(page), 'select');
+});
+
+test('solve settings: the quick switches save as flipped; effort, show work, graphs, thinking and custom instructions shape the request and the answer', async ({ page }) => {
+  const api = await mockClaude(page, { result: { ...GRAPH_ANSWER, answer: 'Two roots' } });
+  // Effort and instructions are set on the account page; they are in the account's settings here.
+  await giveKey(page, SOLVE_KEY, { effort: 'low', instructions: 'Answer in French, please.' });
   await key(page, 's');
   await page.locator('.solve-settings-btn').click();
-  const dlg = settingsDialog(page);
-  await dlg.getByLabel('Effort').selectOption('low');
+  const dlg = quickSettings(page);
+  await dlg.waitFor();
   await dlg.getByLabel('Show work').uncheck();
   await dlg.getByLabel('Include graphs and diagrams').uncheck();
   await dlg.getByLabel('Show thinking').uncheck();
-  await dlg.getByLabel('Custom instructions').fill('Answer in French, please.');
-  await dlg.getByRole('button', { name: 'Save' }).click();
+  // Each switch is written as it is flipped, with the rest of the settings kept.
+  const writes = await page.evaluate(() => window.__solveWrites);
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes.at(-1), { apiKey: SOLVE_KEY, model: 'claude-opus-5-5', effort: 'low', instructions: 'Answer in French, please.', showWork: false, visuals: false, showThinking: false });
+  await dlg.getByRole('button', { name: 'Done' }).click();
   await dlg.waitFor({ state: 'detached' });
-  const question = page.getByLabel('Ask a question (optional)', { exact: true });
+  const question = solveQuestion(page);
   await question.fill('Graph y = x^2 - 4');
   await question.press('Enter');
   await toast(page, 'Solved.');

@@ -24,6 +24,8 @@ const record = (elements: unknown[], savedAt = 1) => ({ document: { elements }, 
 describe('routes', () => {
   it('reads and writes the hash', () => {
     expect(parseHash('#home')).toEqual({ view: 'home' });
+    expect(parseHash('#account')).toEqual({ view: 'account' });
+    expect(hashFor({ view: 'account' })).toBe('#account');
     expect(parseHash('#board')).toEqual({ view: 'board', id: null });
     expect(parseHash('#board/ab_1-2')).toEqual({ view: 'board', id: 'ab_1-2' });
     for (const bad of ['', '#', '#board/', '#board/a b', '#board/../x', '#other']) expect(parseHash(bad)).toBeNull();

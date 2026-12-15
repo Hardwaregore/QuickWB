@@ -79,6 +79,10 @@ export function initShortcuts(app: App): void {
         return (actions.selectAll(), true);
       case 'lock':
         return (actions.lockSelection(), true);
+      case 'group':
+        return (actions.groupSelection(), true);
+      case 'ungroup':
+        return (actions.ungroupSelection(), true);
       case 'delete':
         return (actions.deleteSelection(), true);
       case 'editText': {

@@ -27,6 +27,8 @@ export type CommandId =
   | 'delete'
   | 'selectAll'
   | 'lock'
+  | 'group'
+  | 'ungroup'
   | 'editText'
   | 'forward'
   | 'backward'
@@ -77,6 +79,8 @@ export const COMMANDS: readonly Command[] = [
   cmd('delete', 'Edit', 'Delete', 'Delete', 'Backspace'),
   cmd('selectAll', 'Edit', 'Select all', 'Mod+A'),
   cmd('lock', 'Edit', 'Lock selection (unlock: right-click it, or Menu > Unlock all)', 'Mod+Shift+L'),
+  cmd('group', 'Edit', 'Group selection', 'Mod+G'),
+  cmd('ungroup', 'Edit', 'Ungroup selection', 'Mod+Shift+G'),
   cmd('editText', 'Edit', 'Edit text of selection', 'Enter'),
   cmd('forward', 'Edit', 'Bring forward', ']'),
   cmd('backward', 'Edit', 'Send backward', '['),

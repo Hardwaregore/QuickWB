@@ -620,6 +620,16 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       b.dataset.key = `layer-${ic}`;
       return b;
     };
+    /** Group (two or more elements) and Ungroup (some are grouped). */
+    const groupButtons = (): HTMLButtonElement[] => {
+      const sel = store.selectedElements();
+      const out: HTMLButtonElement[] = [];
+      if (sel.filter((el) => !el.locked).length > 1 && !(sel[0].group !== undefined && sel.every((el) => el.group === sel[0].group))) {
+        out.push(mk('group', 'Group', 'Mod+G', () => actions.groupSelection()));
+      }
+      if (sel.some((el) => el.group !== undefined)) out.push(mk('ungroup', 'Ungroup', 'Mod+Shift+G', () => actions.ungroupSelection()));
+      return out;
+    };
     return section(
       'Layers & actions',
       h(
@@ -631,6 +641,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
         mk('front', 'Bring to front', 'Shift+]', () => actions.reorder('front')),
         h('span', { class: 'action-sep', 'aria-hidden': 'true' }),
         mk('duplicate', 'Duplicate', 'Mod+D', () => actions.duplicateSelection()),
+        ...groupButtons(),
         mk('lock', 'Lock (right-click to unlock)', 'Mod+Shift+L', () => actions.lockSelection()),
         mk('trash', 'Delete', 'Delete', () => actions.deleteSelection(), 'danger'),
       ),

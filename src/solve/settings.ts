@@ -37,13 +37,24 @@ let unsaved: SolveSettings | null = null;
 /** Set while signed in: the account's settings and the way to store them. */
 let account: { current: SolveSettings; readonly write: (settings: SolveSettings) => void } | null = null;
 
+/** Fired on window when Solve becomes available (the account's settings were attached). */
+export const SOLVE_AVAILABILITY_EVENT = 'quickwb:solve-availability';
+
 /** Switch to the account's settings (`initial` is what the server has, null for none). */
 export function useAccountSettings(initial: unknown, write: (settings: SolveSettings) => void): void {
   account = { current: sanitizeSolveSettings(initial), write };
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(SOLVE_AVAILABILITY_EVENT));
 }
 
 export function solveSettingsLocation(): 'browser' | 'account' {
   return account ? 'account' : 'browser';
+}
+
+export const SOLVE_SIGN_IN_NOTE = 'Solve needs an account: sign in to use it.';
+
+/** Solve needs an account: its key and settings live there. */
+export function solveAvailable(): boolean {
+  return account !== null;
 }
 
 /** Remove the settings kept in this browser (the key moved into an account). */
