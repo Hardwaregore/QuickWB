@@ -83,10 +83,16 @@ export function moveVertically(model: ModelLike, up: boolean): boolean {
     model.position = model.offsetOf(atom);
     return true;
   };
-  // Inside a limit or script: to the other one of the same atom, or back out to its right.
+  // Inside a limit or script: to the other one of the same atom (the nearest one that has it: a subscript typed
+  // with _ inside the slot of a sum is a script of its own, and the sum's limits are one level further out).
   const owner = here.parent;
-  if (owner && from.includes(String(here.parentBranch))) return go(branchEnd(owner, toward) ?? owner);
   if (owner && toward.includes(String(here.parentBranch))) return false;
+  for (let atom: ModelAtom | undefined = here; atom?.parent; atom = atom.parent) {
+    if (!from.includes(String(atom.parentBranch))) continue;
+    const dest = branchEnd(atom.parent, toward);
+    if (dest) return go(dest);
+  }
+  if (owner && from.includes(String(here.parentBranch))) return go(owner);
   // Next to an integral, sum ...: its limits, looking left across what was written after it.
   for (let atom: ModelAtom | undefined = here; atom; atom = atom.leftSibling) {
     if (atom.type === 'extensible-symbol' || atom.type === 'mop') {

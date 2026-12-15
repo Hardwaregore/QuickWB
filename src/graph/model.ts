@@ -86,7 +86,21 @@ function tupleParts(source: string): string[] | null {
 
 /** A line pasted as LaTeX ("$$\\left(x+6\\right)^2 ... $$") as plain maths: the form the list and the legend show. */
 export function plainMath(text: string): string {
-  return /[\\$]/.test(text) ? normalizeExpr(text.replace(/\$/g, '')) : text;
+  return /[\\$]/.test(text) ? tidy(normalizeExpr(text.replace(/\$/g, ''))) : text;
+}
+
+/** What normalizeExpr leaves of LaTeX, as one writes it: "sqrt (x)" and "sin ( t )" become "sqrt(x)" and "sin(t)". */
+function tidy(text: string): string {
+  let out = text;
+  for (let i = 0; i < 6; i++) out = out.replace(/\b(sqrt|abs)\s*\{([^{}]*)\}/g, '$1($2)');
+  return out
+    .replace(/\b(sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|ln|log|exp|arcsin|arccos|arctan|sqrt|abs|root)\s+\(/g, '$1(')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/([=+,])\s+/g, '$1')
+    .replace(/\s+([=+])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 const squash = (s: string): string => normalizeExpr(s).replace(/\s+/g, '').toLowerCase();

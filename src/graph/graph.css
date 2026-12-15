@@ -334,3 +334,32 @@
     forced-color-adjust: none;
   }
 }
+
+/* The expression as a math field (equation mode's field, src/ui/equationfield.ts). */
+math-field.graph-math {
+  display: flex;
+  align-items: center;
+  height: auto;
+  min-height: 34px;
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  --caret-color: currentcolor;
+  --selection-background-color: rgba(47, 111, 237, 0.25);
+  --contains-highlight-background-color: transparent;
+}
+math-field.graph-math:focus-within {
+  border-color: var(--accent);
+  outline: none;
+}
+math-field.graph-math::part(container),
+math-field.graph-math::part(content) {
+  padding: 0;
+  min-height: 0;
+}
+math-field.graph-math::part(menu-toggle),
+math-field.graph-math::part(virtual-keyboard-toggle) {
+  display: none;
+}

@@ -5,6 +5,9 @@
  */
 import { THEMES } from '../core/constants';
 import type { Color, GraphElement, ThemeName } from '../core/types';
+import { drawGraphic } from '../math/draw';
+import { loadMath, typeset } from '../math/engine';
+import type { MathGraphic } from '../math/svg';
 import { formatTick, niceTicks } from '../solve/plot';
 import { graphScene, type Scene, type Scene2D, type Scene3D } from './scene';
 import { BOX_Z, designSize, layout2D, projector, type Projected, type Size } from './view';
@@ -100,22 +103,46 @@ function line(ctx: Ctx, x0: number, y0: number, x1: number, y1: number): void {
   ctx.lineTo(x1, y1);
 }
 
+/** Em size of the typeset legend lines, px. */
+const LEGEND_EM = 12;
+
 function legend(ctx: Ctx, scene: Scene, theme: ThemeName, right: number, top: number, width: number, height: number): void {
   const palette = PALETTES[theme];
-  const row = 16;
-  const rows = Math.min(scene.legend.length + (scene.paramText ? 1 : 0), Math.floor((height - 8) / row));
+  const minRow = 16;
+  const maxRows = Math.floor((height - 8) / minRow);
+  const rows = Math.min(scene.legend.length + (scene.paramText ? 1 : 0), maxRows);
   if (rows <= 0 || width < 90) return;
   font(ctx, 11);
   const max = Math.min(width * 0.6, 260);
   const curves = scene.legend.slice(0, scene.paramText ? rows - 1 : rows);
-  const texts = curves.map((e) => fitText(ctx, e.text, max - 22));
+  // Formulas as LaTeX once the engine is here (it loads soon after start and the board repaints then); the plain line until.
+  const formulas = curves.map((e): { graphic: MathGraphic; scale: number } | null => {
+    if (e.tex === null) return null;
+    const result = typeset(e.tex, false);
+    if (result === null) {
+      void loadMath();
+      return null;
+    }
+    const graphic = result.graphic;
+    if (!graphic || graphic.width <= 0) return null;
+    const scale = Math.min(LEGEND_EM / 1000, (max - 22) / graphic.width);
+    return { graphic, scale };
+  });
+  const texts = curves.map((e, i) => (formulas[i] ? '' : fitText(ctx, e.text, max - 22)));
+  const heights = curves.map((_, i) => {
+    const f = formulas[i];
+    return f ? Math.max(minRow, Math.ceil((f.graphic.ascent + f.graphic.descent) * f.scale) + 6) : minRow;
+  });
   const params = scene.paramText ? fitText(ctx, scene.paramText, max - 4) : '';
   let w = params ? ctx.measureText(params).width : 0;
-  for (const t of texts) w = Math.max(w, ctx.measureText(t).width + 18);
+  curves.forEach((_, i) => {
+    const f = formulas[i];
+    w = Math.max(w, (f ? f.graphic.width * f.scale : ctx.measureText(texts[i]).width) + 18);
+  });
   w += 12;
-  const h = (texts.length + (params ? 1 : 0)) * row + 6;
-  const x = right - w - 4;
-  const y = top + 4;
+  const h = heights.reduce((a, b) => a + b, 0) + (params ? minRow : 0) + 6;
+  const x = right - w - 6;
+  const y = top + 6;
   ctx.save();
   ctx.translate(x, y);
   cardPath(ctx, w, h, 5);
@@ -130,21 +157,34 @@ function legend(ctx: Ctx, scene: Scene, theme: ThemeName, right: number, top: nu
   ctx.restore();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  texts.forEach((text, i) => {
-    const cy = y + 3 + row * i + row / 2;
+  let top0 = y + 3;
+  curves.forEach((entry, i) => {
+    const cy = top0 + heights[i] / 2;
+    top0 += heights[i];
     ctx.beginPath();
-    ctx.setLineDash(curves[i].dashed ? [4, 3] : []);
-    ctx.strokeStyle = css(curves[i].color, theme);
+    ctx.setLineDash(entry.dashed ? [4, 3] : []);
+    ctx.strokeStyle = css(entry.color, theme);
     ctx.lineWidth = 2.5;
     line(ctx, x + 6, cy, x + 18, cy);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = palette.ink;
-    ctx.fillText(text, x + 24, cy);
+    const f = formulas[i];
+    if (f) {
+      const { graphic, scale } = f;
+      ctx.save();
+      // The middle of the formula's box on the row's middle.
+      ctx.translate(x + 24, cy + ((graphic.ascent - graphic.descent) * scale) / 2);
+      ctx.scale(scale, scale);
+      drawGraphic(ctx, graphic, palette.ink);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = palette.ink;
+      ctx.fillText(texts[i], x + 24, cy);
+    }
   });
   if (params) {
     ctx.fillStyle = palette.ink2;
-    ctx.fillText(params, x + 6, y + 3 + row * texts.length + row / 2);
+    ctx.fillText(params, x + 6, top0 + minRow / 2);
   }
 }
 

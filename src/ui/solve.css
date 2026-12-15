@@ -43,7 +43,8 @@
 }
 .solve-chip.working {
   width: auto;
-  padding: 8px 10px 8px 14px;
+  padding: 6px 8px;
+  border-radius: 999px;
 }
 .solve-text {
   /* Two lines at most (long progress messages on phones). */
@@ -70,15 +71,16 @@
   gap: 8px;
   min-width: 0;
 }
-/* The field is an oval, the card around it a rounded rectangle. */
+/* The field is a rounded rectangle too, with a smaller radius than the card (16px) around it. */
 .solve-chip .solve-question {
   display: block;
   width: 100%;
-  min-height: 56px;
+  min-height: 44px;
   max-height: 140px;
-  padding: 10px 16px;
-  border-radius: 28px;
+  padding: 11px 14px;
+  border-radius: 14px;
   line-height: 20px;
+  box-sizing: border-box;
   resize: none;
   user-select: text;
   -webkit-user-select: text;
@@ -120,6 +122,7 @@
 }
 .solve-spinner {
   flex: none;
+  margin-left: 6px;
   width: 16px;
   height: 16px;
   border: 2px solid var(--surface-3);
