@@ -50,6 +50,10 @@ export interface Actions {
   openBoard(): void;
   /** Download the board as a .qwb file. */
   saveBoard(): void;
+  /** Put a new interactive graph in the middle of the view and select it. */
+  insertGraph(): void;
+  /** Save and show the home page with every board (src/home/). */
+  goHome(): void;
   /** Remove everything (asks for confirmation first; undoable). */
   clearBoard(): void;
   /** Enter export mode: store.mode = 'export', crop = auto-crop of the content. */

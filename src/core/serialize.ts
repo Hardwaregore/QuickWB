@@ -21,6 +21,12 @@ import type {
   Dash,
   DocumentData,
   FontFamily,
+  GraphCurve,
+  GraphCurveKind,
+  GraphElement,
+  GraphParam,
+  GraphPoint,
+  GraphWindow,
   Style,
   TextAlign,
   WBElement,
@@ -139,6 +145,73 @@ function flatPoints(v: unknown, allowed: (n: number) => boolean): number[] | nul
   return out;
 }
 
+/** Caps of a graph element; the graph editor and the solver stay within them. */
+export const GRAPH_LIMITS = { curves: 8, points: 24, params: 8, exprChars: 300, labelChars: 120 } as const;
+const GRAPH_KINDS: readonly GraphCurveKind[] = ['function', 'function_of_y', 'parametric', 'polar', 'implicit', 'surface'];
+const PARAM_NAME_RE = /^[A-Za-z]{1,16}$/;
+
+function shortText(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.slice(0, max) : '';
+}
+
+function records(v: unknown, max: number): Rec[] {
+  return Array.isArray(v) ? v.slice(0, max).filter(isRec) : [];
+}
+
+function graphContent(o: Rec): Omit<GraphElement, 'id' | 'type' | 'x' | 'y' | 'w' | 'h' | 'rotation' | 'style' | 'locked'> {
+  const num = (r: Rec, key: string): number => coord(get(r, key)) ?? 0;
+  const color = (v: unknown): Color => (isValidColor(v) ? v : 'ink');
+  const curves: GraphCurve[] = [];
+  for (const c of records(get(o, 'curves'), GRAPH_LIMITS.curves)) {
+    const kind = oneOf(get(c, 'kind'), GRAPH_KINDS);
+    if (!kind) continue;
+    curves.push({
+      kind,
+      expr: shortText(get(c, 'expr'), GRAPH_LIMITS.exprChars),
+      expr2: shortText(get(c, 'expr2'), GRAPH_LIMITS.exprChars),
+      tMin: num(c, 'tMin'),
+      tMax: num(c, 'tMax'),
+      color: color(get(c, 'color')),
+      dashed: get(c, 'dashed') === true,
+      label: shortText(get(c, 'label'), GRAPH_LIMITS.labelChars),
+    });
+  }
+  const points: GraphPoint[] = records(get(o, 'points'), GRAPH_LIMITS.points).map((p) => ({
+    x: num(p, 'x'),
+    y: num(p, 'y'),
+    label: shortText(get(p, 'label'), GRAPH_LIMITS.labelChars),
+    color: color(get(p, 'color')),
+  }));
+  const params: GraphParam[] = [];
+  for (const p of records(get(o, 'params'), GRAPH_LIMITS.params)) {
+    const name = get(p, 'name');
+    if (typeof name !== 'string' || !PARAM_NAME_RE.test(name) || params.some((q) => q.name === name)) continue;
+    const min = num(p, 'min');
+    const max = Math.max(min, num(p, 'max'));
+    params.push({ name, value: Math.min(max, Math.max(min, num(p, 'value'))), min, max, step: Math.abs(num(p, 'step')) });
+  }
+  const w: Rec = isRec(get(o, 'window')) ? (get(o, 'window') as Rec) : {};
+  const window: GraphWindow = {
+    xMin: num(w, 'xMin'),
+    xMax: num(w, 'xMax'),
+    yMin: num(w, 'yMin'),
+    yMax: num(w, 'yMax'),
+    zMin: num(w, 'zMin'),
+    zMax: num(w, 'zMax'),
+  };
+  return {
+    title: shortText(get(o, 'title'), GRAPH_LIMITS.labelChars),
+    xLabel: shortText(get(o, 'xLabel'), GRAPH_LIMITS.labelChars),
+    yLabel: shortText(get(o, 'yLabel'), GRAPH_LIMITS.labelChars),
+    curves,
+    points,
+    params,
+    window,
+    yaw: num(o, 'yaw'),
+    pitch: num(o, 'pitch'),
+  };
+}
+
 function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null {
   if (!isRec(value)) return null;
   const x = coord(get(value, 'x'));
@@ -196,7 +269,13 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
     case 'image': {
       const assetId = str(get(value, 'assetId'));
       if (!assetId || assetId.length > MAX_ID) return null;
-      el = { ...base, type: 'image', assetId };
+      const page = get(value, 'page');
+      el = {
+        ...base,
+        type: 'image',
+        assetId,
+        ...(typeof page === 'number' && Number.isSafeInteger(page) && page >= 1 ? { page } : {}),
+      };
       break;
     }
     case 'file': {
@@ -215,6 +294,9 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
       };
       break;
     }
+    case 'graph':
+      el = { ...base, type: 'graph', ...graphContent(value) };
+      break;
     default:
       return null;
   }

@@ -25,6 +25,8 @@ import { initPersistence, mountOtherTabNotice, type PersistenceInit } from './io
 import { Board } from './render/board';
 import { ImageCache } from './render/images';
 import { SolveSession } from './solve/session';
+import { mountGraphEditor } from './graph/editor';
+import { exportAnnotatedPdf, selectedPdfAsset } from './pdf/export';
 import { ToolController } from './tools/controller';
 import { mountContextMenu } from './ui/contextmenu';
 import { confirmDialog, initHelp, initToasts } from './ui/dialogs';
@@ -129,8 +131,14 @@ async function start(): Promise<void> {
         });
     },
     startExport: () => {
-      if (store.mode !== 'export') beginExport(store);
+      if (store.mode === 'export') return;
+      // With a PDF page selected, "Export" means that PDF, annotations and all.
+      const pdf = selectedPdfAsset(store);
+      if (pdf) void exportAnnotatedPdf(app, pdf);
+      else beginExport(store);
     },
+    insertGraph: () => act.insertGraph(store, chromeFreeArea(store.viewport.w, store.viewport.h)),
+    goHome: () => undefined,
     cancelExport: () => endExport(store),
     downloadFile: (id) => downloadFileElement(app, id),
     showHelp,
@@ -156,6 +164,7 @@ async function start(): Promise<void> {
   mountContextMenu(app, ui, canvas);
   initTextEditor(app, ui);
   initShortcuts(app);
+  mountGraphEditor(app, ui);
   initClipboard(app);
   initDragAndDrop(app, ui);
   if (persisted?.otherTabOpen) mountOtherTabNotice(ui, persisted.autosaving);

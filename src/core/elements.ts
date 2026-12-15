@@ -26,6 +26,7 @@ import {
 import { labelPadding, layoutText } from './text';
 import type {
   FileElement,
+  GraphElement,
   HandleId,
   ImageElement,
   LineElement,
@@ -220,6 +221,43 @@ export function createFile(
   };
 }
 
+/** What a graph shows; see GraphElement. */
+export type GraphContent = Pick<
+  GraphElement,
+  'title' | 'xLabel' | 'yLabel' | 'curves' | 'points' | 'params' | 'window' | 'yaw' | 'pitch'
+>;
+
+export const DEFAULT_GRAPH_YAW = -Math.PI / 4;
+export const DEFAULT_GRAPH_PITCH = Math.PI / 7;
+
+export function defaultGraphContent(): GraphContent {
+  return {
+    title: '',
+    xLabel: 'x',
+    yLabel: 'y',
+    curves: [{ kind: 'function', expr: 'a x^2', expr2: '', tMin: 0, tMax: 0, color: '#1c7ed6', dashed: false, label: '' }],
+    points: [],
+    params: [{ name: 'a', value: 1, min: -5, max: 5, step: 0.1 }],
+    window: { xMin: -10, xMax: 10, yMin: -10, yMax: 10, zMin: 0, zMax: 0 },
+    yaw: DEFAULT_GRAPH_YAW,
+    pitch: DEFAULT_GRAPH_PITCH,
+  };
+}
+
+export function createGraph(rect: Rect, content: GraphContent, style: Style): GraphElement {
+  return {
+    ...content,
+    id: newId(),
+    type: 'graph',
+    x: finite(rect.x),
+    y: finite(rect.y),
+    w: Math.max(0, finite(rect.w)),
+    h: Math.max(0, finite(rect.h)),
+    rotation: 0,
+    style,
+  };
+}
+
 // ---------------------------------------------------------------- queries
 
 /** World centre of the element's box. */
@@ -397,6 +435,7 @@ function isSolid(el: WBElement): boolean {
     case 'image':
     case 'file':
     case 'text':
+    case 'graph':
       return true;
     case 'rect':
     case 'ellipse':

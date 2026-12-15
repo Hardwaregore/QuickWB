@@ -157,6 +157,77 @@ export interface LineElement extends BaseElement {
 export interface ImageElement extends BaseElement {
   readonly type: 'image';
   readonly assetId: string;
+  /** Set when the asset is a PDF: the 1-based page this element shows. */
+  readonly page?: number;
+}
+
+/**
+ * 'surface' plots z = expr(x, y) and makes the graph 3D. The other kinds are
+ * 2D and read `expr` / `expr2` like solve/types.ts CurveKind.
+ */
+export type GraphCurveKind = 'function' | 'function_of_y' | 'parametric' | 'polar' | 'implicit' | 'surface';
+
+export interface GraphCurve {
+  readonly kind: GraphCurveKind;
+  /** solve/expr.ts syntax. */
+  readonly expr: string;
+  /** y(t) of a 'parametric' curve; '' otherwise. */
+  readonly expr2: string;
+  /** Parameter range of 'parametric' / 'polar'; 0 otherwise. */
+  readonly tMin: number;
+  readonly tMax: number;
+  readonly color: Color;
+  readonly dashed: boolean;
+  /** Legend text; '' = the expression is shown. */
+  readonly label: string;
+}
+
+export interface GraphPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly label: string;
+  readonly color: Color;
+}
+
+/** A named constant of the expressions, set with a slider. */
+export interface GraphParam {
+  readonly name: string;
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  /** Slider step; 0 = continuous. */
+  readonly step: number;
+}
+
+/**
+ * View window in graph units. yMin >= yMax means "fit y to the curves"; for 3D,
+ * zMin >= zMax means "fit z to the surfaces".
+ */
+export interface GraphWindow {
+  readonly xMin: number;
+  readonly xMax: number;
+  readonly yMin: number;
+  readonly yMax: number;
+  readonly zMin: number;
+  readonly zMax: number;
+}
+
+/**
+ * An interactive 2D or 3D graph (src/graph/). Text in it is sized by
+ * style.fontSize (world units).
+ */
+export interface GraphElement extends BaseElement {
+  readonly type: 'graph';
+  readonly title: string;
+  readonly xLabel: string;
+  readonly yLabel: string;
+  readonly curves: readonly GraphCurve[];
+  readonly points: readonly GraphPoint[];
+  readonly params: readonly GraphParam[];
+  readonly window: GraphWindow;
+  /** 3D view angles in radians: turn about the z axis, and tilt above the xy plane. */
+  readonly yaw: number;
+  readonly pitch: number;
 }
 
 /** A non-image attachment, shown as a small card (icon, name, size). */
@@ -175,7 +246,8 @@ export type WBElement =
   | PathElement
   | LineElement
   | ImageElement
-  | FileElement;
+  | FileElement
+  | GraphElement;
 
 export type ElementType = WBElement['type'];
 

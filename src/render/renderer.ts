@@ -35,6 +35,7 @@ import type {
   Camera,
   Color,
   FileElement,
+  GraphElement,
   FontFamily,
   ImageElement,
   LineElement,
@@ -50,6 +51,7 @@ import type {
 import { type Box, CLIP_LIMIT, boxIntersects } from './clip';
 import type { ImageCache } from './images';
 import { PathBuilder, fillPath, fillStrokeOutline, strokePath, viewBox } from './path';
+import { drawGraph } from '../graph/render';
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
@@ -526,6 +528,21 @@ function drawTextElement(ctx: Ctx2D, el: TextElement, f: Frame, vp: Viewport, op
   );
 }
 
+interface HighlightPass {
+  readonly blend: GlobalCompositeOperation;
+  readonly alpha: number;
+}
+const HIGHLIGHT_PASSES: Readonly<Record<'light' | 'dark', readonly HighlightPass[]>> = {
+  light: [
+    { blend: 'multiply', alpha: 0.4 },
+    { blend: 'source-over', alpha: 0.12 },
+  ],
+  dark: [
+    { blend: 'source-over', alpha: 0.34 },
+    { blend: 'screen', alpha: 0.3 },
+  ],
+};
+
 function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, opts: RenderOptions): void {
   const color = resolveColor(el.style.stroke, opts.theme);
   const lw = lineWidthPx(el, f.z);
@@ -541,19 +558,29 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     ys[i] = sy(f, finite(pts[2 * i]), finite(pts[2 * i + 1]));
     if (xs[i] !== xs[0] || ys[i] !== ys[0]) same = false;
   }
-  ctx.save();
-  if (el.highlighter) {
-    // 'screen' on dark needs more alpha than 'multiply' on light to read as a highlight.
-    ctx.globalAlpha *= opts.theme === 'dark' ? 0.6 : 0.4;
-    ctx.globalCompositeOperation = opts.theme === 'dark' ? 'screen' : 'multiply';
-  }
+  // A highlighter is painted twice: a blend that keeps what is under it readable, and a
+  // faint ordinary wash so it still shows where that blend does nothing (multiply over
+  // black, screen over a white PDF page).
+  const passes: readonly (HighlightPass | null)[] = el.highlighter ? HIGHLIGHT_PASSES[opts.theme] : [null];
+  const paint = (draw: () => void): void => {
+    for (const pass of passes) {
+      ctx.save();
+      if (pass) {
+        ctx.globalAlpha *= pass.alpha;
+        ctx.globalCompositeOperation = pass.blend;
+      }
+      draw();
+      ctx.restore();
+    }
+  };
   if (same) {
     // Single point: a filled dot the size of the pen.
     const r = lw / 2;
     const p = new PathBuilder(viewBox(vp.w, vp.h, 8)).arc(xs[0], ys[0], r, 0, 0, r, 0, Math.PI * 2).close();
-    ctx.fillStyle = color;
-    fillPath(ctx, p);
-    ctx.restore();
+    paint(() => {
+      ctx.fillStyle = color;
+      fillPath(ctx, p);
+    });
     return;
   }
   // Smooth quadratic curve through the segment midpoints.
@@ -568,8 +595,7 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     }
     p.lineTo(xs[n - 1], ys[n - 1]);
   }
-  strokeAt(ctx, p, color, lw, el.highlighter ? 'solid' : el.style.dash);
-  ctx.restore();
+  paint(() => strokeAt(ctx, p, color, lw, el.highlighter ? 'solid' : el.style.dash));
 }
 
 /** Point on the quadratic s-c-e at t, and the sub-curve [t0, t1] control point (blossom). */
@@ -1052,6 +1078,18 @@ function drawFileElement(ctx: Ctx2D, el: FileElement, f: Frame, vp: Viewport, op
   );
 }
 
+/** Hands src/graph/render.ts a context whose origin is the element's top-left, in CSS px. */
+function drawGraphElement(ctx: Ctx2D, el: GraphElement, f: Frame, opts: RenderOptions): void {
+  const w = finite(el.w) * f.z;
+  const h = finite(el.h) * f.z;
+  const x = sx(f, 0, 0);
+  const y = sy(f, 0, 0);
+  const pr = opts.pixelRatio;
+  if (!(w > 0 && h > 0) || !allFinite(w, h, x, y)) return;
+  ctx.setTransform(pr * f.cos, pr * f.sin, -pr * f.sin, pr * f.cos, pr * x, pr * y);
+  drawGraph(ctx, el, w, h, opts.theme);
+}
+
 /** Draw one element (no culling). Leaves the context state as it found it. */
 export function drawElement(ctx: Ctx2D, el: WBElement, camera: Camera, viewport: Viewport, opts: RenderOptions): void {
   const z = camera.z;
@@ -1083,6 +1121,9 @@ export function drawElement(ctx: Ctx2D, el: WBElement, camera: Camera, viewport:
         break;
       case 'file':
         drawFileElement(ctx, el, frameOf(el, camera), viewport, o);
+        break;
+      case 'graph':
+        drawGraphElement(ctx, el, frameOf(el, camera), o);
         break;
     }
   } finally {

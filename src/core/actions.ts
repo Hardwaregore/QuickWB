@@ -6,7 +6,7 @@
  * Owner: store agent.
  */
 import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
-import { cloneElement, contentBounds, elementsAABB, relayout, translateElement, withoutLock } from './elements';
+import { cloneElement, contentBounds, createGraph, defaultGraphContent, elementsAABB, relayout, styleForTool, translateElement, withoutLock } from './elements';
 import type { Store } from './store';
 import type { Point, Rect, Style, WBElement } from './types';
 
@@ -144,6 +144,20 @@ export function insertElements(store: Store, els: readonly WBElement[], center?:
     { select: true },
   );
   store.commit();
+}
+
+/** Size of a new graph on screen (px), and the share of the free area it may fill. */
+const NEW_GRAPH_PX = { w: 480, h: 360, fill: 0.8 };
+
+/** A new interactive graph in the middle of `area` (screen px), selected. */
+export function insertGraph(store: Store, area: Rect): void {
+  const z = store.camera.z;
+  const k = Math.min(1, (area.w * NEW_GRAPH_PX.fill) / NEW_GRAPH_PX.w, (area.h * NEW_GRAPH_PX.fill) / NEW_GRAPH_PX.h);
+  const w = (NEW_GRAPH_PX.w * (k > 0 ? k : 1)) / z;
+  const h = (NEW_GRAPH_PX.h * (k > 0 ? k : 1)) / z;
+  const style = { ...styleForTool(store.prefs, z, 'select'), opacity: 1, fontSize: 13 / z };
+  const centre = screenToWorld(store.camera, { x: area.x + area.w / 2, y: area.y + area.h / 2 });
+  insertElements(store, [createGraph({ x: 0, y: 0, w, h }, defaultGraphContent(), style)], centre);
 }
 
 /** Lock every selected element (see BaseElement.locked), clear the selection, commit. */
