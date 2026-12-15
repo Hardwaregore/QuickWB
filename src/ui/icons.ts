@@ -9,7 +9,7 @@ export type IconName =
   // tools
   | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
-  | 'lock' | 'unlock' | 'pin'
+  | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings'
   // actions
   | 'menu' | 'undo' | 'redo' | 'plus' | 'minus' | 'fit' | 'export' | 'download' | 'open'
   | 'trash' | 'copy' | 'duplicate' | 'paste' | 'cut'
@@ -56,6 +56,22 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     ['rect', { x: 3.5, y: 4.5, width: 17, height: 15, rx: 2.5 }],
     ['circle', { cx: 9, cy: 9.5, r: 1.6 }],
     p('M20.5 15.5l-4.8-4.8L6 19.5'),
+  ],
+  // Sparkles: "work it out for me".
+  solve: [
+    p('M10 4.5l1.6 4.4 4.4 1.6-4.4 1.6L10 16.5l-1.6-4.4L4 10.5l4.4-1.6z'),
+    p('M17.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z'),
+    p('M18 4v3'),
+    p('M16.5 5.5h3'),
+  ],
+  // Sliders.
+  settings: [
+    p('M4 7h9'),
+    p('M17 7h3'),
+    ['circle', { cx: 15, cy: 7, r: 2 }],
+    p('M4 17h3'),
+    p('M11 17h9'),
+    ['circle', { cx: 9, cy: 17, r: 2 }],
   ],
   lock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 8 0V11')],
   unlock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 7.7-1.5')],

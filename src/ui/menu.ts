@@ -5,8 +5,8 @@
  * Menu items: Open..., Save to file, Export image / PDF..., Insert file...,
  * Keep tool active (checkable; the only way to reach tool lock on phones,
  * where the toolbar has no room for its button), (separator) Select all,
- * Unlock all (disabled when nothing is locked), Zoom to fit, Clear board, (separator) Theme (light/dark toggle), Keyboard
- * shortcuts. Each row shows its shortcut on the
+ * Unlock all (disabled when nothing is locked), Zoom to fit, Clear board, (separator) Theme (light/dark toggle),
+ * Solve settings (API key and model of the solve tool), Keyboard shortcuts. Each row shows its shortcut on the
  * right. Proper menu semantics (role=menu/menuitem, arrow-key navigation,
  * Escape closes, click outside closes, focus returns to the button).
  * Hidden in export mode (the export bar takes over).
@@ -41,6 +41,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
       { label: 'Clear board', icon: 'trash', danger: true, disabled: empty, onSelect: actions.clearBoard },
       'separator',
       { label: dark ? 'Light theme' : 'Dark theme', icon: dark ? 'sun' : 'moon', onSelect: actions.toggleTheme },
+      { label: 'Solve settings…', icon: 'settings', onSelect: actions.openSolveSettings },
       { label: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', onSelect: actions.showHelp },
     ];
   };

@@ -14,6 +14,8 @@ import { type Ctx2D, drawElement, drawGrid, elementScreenOutline, renderScene } 
 
 const OVERLAY_WIDTH = 1.5;
 const HANDLE_SIZE = 9;
+/** Wash of the solve tool's highlighted region (the highlighter's yellow). */
+const SOLVE_HIGHLIGHT = '#ffd43b';
 /** Store changes that never affect pixels. */
 const IGNORED: ReadonlySet<ChangeKind> = new Set<ChangeKind>(['history', 'tool', 'prefs']);
 
@@ -40,7 +42,7 @@ export class Board {
    *   6. selection: per-element outline + frame with handles (frameHandles;
    *      for a single line: lineHandles) -- hidden while editing text and
    *      while mode is 'export',
-   *   7. overlay.marquee, overlay.eraserTrail,
+   *   7. overlay.marquee, overlay.eraserTrail, the solve highlight (store.solve; not in 'export' mode),
    *   8. in 'export' mode with a crop: dim everything outside the crop
    *      (rgba(0,0,0,0.45)), draw the crop border and its handles
    *      (cropHandles).
@@ -179,6 +181,8 @@ export class Board {
 
     if (overlay.eraserTrail && overlay.eraserTrail.length > 0) this.drawEraserTrail(ctx, overlay.eraserTrail, viewport);
 
+    if (store.mode !== 'export' && store.solve) this.drawSolve(ctx, viewport);
+
     if (store.mode === 'export' && store.crop) this.drawCrop(ctx, viewport);
     ctx.restore();
   }
@@ -281,6 +285,26 @@ export class Board {
       const p = new PathBuilder(viewBox(vp.w, vp.h, 16)).moveTo(pts[i - 1].x, pts[i - 1].y).lineTo(pts[i].x, pts[i].y);
       strokePath(ctx, p, false);
     }
+    ctx.restore();
+  }
+
+  /**
+   * The solve tool's region: a highlighter-style wash with an accent border,
+   * dashed while the answer is being worked out.
+   */
+  private drawSolve(ctx: Ctx2D, vp: Viewport): void {
+    const solve = this.store.solve;
+    if (!solve) return;
+    const { x, y, w, h } = solve.rect;
+    const p = this.screenRect(x, y, w, h, vp);
+    ctx.save();
+    ctx.fillStyle = SOLVE_HIGHLIGHT;
+    ctx.globalAlpha = this.store.theme === 'dark' ? 0.16 : 0.28;
+    fillPath(ctx, p);
+    ctx.globalAlpha = 1;
+    ctx.lineJoin = 'miter';
+    if (solve.phase === 'working') ctx.setLineDash([6, 5]);
+    strokePath(ctx, p, false);
     ctx.restore();
   }
 

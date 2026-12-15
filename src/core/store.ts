@@ -24,6 +24,7 @@ import type {
   DocumentData,
   Overlay,
   Rect,
+  SolveState,
   Style,
   ThemeName,
   ToolId,
@@ -77,6 +78,8 @@ export class Store {
   private _overlay: Overlay = emptyOverlay();
   private _mode: AppMode = 'board';
   private _crop: Rect | null = null;
+  private _solve: SolveState | null = null;
+  private _documentEpoch = 0;
 
   /** states[index] is the last committed state; undo steps back, redo forward. */
   private states: Snapshot[] = [{ elements: this._elements, selection: this._selection }];
@@ -130,6 +133,14 @@ export class Store {
   /** Export crop rectangle in world units (only meaningful in 'export' mode). */
   get crop(): Rect | null {
     return this._crop;
+  }
+  /** The solve tool's highlighted region while it is being dragged or solved, else null. */
+  get solve(): SolveState | null {
+    return this._solve;
+  }
+  /** Counts loadDocument() calls: lets async work notice that the board was replaced meanwhile. */
+  get documentEpoch(): number {
+    return this._documentEpoch;
   }
   get canUndo(): boolean {
     return this.index > 0 || this.hasUncommitted;
@@ -378,10 +389,22 @@ export class Store {
     this.emit(['crop']);
   }
 
+  /** Set / clear the solve highlight (see SolveState). Not affected by tool or mode changes. */
+  setSolve(solve: SolveState | null): void {
+    const cur = this._solve;
+    if (solve === cur) return;
+    if (solve && cur && sameRect(solve.rect, cur.rect) && solve.phase === cur.phase && solve.message === cur.message) return;
+    this._solve = solve
+      ? { rect: { x: solve.rect.x, y: solve.rect.y, w: solve.rect.w, h: solve.rect.h }, phase: solve.phase, message: solve.message }
+      : null;
+    this.emit(['solve']);
+  }
+
   // ---------------------------------------------------------- document
   /** Replace the board. Resets history, selection, editing; applies doc.camera if present. */
   loadDocument(doc: DocumentData): void {
     const kinds: ChangeKind[] = ['elements', 'history'];
+    this._documentEpoch++;
     this._elements = [...doc.elements];
     this.states = [{ elements: this._elements, selection: new Set() }];
     this.index = 0;

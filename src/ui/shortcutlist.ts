@@ -18,6 +18,7 @@ export const TOOL_KEYS: Record<ToolId, string> = {
   line: 'L',
   text: 'T',
   note: 'N',
+  solve: 'S',
 };
 
 export const TOOL_LABELS: Record<ToolId, string> = {
@@ -33,6 +34,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   line: 'Line',
   text: 'Text',
   note: 'Sticky note',
+  solve: 'Solve',
 };
 
 export interface ShortcutInfo {

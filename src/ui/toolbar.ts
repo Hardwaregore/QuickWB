@@ -4,6 +4,7 @@
  *
  * Buttons, in order: select, hand | pen, highlighter, eraser | rect, ellipse,
  * diamond, arrow, line | text, note, image (calls actions.insertFiles) |
+ * solve (drag over a question to have it answered, see src/solve/) |
  * tool-lock toggle (a pin icon: padlocks mean element locking). To stay
  * minimal, rect/ellipse/diamond collapse into ONE "shapes" button with a
  * small flyout (shows the last used shape); same for arrow/line. The
@@ -112,6 +113,8 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     toolButton('text'),
     toolButton('note'),
     imageBtn,
+    sep(),
+    toolButton('solve'),
     sep(),
     lockBtn,
   );

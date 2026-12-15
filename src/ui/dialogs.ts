@@ -42,7 +42,7 @@ export function initToasts(root: HTMLElement): (message: string, kind?: ToastKin
   };
 }
 
-interface ModalHandle {
+export interface ModalHandle {
   readonly backdrop: HTMLElement;
   readonly dialog: HTMLElement;
   close(): void;
@@ -54,7 +54,7 @@ let modalSeq = 0;
  * Generic modal: backdrop + centred card with a focus trap. Escape and
  * backdrop clicks call onCancel; focus is restored on close.
  */
-function openModal(
+export function openModal(
   root: HTMLElement,
   opts: { title: string; className?: string; onCancel: () => void; build: (titleId: string) => Node[] },
 ): ModalHandle {
