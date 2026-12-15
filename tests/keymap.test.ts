@@ -191,7 +191,7 @@ describe('app prefs', () => {
     setWheelMode('pan');
     expect(wheelMode()).toBe('pan');
     setWheelMode('auto');
-    expect(sanitizeAppPrefs({ wheel: 'spin' })).toEqual({ wheel: 'auto' });
-    expect(sanitizeAppPrefs('zoom')).toEqual({ wheel: 'auto' });
+    expect(sanitizeAppPrefs({ wheel: 'spin' })).toEqual({ wheel: 'auto', equation: false });
+    expect(sanitizeAppPrefs('zoom')).toEqual({ wheel: 'auto', equation: false });
   });
 });

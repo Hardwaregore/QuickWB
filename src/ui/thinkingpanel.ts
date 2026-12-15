@@ -39,7 +39,12 @@ export function mountThinkingPanel(
   app: App,
   root: HTMLElement,
   log: ThinkingLog,
-  opts: { onChange(): void; focusToggle(): void },
+  opts: {
+    onChange(): void;
+    focusToggle(): void;
+    /** The user closed it (its ×, Escape, or "Add to board"). */
+    onDismiss(): void;
+  },
 ): ThinkingPanel {
   const id = `solve-thinking-${++idSeq}`;
   const content = document.createTextNode('');
@@ -113,6 +118,7 @@ export function mountThinkingPanel(
     const focused = panel.contains(document.activeElement);
     setOpen(false);
     if (focused) opts.focusToggle();
+    opts.onDismiss();
   };
   closeBtn.addEventListener('click', close);
   addBtn.addEventListener('click', () => {
