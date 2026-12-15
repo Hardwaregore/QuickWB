@@ -165,7 +165,7 @@ function elementsDrawnIn(elements: readonly WBElement[], rect: Rect): WBElement[
  *  - canvas.toBlob('image/png') -> base64 (no data: prefix),
  *  - release the canvas backing store (width = height = 0).
  * typedText = regionText of the same elements.
- * Rejects with SolveError('invalid', "Could not read that part of the board.")
+ * Rejects with SolveError('invalid', "Could not read that part of the board. (reason)")
  * when the region is unusable or the canvas cannot be created or read back
  * (e.g. a tainted image).
  */
@@ -186,9 +186,11 @@ export async function captureRegion(app: App, region: Rect): Promise<SolveCaptur
     const ctx = canvas.width === width && canvas.height === height ? canvas.getContext('2d') : null;
     if (!ctx) throw new Error('no 2d context');
     // Browsers may hand out a context that silently draws nothing (out of canvas memory): probe one pixel.
+    // Safari's fingerprinting protection adds noise to what getImageData returns, so "red" is not exactly 255.
     ctx.fillStyle = '#ff0000';
     ctx.fillRect(width - 1, height - 1, 1, 1);
-    if (ctx.getImageData(width - 1, height - 1, 1, 1).data[0] !== 255) throw new Error('canvas does not draw');
+    const probe = ctx.getImageData(width - 1, height - 1, 1, 1).data;
+    if (probe[0] < 128 || probe[1] > 127 || probe[3] < 128) throw new Error('canvas does not draw');
 
     ctx.fillStyle = THEMES.light.background;
     ctx.fillRect(0, 0, width, height);
@@ -208,7 +210,9 @@ export async function captureRegion(app: App, region: Rect): Promise<SolveCaptur
     if (!blob || blob.size === 0) throw new Error('empty image');
     return { imageBase64: await blobToBase64(blob), mediaType: 'image/png', width, height, typedText };
   } catch (err) {
-    throw new SolveError('invalid', UNREADABLE, { cause: err });
+    // The reason rides along (short): "could not read" alone cannot be told apart on a phone.
+    const reason = err instanceof Error && err.message ? ` (${err.message.slice(0, 60)})` : '';
+    throw new SolveError('invalid', UNREADABLE + reason, { cause: err });
   } finally {
     if (canvas) {
       // Release the backing store right away instead of waiting for GC.
