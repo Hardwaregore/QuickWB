@@ -13,6 +13,8 @@
  *    store.overlay.draft and are only added to the store on pointerup.
  *  - Ignore pointerdown from non-primary mouse buttons except middle (pan).
  *    Right-click belongs to the context menu.
+ *  - A tap that leaves an editor open (a new note, a double tap) cancels its
+ *    touchend, so that no compatibility mousedown takes the focus from it.
  *  - If store.editingId is set when a pointer goes down on the canvas: call
  *    store.setEditing(null) (the text editor commits itself) and swallow that
  *    press (no new gesture) -- except with the text tool... also swallow.
@@ -230,6 +232,16 @@ export class ToolController implements ToolsApi {
     this.listen(canvas, 'pointermove', (e) => this.onMove(e as PointerEvent));
     this.listen(canvas, 'pointerup', (e) => this.onUp(e as PointerEvent));
     this.listen(canvas, 'pointercancel', (e) => this.onCancel(e as PointerEvent));
+    // A tap that opened the text editor: the mouse events the browser makes up
+    // after it would move the focus back to the canvas and end the edit.
+    this.listen(
+      canvas,
+      'touchend',
+      (e) => {
+        if (store.editingId !== null && e.cancelable) e.preventDefault();
+      },
+      { passive: false },
+    );
     this.listen(canvas, 'lostpointercapture', (e) => this.onLostCapture(e as PointerEvent));
     this.listen(canvas, 'pointerleave', (e) => this.onLeave(e as PointerEvent));
     this.listen(canvas, 'wheel', (e) => this.onWheel(e as WheelEvent), { passive: false });

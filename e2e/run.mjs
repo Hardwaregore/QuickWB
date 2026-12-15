@@ -1,14 +1,18 @@
 // End-to-end suite: starts the Vite dev server, drives the app with Playwright
 // through real input (clicks, drags, keys, wheel, file chooser, downloads) and
 // prints one PASS/FAIL line per test. Exits non-zero on any failure.
+// The account server it mounts gets a throwaway data directory (never ./data).
+// The account suite (accounts.mjs) runs afterwards, with the same filter.
 // Usage: npm run e2e  [-- <substring filter>]
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
+import { runAccountTests } from './accounts.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'e2e', 'out');
@@ -457,7 +461,7 @@ test('marquee multi-select, duplicate, delete, z-order', async ({ page }) => {
   await drag(page, 450, 250, 800, 450);
   assert.deepEqual((await selection(page)).sort(), [a.id, b.id].sort());
   // Duplicate: copies selected, offset, originals untouched.
-  await key(page, 'Control+d');
+  await key(page, 'ControlOrMeta+d');
   await waitCount(page, 4);
   const list = await els(page);
   const sel = await selection(page);
@@ -482,8 +486,8 @@ test('marquee multi-select, duplicate, delete, z-order', async ({ page }) => {
 test('copy / paste and cut with the keyboard', async ({ page }) => {
   const r = await drawRect(page, 600, 300, 750, 400);
   await page.mouse.move(1000, 600);
-  await key(page, 'Control+c');
-  await key(page, 'Control+v');
+  await key(page, 'ControlOrMeta+c');
+  await key(page, 'ControlOrMeta+v');
   await waitCount(page, 2);
   const pasted = (await els(page))[1];
   assert.notEqual(pasted.id, r.id);
@@ -492,9 +496,9 @@ test('copy / paste and cut with the keyboard', async ({ page }) => {
   approx(pasted.x + pasted.w / 2, 1000, 2, 'pasted at pointer x');
   approx(pasted.y + pasted.h / 2, 600, 2, 'pasted at pointer y');
   assert.deepEqual(await selection(page), [pasted.id]);
-  await key(page, 'Control+x');
+  await key(page, 'ControlOrMeta+x');
   await waitCount(page, 1);
-  await key(page, 'Control+v');
+  await key(page, 'ControlOrMeta+v');
   await waitCount(page, 2);
 });
 
@@ -505,17 +509,17 @@ test('undo / redo step counts', async ({ page }) => {
   await drag(page, 820, 300, 820, 500); // move the last one: 4th step
   const moved = (await els(page))[2];
   approx(moved.y, 500, 1, 'moved');
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   approx((await els(page))[2].y, 300, 0.5, 'move undone');
-  await key(page, 'Control+z');
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 1);
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 0);
   assert.equal(await page.locator('button[aria-label="Undo"]').isDisabled(), true);
-  await key(page, 'Control+Shift+z');
+  await key(page, 'ControlOrMeta+Shift+z');
   await waitCount(page, 1);
-  await key(page, 'Control+y');
+  await key(page, 'ControlOrMeta+y');
   await waitCount(page, 2);
   await page.locator('button[aria-label="Redo"]').click();
   await waitCount(page, 3);
@@ -525,7 +529,7 @@ test('undo / redo step counts', async ({ page }) => {
   await page.locator('button[aria-label="Undo"]').click();
   approx((await els(page))[2].y, 300, 0.5, 'undo button');
   // Undo in the middle of a drag cancels only the drag.
-  await drag(page, 820, 300, 820, 450, { after: () => key(page, 'Control+z') });
+  await drag(page, 820, 300, 820, 450, { after: () => key(page, 'ControlOrMeta+z') });
   const after = await els(page);
   assert.equal(after.length, 3);
   approx(after[2].y, 300, 0.5, 'drag cancelled by undo');
@@ -544,24 +548,24 @@ test('text editing: type, commit, re-edit, label a shape, empty text removed', a
   assert.equal(t.text, 'First line\nsecond');
   assert.ok(t.h > t.style.fontSize * 2, 'two lines tall');
   // One undo step removes the whole text.
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 0);
-  await key(page, 'Control+Shift+z');
+  await key(page, 'ControlOrMeta+Shift+z');
   await waitCount(page, 1);
   // Re-edit with a double-click.
   t = (await els(page))[0];
   await page.mouse.dblclick(t.x + 10, t.y + 10);
   await waitEditing(page);
-  await key(page, 'Control+a');
+  await key(page, 'ControlOrMeta+a');
   await page.keyboard.type('Edited');
-  await key(page, 'Control+Enter');
+  await key(page, 'ControlOrMeta+Enter');
   await waitNotEditing(page);
   assert.equal((await els(page))[0].text, 'Edited');
   // Enter on a selection edits it too; clearing the text removes the element.
   await page.mouse.click(t.x + 10, t.y + 10);
   await key(page, 'Enter');
   await waitEditing(page);
-  await key(page, 'Control+a');
+  await key(page, 'ControlOrMeta+a');
   await key(page, 'Backspace');
   await key(page, 'Escape');
   await waitCount(page, 0);
@@ -625,6 +629,399 @@ test('text editor overlays the rendered text exactly', async ({ page }) => {
   assert.ok(best.diff < ink * 0.4, `editor and canvas text line up (diff ${best.diff} vs ink ${ink}, shift ${best.dx},${best.dy})`);
 });
 
+/** What the open text editor looks like: focus, caret / selection and applied style. */
+const editorState = (page) =>
+  page.evaluate(() => {
+    const ta = document.querySelector('textarea.text-editor-input');
+    return {
+      editing: window.__quickwb.store.editingId,
+      focused: !!ta && document.activeElement === ta,
+      value: ta?.value,
+      sel: ta && [ta.selectionStart, ta.selectionEnd],
+      color: ta?.style.color,
+      font: ta?.style.font,
+      align: ta?.style.textAlign,
+      opacity: ta?.style.opacity,
+    };
+  });
+const panelButton = (page, label) => page.locator(`.style-panel button[aria-label="${label}"]`);
+const panelGroups = (page) =>
+  page.evaluate(() => [...document.querySelectorAll('.style-panel .style-section > .style-label-row > .style-label')].map((e) => e.textContent));
+/** Stand in for the native colour picker: what it dispatches while picking / on closing. */
+const pickColor = (page, label, value, types = ['input', 'change']) =>
+  page.evaluate(
+    ([label, value, types]) => {
+      const input = document.querySelector(`.style-panel input[aria-label="${label}"]`);
+      input.value = value;
+      for (const t of types) input.dispatchEvent(new Event(t, { bubbles: true }));
+    },
+    [label, value, types],
+  );
+
+test('style panel while typing: restyles the text live, keeps caret and selection, one undo step', async ({ page }) => {
+  await useTool(page, 't', 'text');
+  await page.mouse.click(600, 300);
+  await waitEditing(page);
+  await page.keyboard.type('Hello world');
+  for (let i = 0; i < 5; i++) await key(page, 'ArrowLeft');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.locator('.style-panel').waitFor({ state: 'visible' });
+  assert.deepEqual(await panelGroups(page), ['Stroke', 'Text', 'Opacity']);
+  const id = (await editorState(page)).editing;
+  const same = async (what) => {
+    const s = await editorState(page);
+    assert.equal(s.editing, id, `${what}: still editing`);
+    assert.ok(s.focused, `${what}: the textarea keeps the focus`);
+    assert.deepEqual(s.sel, [6, 8], `${what}: selection kept`);
+    return s;
+  };
+
+  await panelButton(page, 'Red').click();
+  assert.equal((await same('swatch')).color, 'rgb(224, 49, 49)');
+  await panelButton(page, 'Font size extra large').click();
+  assert.match((await same('size')).font, /56px/);
+  await panelButton(page, 'Monospace').click();
+  assert.match((await same('font')).font, /mono/i);
+  await panelButton(page, 'Align center').click();
+  assert.equal((await same('align')).align, 'center');
+
+  // Opacity: a real mouse drag of the slider applies while the button is still down.
+  const range = page.locator('.style-panel input[aria-label="Opacity"]');
+  const box = await range.boundingBox();
+  await page.mouse.move(box.x + box.width - 3, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2, { steps: 5 });
+  await page.waitForFunction(() => Math.abs(window.__quickwb.store.elements[0].style.opacity - 0.5) < 0.11);
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2, { steps: 5 });
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.opacity < 0.42);
+  await page.mouse.up();
+  await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA');
+  const opacity = (await els(page))[0].style.opacity;
+  assert.equal(Number((await same('slider')).opacity), opacity);
+
+  // Custom colour: a click on the chip leaves the caret alone; the picker previews live.
+  await page.locator('.style-panel input[aria-label="Custom stroke colour"]').click();
+  await same('custom chip');
+  await pickColor(page, 'Custom stroke colour', '#123456', ['input']);
+  assert.equal((await same('picker input')).color, 'rgb(18, 52, 86)');
+  await pickColor(page, 'Custom stroke colour', '#654321');
+  assert.equal((await same('picker change')).color, 'rgb(101, 67, 33)');
+
+  await page.keyboard.type('big ');
+  assert.equal((await editorState(page)).value, 'Hello big rld');
+  await key(page, 'Escape');
+  await waitNotEditing(page);
+  const [t] = await els(page);
+  assert.equal(t.text, 'Hello big rld');
+  assert.deepEqual(
+    [t.style.stroke, t.style.fontSize, t.style.fontFamily, t.style.textAlign, t.style.opacity],
+    ['#654321', 56, 'mono', 'center', opacity],
+  );
+  // The whole session is one undo step.
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 0);
+  assert.equal(await page.locator('button[aria-label="Undo"]').isDisabled(), true, 'no second step');
+  await key(page, 'ControlOrMeta+Shift+z');
+  await waitCount(page, 1);
+  assert.equal((await els(page))[0].style.stroke, '#654321');
+});
+
+test('style panel while typing: style-only edits are kept, empty new text leaves no history, labels and notes', async ({ page }) => {
+  const undo = page.locator('button[aria-label="Undo"]');
+  // A new text element that stays empty vanishes, whatever was picked meanwhile.
+  await useTool(page, 't', 'text');
+  await page.mouse.click(600, 250);
+  await waitEditing(page);
+  await panelButton(page, 'Blue').click();
+  await panelButton(page, 'Font size large').click();
+  await key(page, 'Escape');
+  await waitCount(page, 0);
+  assert.equal(await undo.isDisabled(), true, 'no history entry');
+
+  // Shape label (still empty): every shape control and the text ones, no layer / delete row.
+  await drawRect(page, 500, 400, 750, 550);
+  await page.mouse.dblclick(625, 475);
+  await waitEditing(page);
+  await page.locator('.style-panel .seg[aria-label="Font size"]').waitFor();
+  assert.deepEqual(await panelGroups(page), ['Stroke', 'Fill', 'Stroke width', 'Stroke style', 'Text', 'Opacity']);
+  // A style change without any typing survives finishing, as its own single step.
+  await panelButton(page, 'Light blue').click();
+  await panelButton(page, 'Dashed').click();
+  await key(page, 'Escape');
+  await waitNotEditing(page);
+  let [r] = await els(page);
+  assert.deepEqual([r.style.fill, r.style.dash, r.text], ['#a5d8ff', 'dashed', '']);
+  await key(page, 'ControlOrMeta+z');
+  [r] = await els(page);
+  assert.deepEqual([r.style.fill, r.style.dash], ['transparent', 'solid'], 'one undo reverts both');
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 0);
+
+  // Sticky note: fill and text controls, applied while typing.
+  await useTool(page, 'n', 'note');
+  await page.mouse.click(900, 400);
+  await waitEditing(page);
+  const initialFill = (await els(page))[0].style.fill; // the fill last picked
+  await page.keyboard.type('Note');
+  await page.locator('.style-panel .swatches[aria-label="Fill colour"]').waitFor();
+  assert.deepEqual(await panelGroups(page), ['Fill', 'Text', 'Opacity']);
+  await panelButton(page, 'Light green').click();
+  await panelButton(page, 'Align right').click();
+  await page.keyboard.type('!');
+  await page.mouse.click(1200, 800);
+  await waitNotEditing(page);
+  const [n] = await els(page);
+  assert.deepEqual([n.text, n.style.fill, n.style.textAlign], ['Note!', '#b2f2bb', 'right']);
+  // Creating the note is one step, the editing session (text and style together) the next.
+  await key(page, 'ControlOrMeta+z');
+  const [empty] = await els(page);
+  assert.deepEqual([empty.text, empty.style.fill, empty.style.textAlign], ['', initialFill, 'left']);
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 0);
+});
+
+test('style panel while typing: keyboard users tab in and Escape back; anything else ends editing', async ({ page }) => {
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+  const start = async (x, y, text) => {
+    await useTool(page, 't', 'text');
+    await page.mouse.click(x, y);
+    await waitEditing(page);
+    await page.keyboard.type(text);
+  };
+  await start(600, 300, 'abc');
+  await key(page, 'ArrowLeft');
+  await key(page, 'Tab');
+  assert.equal(await focused(), 'Custom stroke colour', 'Tab enters the panel');
+  await key(page, 'Tab');
+  assert.equal(await focused(), 'Ink');
+  await key(page, 'ArrowRight');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.stroke !== 'ink');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-checked') === 'true');
+  assert.ok((await editorState(page)).editing !== null, 'arrows rove without ending the edit');
+  // Pasting with the focus in the panel adds nothing to the board.
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'pasted');
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  });
+  assert.equal(await count(page), 1);
+  await key(page, 'Escape');
+  let s = await editorState(page);
+  assert.ok(s.focused && s.editing !== null, 'Escape returns to the text');
+  assert.deepEqual(s.sel, [2, 2]);
+  // Shift+Tab reaches the last control; Tab from there comes back round.
+  await key(page, 'Shift+Tab');
+  assert.equal(await focused(), 'Opacity');
+  await key(page, 'ArrowLeft');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.opacity === 0.95);
+  await key(page, 'Tab');
+  assert.ok((await editorState(page)).focused);
+  // Typing while a panel button has the focus goes back into the text.
+  await key(page, 'Tab');
+  await page.keyboard.type('XY');
+  s = await editorState(page);
+  assert.equal(s.value, 'abXYc');
+  assert.ok(s.focused);
+  // Mod+Enter from the panel finishes.
+  await key(page, 'Tab');
+  await key(page, 'ControlOrMeta+Enter');
+  await waitNotEditing(page);
+
+  // With the focus in the panel no blur is coming: a press elsewhere still finishes.
+  const leave = async (x, y, how, removed = 0) => {
+    await start(x, y, 'more');
+    await key(page, 'Tab');
+    assert.ok((await editorState(page)).editing !== null);
+    const n = await count(page);
+    await how();
+    await waitNotEditing(page);
+    assert.equal(await count(page), n - removed, 'the press finishes, and does nothing else on the board');
+    if (!removed) assert.equal((await els(page)).at(-1).text, 'more');
+  };
+  await leave(900, 300, () => page.mouse.click(1100, 700)); // canvas
+  // Undo: the session is committed first, so it is what gets undone.
+  await leave(900, 450, () => page.locator('button[aria-label="Undo"]').click(), 1);
+  await leave(900, 450, () => page.locator('.menu-btn').click());
+  await key(page, 'Escape');
+  await leave(900, 600, () => clickToolbar(page, 'Select'));
+  // The same when the focus is still in the text.
+  await start(600, 600, 'last');
+  await clickToolbar(page, 'Select');
+  await waitNotEditing(page);
+});
+
+test('phone: the style sheet works while typing and stays clear of the keyboard and the text', async ({ page }) => {
+  await useTool(page, 't', 'text');
+  await page.touchscreen.tap(150, 330);
+  await waitEditing(page);
+  await page.keyboard.type('Phone text');
+  const toggle = page.locator('.style-toggle-btn');
+  const panel = page.locator('.style-panel');
+  const ta = page.locator('textarea.text-editor-input');
+  await toggle.waitFor();
+  const stillTyping = async (what) => {
+    const s = await editorState(page);
+    assert.ok(s.editing !== null && s.focused, `${what}: still typing`);
+    assert.deepEqual(s.sel, [10, 10], `${what}: caret kept`);
+  };
+  await toggle.tap();
+  await panel.waitFor();
+  await stillTyping('toggle');
+  await panelButton(page, 'Green').tap();
+  await stillTyping('swatch');
+  await panelButton(page, 'Font size large').tap();
+  await stillTyping('size');
+  assert.equal((await els(page))[0].style.stroke, '#2f9e44');
+  const range = panel.locator('input[aria-label="Opacity"]');
+  await range.scrollIntoViewIfNeeded();
+  const rb = await range.boundingBox();
+  await page.touchscreen.tap(rb.x + rb.width * 0.5, rb.y + rb.height / 2);
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].style.opacity < 0.7);
+  await stillTyping('slider');
+
+  // An on-screen keyboard shrinks only the visual viewport.
+  const keyboard = (height) =>
+    page.evaluate((height) => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => height });
+      window.visualViewport.dispatchEvent(new Event('resize'));
+    }, height);
+  const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 200)))));
+  const check = async (what, visible) => {
+    await settle();
+    const [p, t, b] = [await panel.boundingBox(), await ta.boundingBox(), await toggle.boundingBox()];
+    assert.ok(b.y >= 0 && b.y + b.height <= visible, `${what}: toggle above the keyboard (${b.y + b.height} <= ${visible})`);
+    assert.ok(p.y >= 0 && p.y + p.height <= visible, `${what}: sheet above the keyboard (${p.y}..${p.y + p.height} <= ${visible})`);
+    assert.ok(p.height >= 110, `${what}: sheet usable (${p.height})`);
+    assert.ok(!overlaps(p, t), `${what}: sheet clear of the text (sheet ${p.y}..${p.y + p.height}, text ${t.y}..${t.y + t.height})`);
+  };
+  await keyboard(500);
+  await check('text in the upper half', 500);
+  // Text low in the visible part: the sheet goes above it.
+  await page.evaluate(() => {
+    const { store } = window.__quickwb;
+    store.setCamera({ ...store.camera, y: store.camera.y - 90 });
+  });
+  await check('text just above the keyboard', 500);
+  assert.ok((await panel.boundingBox()).y < (await ta.boundingBox()).y, 'docked above the text');
+  await panelButton(page, 'Red').tap();
+  await stillTyping('swatch with the keyboard up');
+
+  await keyboard(844);
+  await page.keyboard.type(' ok');
+  await page.touchscreen.tap(60, 650); // the board, below the text and the sheet: finish
+  await waitNotEditing(page);
+  const [t] = await els(page);
+  assert.deepEqual([t.text, t.style.stroke], ['Phone text ok', '#e03131']);
+  await settle();
+  assert.equal(await panel.evaluate((e) => e.style.top + e.style.bottom + e.style.maxHeight), '', 'back to the stylesheet');
+}, { mobile: true });
+
+const boxesOverlap = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+/** An on-screen keyboard shrinks only the visual viewport. */
+const fakeKeyboard = (page, height) =>
+  page.evaluate((height) => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => height });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  }, height);
+const settled = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 200)))));
+
+test('style panel while typing: the card moves out of the way of the text', async ({ page }) => {
+  const panel = page.locator('.style-panel');
+  const ta = page.locator('textarea.text-editor-input');
+  const clear = async (what) => {
+    await settled(page);
+    const [p, t] = [await panel.boundingBox(), await ta.boundingBox()];
+    assert.ok(!boxesOverlap(p, t), `${what}: panel ${JSON.stringify(p)} clear of the text ${JSON.stringify(t)}`);
+    assert.ok(p.x >= 0 && p.x + p.width <= DESKTOP.width && p.y >= 0 && p.y + p.height <= DESKTOP.height, `${what}: panel on screen`);
+    assert.ok(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === 'TEXTAREA', [t.x + 3, t.y + t.height / 2]), `${what}: text visible`);
+    return p;
+  };
+  // Where the card usually is: it goes to the other side.
+  await page.mouse.dblclick(120, 300);
+  await waitEditing(page);
+  await page.keyboard.type('Under the panel');
+  await panel.waitFor({ state: 'visible' });
+  assert.ok((await clear('new text at the left')).x > DESKTOP.width / 2, 'docked right');
+  await panelButton(page, 'Red').click();
+  await clear('after a swatch');
+  assert.ok((await editorState(page)).focused, 'still typing');
+  await key(page, 'Escape');
+  await waitNotEditing(page);
+  await key(page, 'Escape');
+  assert.equal(await panel.evaluate((e) => e.style.left + e.style.right + e.style.top), '', 'back to the stylesheet');
+
+  // Elsewhere it stays on the left.
+  await page.mouse.dblclick(700, 500);
+  await waitEditing(page);
+  await page.keyboard.type('Out in the open');
+  assert.ok((await clear('text in the middle')).x < 100, 'stays left');
+  await key(page, 'Escape');
+  await waitNotEditing(page);
+  await key(page, 'Escape');
+
+  // A line across both sides: the card goes under it.
+  await page.mouse.dblclick(120, 180);
+  await waitEditing(page);
+  await page.keyboard.type('wide '.repeat(60));
+  await clear('text across the window');
+});
+
+for (const [width, height, visible, at, textStaysClear] of [
+  [568, 320, 160, [200, 120], false],
+  [568, 320, 160, [40, 120], true],
+  [320, 568, 270, [60, 250], true],
+]) {
+  test(`phone ${width}x${height} with a keyboard, text at x=${at[0]}: the style sheet stays usable`, async ({ page }) => {
+    await useTool(page, 't', 'text');
+    await page.touchscreen.tap(at[0], at[1]);
+    await waitEditing(page);
+    await page.keyboard.type('Low room');
+    await fakeKeyboard(page, visible);
+    await page.locator('.style-toggle-btn').tap();
+    const panel = page.locator('.style-panel');
+    await panel.waitFor();
+    await settled(page);
+    const [p, b] = [await panel.boundingBox(), await page.locator('.style-toggle-btn').boundingBox()];
+    assert.ok(p.height >= 110, `sheet usable (${JSON.stringify(p)})`);
+    assert.ok(p.y >= 0 && p.y + p.height <= visible, `sheet above the keyboard (${p.y}..${p.y + p.height})`);
+    assert.ok(p.x >= 0 && p.x + p.width <= width && p.width >= 200, `sheet on screen (${JSON.stringify(p)})`);
+    assert.ok(!boxesOverlap(p, b), 'sheet clear of its button');
+    const t = await page.locator('textarea.text-editor-input').boundingBox();
+    if (textStaysClear) assert.ok(!boxesOverlap(p, t), `sheet ${JSON.stringify(p)} clear of the text ${JSON.stringify(t)}`);
+    assert.ok(b.y >= 0 && b.y + b.height <= visible, 'button above the keyboard');
+    await panelButton(page, 'Red').tap();
+    assert.equal((await els(page))[0].style.stroke, '#e03131');
+    assert.ok((await editorState(page)).focused, 'still typing');
+  }, { mobile: true, viewport: { width, height } });
+}
+
+test('phone: a tapped sticky note, and a double-tapped one, keep the editor open', async ({ page }) => {
+  const typing = async (what) => {
+    await waitEditing(page);
+    await page.waitForTimeout(400);
+    const s = await editorState(page);
+    assert.ok(s.editing !== null && s.focused, `${what}: still editing (${JSON.stringify(s)})`);
+  };
+  await useTool(page, 'n', 'note');
+  await page.touchscreen.tap(200, 400);
+  await typing('new note');
+  await page.keyboard.type('Tapped');
+  await page.touchscreen.tap(60, 700);
+  await waitNotEditing(page);
+  assert.equal((await els(page))[0].text, 'Tapped');
+  await useTool(page, 'v', 'select');
+  await page.waitForTimeout(400);
+  const [n] = await els(page);
+  const p = await toScreen(page, n.x + n.w / 2, n.y + n.h / 2);
+  await page.touchscreen.tap(p.x, p.y);
+  await page.touchscreen.tap(p.x, p.y);
+  await typing('double tap');
+  await page.keyboard.type(' twice');
+  assert.equal((await els(page))[0].text, 'Tapped twice');
+}, { mobile: true });
+
 test('style panel applies to the selection and to new elements', async ({ page }) => {
   const r = await drawRect(page, 600, 300, 800, 450);
   const panel = page.locator('.style-panel');
@@ -678,7 +1075,7 @@ test('eraser removes what it touches', async ({ page }) => {
   await drag(page, 600, 200, 600, 470, { steps: 20 });
   await waitCount(page, 1);
   assert.equal((await els(page))[0].x, 900);
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 3);
 });
 
@@ -747,9 +1144,9 @@ test('zoom: ctrl+wheel keeps the point under the cursor; buttons, fit, reset', a
   approx(s.x, DESKTOP.width / 2, 30, 'fit centre x');
   approx(s.y, DESKTOP.height / 2, 30, 'fit centre y');
   // Keyboard: Mod+0 resets, Mod+= zooms in.
-  await key(page, 'Control+0');
+  await key(page, 'ControlOrMeta+0');
   assert.equal((await cam(page)).z, 1);
-  await key(page, 'Control+Equal');
+  await key(page, 'ControlOrMeta+Equal');
   assert.ok((await cam(page)).z > 1);
   await key(page, 'Shift+Digit1');
   const s2 = await toScreen(page, r.x + r.w / 2, r.y + r.h / 2);
@@ -812,7 +1209,7 @@ test('deep zoom: draw at z >= 1e9 and z <= 1e-6, then fit', async ({ page }) => 
   c = await cam(page);
   assert.ok(Number.isFinite(c.z) && c.z > 0 && Number.isFinite(c.x) && Number.isFinite(c.y), 'finite camera');
   // Undo history still intact at the end.
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 4);
 });
 
@@ -938,13 +1335,13 @@ test('save .qwb, clear, open .qwb round trip', async ({ page }) => {
   // Open via Mod+O and the file chooser.
   const file = path.join(OUT, 'roundtrip.qwb');
   await writeFile(file, saved.bytes);
-  await chooseFiles(page, () => key(page, 'Control+o'), [file]);
+  await chooseFiles(page, () => key(page, 'ControlOrMeta+o'), [file]);
   await waitCount(page, before.length);
   assert.deepEqual(await els(page), before);
   const img = (await els(page)).find((e) => e.type === 'image');
   assert.ok(await page.evaluate((id) => window.__quickwb.store.assets.get(id)?.blob.size > 0, img.assetId), 'asset restored');
   // Opening over a non-empty board asks first; cancelling keeps the board.
-  await chooseFiles(page, () => key(page, 'Control+o'), [file]);
+  await chooseFiles(page, () => key(page, 'ControlOrMeta+o'), [file]);
   const dlg = page.getByRole('dialog');
   await dlg.waitFor();
   await dlg.getByRole('button', { name: 'Cancel' }).click();
@@ -953,7 +1350,7 @@ test('save .qwb, clear, open .qwb round trip', async ({ page }) => {
   // A broken file shows an error toast and changes nothing.
   const bad = path.join(OUT, 'broken.qwb');
   await writeFile(bad, 'not a board');
-  await chooseFiles(page, () => key(page, 'Control+o'), [bad]);
+  await chooseFiles(page, () => key(page, 'ControlOrMeta+o'), [bad]);
   await page.locator('.toast').first().waitFor();
   assert.equal(await count(page), before.length);
 });
@@ -1095,7 +1492,7 @@ test('export: transparent background and dark theme', async ({ page }) => {
   await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
   await menu(page, 'Dark theme');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
-  await key(page, 'Control+e');
+  await key(page, 'ControlOrMeta+e');
   await page.waitForFunction(() => window.__quickwb.store.mode === 'export');
   // Background setting is remembered for the session: switch it back on.
   assert.equal(await page.locator('.eb-switch').getAttribute('aria-checked'), 'false', 'background choice remembered');
@@ -1233,11 +1630,11 @@ test('undo in a creation tool leaves no selection', async ({ page }) => {
   await useTool(page, 'p', 'pen');
   await stroke(page, wave(600, 600, 100, 20));
   await waitCount(page, 2);
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 1);
   assert.equal(await tool(page), 'pen');
   assert.deepEqual(await selection(page), [], 'no selection in the pen tool after undo');
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].x === 300);
   assert.deepEqual(await selection(page), [], 'still no selection');
   // Backspace in the pen tool deletes nothing.
@@ -1381,7 +1778,7 @@ test('lock / unlock via the context menu; draw on a locked image; the eraser kee
   await useTool(page, 'v', 'select');
   await page.mouse.click(c.x, c.y);
   assert.deepEqual(await selection(page), [img.id]);
-  await key(page, 'Control+Shift+L');
+  await key(page, 'ControlOrMeta+Shift+L');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
   await until(async () => (await savedBoard(page))?.document.elements[0]?.locked === true);
   await reload(page);
@@ -1390,7 +1787,7 @@ test('lock / unlock via the context menu; draw on a locked image; the eraser kee
 
 test('keyboard only: lock with Mod+Shift+L, then Unlock all from Shift+F10 and from the main menu', async ({ page }) => {
   const r = await drawRect(page, 500, 300, 700, 420);
-  await key(page, 'Control+Shift+L');
+  await key(page, 'ControlOrMeta+Shift+L');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
   const focusedItem = () => page.evaluate(() => (document.activeElement?.matches('[role^="menuitem"]') ? document.activeElement.textContent : ''));
   const pick = async (label) => {
@@ -1408,7 +1805,7 @@ test('keyboard only: lock with Mod+Shift+L, then Unlock all from Shift+F10 and f
   assert.deepEqual(await selection(page), [r.id], 'unlocked element is selected');
   assert.equal(await tool(page), 'select');
   // Lock again; the main menu (reached with Tab) offers Unlock all too.
-  await key(page, 'Control+Shift+L');
+  await key(page, 'ControlOrMeta+Shift+L');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].locked === true);
   await page.locator('.menu-btn').focus();
   await key(page, 'ArrowDown');
@@ -1594,7 +1991,7 @@ test('empty-board hint appears and disappears', async ({ page }) => {
   await menu(page, 'Light theme');
   await drawRect(page, 500, 300, 700, 400);
   await hint.waitFor({ state: 'hidden' });
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 0);
   await hint.waitFor({ state: 'visible' });
   await startExport(page);
@@ -2236,10 +2633,10 @@ test('solve happy path: one request, the answer lands beside the question as one
 
   // ---- one undo step
   assert.equal(await page.evaluate(() => window.__quickwb.store.hasUncommitted), false);
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, question.length);
   assert.deepEqual(await els(page), question, 'undo removes the whole answer and nothing else');
-  await key(page, 'Control+Shift+z');
+  await key(page, 'ControlOrMeta+Shift+z');
   await waitCount(page, after.length);
   assert.deepEqual(await els(page), after, 'redo restores it');
 
@@ -2433,10 +2830,10 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   assert.equal(await chip.isVisible(), false);
   approx(list[2].w, 200, 6, 'the stroke drawn across the arrival is whole');
   // The answer is its own undo step, after the stroke.
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 3);
   assert.deepEqual((await els(page)).map((e) => e.type), ['text', 'path', 'path']);
-  await key(page, 'Control+z');
+  await key(page, 'ControlOrMeta+z');
   await waitCount(page, 2);
 
   // ---- a tool kept active (Q) stays for the next question: the answer arrives unselected
@@ -2682,7 +3079,7 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
   await giveKey(page);
   const { GRAPH_W_PX, AXIS_OVERHANG_PX } = await graphSizes(page);
   for (const z of [1e-6, 1e6]) {
-    await key(page, 'Control+a');
+    await key(page, 'ControlOrMeta+a');
     await key(page, 'Delete');
     await waitCount(page, 0);
     await page.evaluate((z) => window.__quickwb.store.setCamera({ x: 12345 / z, y: -6789 / z, z }), z);
@@ -2747,6 +3144,9 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
 async function main() {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
+  // Every page load asks the account server for the session, which opens its database.
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'quickwb-e2e-'));
+  process.env.QUICKWB_DATA_DIR = dataDir;
   const port = await freePort();
   const server = await createServer({
     root: ROOT,
@@ -2785,7 +3185,11 @@ async function main() {
   } finally {
     await browser.close();
     await server.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
+  const accounts = await runAccountTests(filter);
+  passed += accounts.passed;
+  failed += accounts.failed;
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

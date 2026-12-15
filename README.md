@@ -1,9 +1,11 @@
 # QuickWB
 
 A simple, minimalistic whiteboard and notes app that runs in the browser. The
-board is infinite in both directions and in zoom (from 1e-12 to 1e12), and
-your boards stay on your machine: there is no server and no account. The one exception is the
-optional [Solve tool](#solve-tool), which sends the area you highlight to the Claude API.
+board is infinite in both directions and in zoom (from 1e-12 to 1e12). Without
+signing in your board stays in your browser. If the app is served by its own
+server you can also create an [account](#accounts), which keeps your boards
+there, encrypted. The optional [Solve tool](#solve-tool) sends the area you
+highlight to the Claude API.
 
 ## Features
 
@@ -32,9 +34,11 @@ optional [Solve tool](#solve-tool), which sends the area you highlight to the Cl
   whole answer. Also works on a selection (right-click, "Solve selection"). Needs your own Claude API
   key, see [Solve tool](#solve-tool)
 - Light and dark theme
-- Autosave in the browser (IndexedDB), plus save / open of `.qwb` board files. There is one saved
-  board per browser profile and only one tab autosaves it at a time: a second tab shows a notice and
-  does not save until the first tab is closed (use Save to file to keep its changes)
+- Autosave in the browser (IndexedDB), plus save / open of `.qwb` board files. Signed out there is
+  one saved board per browser profile and only one tab autosaves it at a time: a second tab shows a
+  notice and does not save until the first tab is closed (use Save to file to keep its changes)
+- Optional [accounts](#accounts): several named boards per user, saved on the server and encrypted,
+  available from any browser you sign in on
 - Works with mouse, pen and touch; adapts to phone screens
 
 ## Running
@@ -44,18 +48,58 @@ Vitest 5 and pdfjs-dist 6 set these limits, and Vitest does not support Node 23 
 
 ```sh
 npm install
-npm run dev        # development server at http://localhost:5173
+npm run dev        # development server at http://localhost:5173 (with the account API)
+npm start          # build, then serve the app and the account API at port 4173
 npm run build      # type-check and production build into dist/
-npm run preview    # serve the production build
+npm run preview    # build, then serve with Vite's preview server (account API included)
 npm test           # unit tests (Vitest)
 npm run e2e        # end-to-end tests (Playwright + Chromium, starts its own dev server)
 ```
 
+Use `npm start` to run QuickWB for real; `npm run preview` is for trying a build (it serves plain
+http only and ignores `QUICKWB_TLS_*`).
+
 `npm run e2e` needs the Playwright Chromium browser (`npx playwright install chromium`).
 Pass a substring to run a subset, e.g. `npm run e2e -- export`. Failure screenshots go to
-`e2e/out/`.
+`e2e/out/`. The account tests (`e2e/accounts.mjs`) build the app and run their own servers on
+temporary data directories.
 
-The production build uses relative paths, so `dist/` can be served from any directory.
+The production build uses relative paths, so `dist/` can be served from any directory. A static host
+serves the whole app without accounts.
+
+### Server settings
+
+`npm start` reads these environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `4173` | Port to listen on |
+| `HOST` | every interface | Address to listen on |
+| `QUICKWB_DATA_DIR` | `data/` in the project | Where the database lives |
+| `QUICKWB_ALLOW_SIGNUP` | `true` | `false` turns off creating accounts |
+| `QUICKWB_MAX_ACCOUNTS` | `20` | No more accounts can be created once there are this many |
+| `QUICKWB_QUOTA_MB` | `2048` | Storage per user, in MiB |
+| `QUICKWB_TLS_CERT`, `QUICKWB_TLS_KEY` | unset | PEM certificate and key; with both set it serves https |
+
+For example `QUICKWB_DATA_DIR=/var/lib/quickwb QUICKWB_ALLOW_SIGNUP=false npm start` (create your
+accounts first, then turn sign-up off).
+
+**Use https** for anything but your own machine. Over plain http the password, the session cookie,
+your boards and your API key travel unencrypted and can be read on the network (Tailscale encrypts
+the traffic between your devices; a plain LAN does not). Either set the two TLS variables or put the
+server behind a reverse proxy that terminates TLS and sends `X-Forwarded-Proto`, the original
+`Host` and `X-Forwarded-For`. The proxy must set `X-Forwarded-For` itself (nginx:
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`): sign-in attempts are limited by
+that address, and one passed through from the client could be made up. The app warns on its sign-in
+form when the connection is not secure.
+
+Anyone who can reach the port can create an account while sign-up is on, and each account may fill
+its whole quota: turn it off once your accounts exist.
+
+**Backups.** Everything is in the data directory (`quickwb.sqlite` and, while running, its `-wal` and
+`-shm` files). Stop the server and copy the whole directory, or back up the live database with
+`sqlite3 quickwb.sqlite ".backup copy.sqlite"`. Treat copies as private: the contents are encrypted
+with the users' passwords, so a weak password can be guessed offline.
 
 ## Keyboard shortcuts
 
@@ -74,11 +118,60 @@ Press `?` in the app (or open the menu, Keyboard shortcuts) for the full list. T
 | Delete / Backspace | Delete the selection |
 | Arrow keys | Nudge the selection (10 px with Shift) |
 | Enter / Esc | Edit the selected text / finish editing |
+| Tab (while typing) | Go to the style panel, which stays open for the text (Esc goes back) |
 | Mod+= / Mod+- / Mod+0 / Shift+1 | Zoom in, out, to 100%, to fit |
 | Space + drag | Pan |
 | Mod+S / Mod+O / Mod+E | Save board, open board, export |
 
 Mod is Cmd on macOS and Ctrl elsewhere.
+
+## Accounts
+
+Accounts are optional and need the QuickWB server (`npm start`, or the dev / preview server). Without
+it there is no account UI. Signed out, the app works as it always did: one board in the browser,
+autosaved to IndexedDB.
+
+Sign in or create an account from the main menu, or with the button beside Export on wide screens.
+Usernames are 3 to 32 letters, digits, `.`, `-` or `_`; passwords at least 8 characters. **A
+forgotten password cannot be recovered**, and there is no reset: your data is encrypted with it.
+
+- **Your boards** (Menu > My boards): open, create, rename and delete them. The last one you had
+  open comes back next time.
+- **Moving in.** When you sign in, the app offers to copy the board in this browser into your account
+  (the browser keeps its copy) and, if the account has no Claude API key yet, to move the key there.
+- **Saving.** Changes are saved to the server automatically; the status below Export says Saved,
+  Saving, Not saved (and retrying), Signed out, Conflict or Too large. The board is never written to
+  the browser's storage while you are signed in, so keep the tab open until it says Saved (the browser
+  warns you if you try to leave earlier).
+- **Conflicts.** A board changed somewhere else since you opened it is never overwritten: keep yours
+  as a copy, or load the latest. Panning and zooming do not count: if that is all that happened
+  elsewhere, your changes are saved; if that is all you did here, the newer version is simply loaded
+  (after a running Solve has finished).
+- **Sessions** last 30 days after their last use. If one ends while you work, sign in again in place
+  and saving continues.
+- **Offline.** If you were signed in and the server cannot be reached, you get this browser's own
+  board and a notice saying so. Changes to it are not added to your account.
+- **Account** (in the menu): change the password (signs out your other devices and replaces this
+  one's session), sign out, or delete the account with everything in it.
+- **Password guessing** is refused for up to 15 minutes: after 10 wrong passwords for one name from
+  one address, 60 attempts from one address over all names, or 30 wrong passwords for one name over
+  all addresses. The last limit does not apply to an address that signed in successfully as that name in the past 30 days, so someone
+  guessing at your name cannot lock you out of the places you already use. A new device or network
+  can still be refused while the guessing goes on. The server keeps this list in memory: after a
+  restart an address counts as known again once it has signed in.
+
+**What is encrypted.** On the server, board contents, board names, files (contents, names and types)
+and your settings including the API key are encrypted (AES-256-GCM) with a per-user key that is
+wrapped by your password; the server stores no master key. A copy of the database alone therefore
+opens nothing without a user's password. Stored in the clear: usernames, record ids, sizes, version
+numbers and timestamps.
+
+**What it does not protect against.** This is encryption at rest, not end-to-end: the server receives
+your password and sees your data in plain text while it handles your requests, so whoever controls
+the running server can read it. Protect the transport with https. In the browser nothing about your
+account is stored except your user name, the id of the board you had open, the session cookie and,
+after copying this browser's board into an account, a fingerprint of what was copied (so that it is
+not offered again).
 
 ## Solve tool
 
@@ -96,15 +189,16 @@ physics, but it will try whatever you highlight.
 **Setup.** Solve uses the Claude API with your own key. Create one in the
 [Claude Console](https://platform.claude.com/settings/keys); the first solve asks for it, and
 Menu > Solve settings changes or removes it later. The same dialog picks the model: Claude Opus 5.5
-(default), Fable 5.2 (most capable, slower), Sonnet 5.5 or Haiku 5.5 (faster). The key and the model
-are stored in this browser's localStorage only, never in the autosaved board or in a `.qwb` file.
-Requests are billed to your API account.
+(default), Fable 5.2 (most capable, slower), Sonnet 5.5 or Haiku 5.5 (faster). Signed out, the key and
+the model are stored in this browser's localStorage only; signed in, in your [account](#accounts),
+encrypted on the server. Neither is ever part of a board or a `.qwb` file. Requests are billed to
+your API account.
 
 **Privacy.** Nothing leaves your machine until you use Solve. Each solve sends one request from your
 browser straight to Anthropic's API (`api.anthropic.com`), authenticated with your key: a picture of
 the highlighted area (drawn on a light background, at most 1568 px on its longer side) and the text
-of the typed elements that touch it. The rest of the board is not sent, and there is no QuickWB server in
-between.
+of the typed elements that touch it. The rest of the board is not sent, and the request does not pass
+through the QuickWB server, also when you are signed in.
 
 **Limits.**
 
@@ -134,6 +228,9 @@ unknown or malformed data is dropped rather than trusted.
   on first use) with its prompt and answer schema, the expression compiler and curve sampler for graphs,
   and the layout that turns an answer into board elements
 - `src/io/` import, clipboard, PNG / PDF export, `.qwb` files, autosave
+- `src/account/` the browser side of accounts: API client, loading and saving boards, account UI
+- `server/` the account API and production server (Node built-ins only, SQLite); `protocol.ts` is
+  the contract shared with the browser
 - `tests/` unit tests (Vitest, Node environment)
 - `e2e/` end-to-end suite (`run.mjs`)
 
@@ -146,6 +243,8 @@ every tab saves.
 
 ## Known limitations
 
+- The same account board open in two tabs or devices is not merged: the second one to save a change
+  is told about the conflict.
 - Precision at extreme magnification: shapes, strokes and raster images stay exact at any zoom, but
   text glyphs and SVG images are drawn through the canvas transform, so once a single glyph or SVG is
   magnified beyond roughly 10 million screen pixels its edges move in coarse steps and fine SVG

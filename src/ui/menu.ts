@@ -7,7 +7,7 @@
  * where the toolbar has no room for its button), (separator) Select all,
  * Unlock all (disabled when nothing is locked), Zoom to fit, Clear board, (separator) Theme (light/dark toggle),
  * Solve settings (API key and model of the solve tool), Keyboard shortcuts. Each row shows its shortcut on the
- * right. Proper menu semantics (role=menu/menuitem, arrow-key navigation,
+ * right. With a server, the account entries (app.accountMenu) follow at the end. Proper menu semantics (role=menu/menuitem, arrow-key navigation,
  * Escape closes, click outside closes, focus returns to the button).
  * Hidden in export mode (the export bar takes over).
  */
@@ -28,6 +28,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
     const dark = store.theme === 'dark';
     const empty = store.elements.length === 0;
     const anyLocked = store.elements.some((el) => el.locked);
+    const account = app.accountMenu?.() ?? [];
     return [
       { label: 'Open…', icon: 'open', keys: 'Mod+O', onSelect: actions.openBoard },
       { label: 'Save to file', icon: 'download', keys: 'Mod+S', onSelect: actions.saveBoard },
@@ -43,6 +44,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
       { label: dark ? 'Light theme' : 'Dark theme', icon: dark ? 'sun' : 'moon', onSelect: actions.toggleTheme },
       { label: 'Solve settings…', icon: 'settings', onSelect: actions.openSolveSettings },
       { label: 'Keyboard shortcuts', icon: 'keyboard', keys: '?', onSelect: actions.showHelp },
+      ...(account.length > 0 ? ['separator' as const, ...account] : []),
     ];
   };
 

@@ -15,11 +15,24 @@
  *    screen (> viewport height / 2), first zoom the camera so the element is
  *    comfortably visible.
  *  - On every input: update the element transiently so boxes/notes resize live.
- *  - Follows camera changes (pan/zoom while editing keeps it aligned).
- *  - Finish when: Escape, Mod+Enter, blur, or store.editingId changes to
- *    something else. On finish: trim trailing whitespace; an empty 'text'
- *    element is removed; if nothing changed -> store.rollback(); otherwise
- *    store.commit(). Then store.setEditing(null) (if still pointing at it).
+ *  - Follows camera changes (pan/zoom while editing keeps it aligned) and
+ *    style changes (colour, font, alignment, opacity apply to the textarea live).
+ *  - Finish when: Escape, Mod+Enter, focus or a press leaving the editing area,
+ *    or store.editingId changes to something else. On finish: trim trailing
+ *    whitespace; an empty 'text' element is removed; if neither the text nor
+ *    the style changed -> store.rollback(); otherwise store.commit() (one undo
+ *    step for the session). Then store.setEditing(null) (if still pointing at it).
+ *  - The editing area is the textarea plus chrome marked `data-keeps-editing`
+ *    (the style panel and its narrow-screen toggle), which works on the text
+ *    being edited without ending the session:
+ *      - mouse / touch presses there do not take the focus (caret, selection
+ *        and on-screen keyboard stay); the slider, which needs the focus to be
+ *        dragged with a mouse, hands it back on release;
+ *      - Tab / Shift+Tab move from the text into the panel and back round to
+ *        it; Escape in the panel returns to the text (a second Escape
+ *        finishes), Mod+Enter finishes, and typing goes back to the text;
+ *      - a press or focus elsewhere finishes, also while the focus is in the
+ *        panel (presses on the canvas are left to the tool controller).
  *  - Key events inside the textarea must not reach global shortcuts.
  *  - The textarea is never rendered below 16 px / above 200 px (iOS zoom,
  *    absurd sizes): the wrapper is CSS-scaled instead so it still coincides.
@@ -29,9 +42,10 @@ import { fitRect } from '../core/camera';
 import { LINE_HEIGHT } from '../core/constants';
 import { relayout } from '../core/elements';
 import { fontCss, labelPadding, layoutText } from '../core/text';
-import type { ShapeElement, TextElement, WBElement } from '../core/types';
+import type { ShapeElement, Style, TextElement, WBElement } from '../core/types';
 import { textColor } from '../render/renderer';
 import { h } from './dom';
+import { focusedByPointer } from './focusorigin';
 
 type TextBearing = ShapeElement | TextElement;
 
@@ -40,6 +54,21 @@ const MAX_FONT_PX = 200;
 /** Below / above these on-screen sizes the camera is adjusted when editing starts. */
 const TOO_SMALL_PX = 10;
 const COMFY_FONT_PX = 24;
+/** Chrome carrying this attribute belongs to the editing area (see above). */
+const KEEPS_EDITING = '[data-keeps-editing]';
+
+function keepsEditing(target: EventTarget | null): HTMLElement | null {
+  return target instanceof Element ? target.closest<HTMLElement>(KEEPS_EDITING) : null;
+}
+
+function sameStyle(a: Style, b: Style): boolean {
+  return (Object.keys(a) as (keyof Style)[]).every((k) => a[k] === b[k]);
+}
+
+/** A press on the scrollbar of a scrolling panel (cancelling it would stop the scrollbar drag). */
+function onScrollbar(e: MouseEvent, holder: HTMLElement): boolean {
+  return e.target === holder && (e.offsetX >= holder.clientWidth || e.offsetY >= holder.clientHeight);
+}
 
 function isTextBearing(el: WBElement | undefined): el is TextBearing {
   return !!el && (el.type === 'text' || el.type === 'rect' || el.type === 'ellipse' || el.type === 'diamond' || el.type === 'note');
@@ -47,8 +76,9 @@ function isTextBearing(el: WBElement | undefined): el is TextBearing {
 
 interface Session {
   readonly id: string;
-  /** Text when editing started (decides rollback vs commit). */
+  /** Text and style when editing started (decide rollback vs commit). */
   readonly original: string;
+  readonly originalStyle: Style;
   readonly wrap: HTMLElement;
   readonly ta: HTMLTextAreaElement;
   readonly dispose: () => void;
@@ -119,6 +149,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.style.lineHeight = String(LINE_HEIGHT);
     ta.style.color = color;
     ta.style.caretColor = ta.style.color;
+    ta.style.opacity = String(el.style.opacity);
     const align = isText || isNote ? el.style.textAlign : 'center';
     ta.style.textAlign = align;
 
@@ -162,7 +193,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
             store.removeElements([s.id]);
             store.commit();
           }
-        } else if (text === s.original) {
+        } else if (text === s.original && sameStyle(cur.style, s.originalStyle)) {
           store.rollback();
         } else {
           store.commit();
@@ -216,14 +247,104 @@ export function initTextEditor(app: App, root: HTMLElement): void {
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
         e.preventDefault();
         finish();
+      } else if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const stops = tabStops();
+        const next = stops[e.shiftKey ? stops.length - 1 : 0];
+        if (!next) return;
+        e.preventDefault();
+        next.focus({ preventScroll: true });
       }
     };
     const stop = (e: Event): void => e.stopPropagation();
-    const onBlur = (): void => {
+
+    // ----- the rest of the editing area (style panel and toggle)
+    /** A pointer is down on the editing chrome. */
+    let pressInside = false;
+    let pointerType = 'mouse';
+    const backToText = (): void => {
+      if (session === s) ta.focus({ preventScroll: true });
+    };
+    const tabStops = (): HTMLElement[] =>
+      Array.from(document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(`${KEEPS_EDITING} :is(button, input)`)).filter(
+        (c) => c.tabIndex >= 0 && !c.disabled && c.getClientRects().length > 0,
+      );
+    const onBlur = (e: FocusEvent): void => {
       // Window lost focus (tab switch): keep editing, the caret returns with the window.
       if (document.activeElement === ta) return;
+      if (pressInside || keepsEditing(e.relatedTarget)) return;
       finish();
     };
+    const onPointerDown = (e: PointerEvent): void => {
+      pointerType = e.pointerType;
+      pressInside = keepsEditing(e.target) !== null;
+      // Presses on the canvas end the session through the tool controller, which also swallows them.
+      if (pressInside || e.target === ta || e.target instanceof HTMLCanvasElement) return;
+      // With the focus on a panel control no blur is coming; otherwise onBlur decides.
+      if (document.activeElement !== ta) finish();
+    };
+    const onMouseDown = (e: MouseEvent): void => {
+      const holder = keepsEditing(e.target);
+      if (!holder || onScrollbar(e, holder)) return;
+      // Dragging a slider with a mouse is the default action of this event; touch dragging is not.
+      if (pointerType !== 'touch' && e.target instanceof HTMLInputElement && e.target.type === 'range') return;
+      e.preventDefault();
+    };
+    const onPointerEnd = (): void => {
+      if (!pressInside) return;
+      pressInside = false;
+      const active = document.activeElement;
+      // Body: a browser that focuses nothing for the pressed control (Safari and its slider).
+      if (active !== document.body && !keepsEditing(active)) return;
+      // The native colour picker is left alone: its own 'change' returns to the text.
+      if (active instanceof HTMLInputElement && active.type === 'color') return;
+      // Touch: at once, so it still counts as the user's gesture for the on-screen keyboard.
+      if (pointerType === 'touch') backToText();
+      else setTimeout(backToText, 0);
+    };
+    const onChange = (e: Event): void => {
+      const t = e.target;
+      // A colour picked with the pointer returns to the text; a keyboard user stays on the control.
+      if (t instanceof HTMLInputElement && t.type === 'color' && keepsEditing(t) && (document.activeElement !== t || focusedByPointer(t))) {
+        setTimeout(backToText, 0);
+      }
+    };
+    const onFocusIn = (e: FocusEvent): void => {
+      if (e.target !== ta && !keepsEditing(e.target)) finish();
+    };
+    const onOutsideKey = (e: KeyboardEvent): void => {
+      const inside = keepsEditing(e.target) !== null;
+      // document.body: the focused panel control vanished in a rebuild.
+      if (e.target === ta || (!inside && e.target !== document.body)) return;
+      if (e.isComposing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        backToText();
+      } else if (e.key === 'Enter' && mod) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish();
+      } else if (e.key === 'Tab') {
+        const stops = tabStops();
+        const i = e.target instanceof HTMLElement ? stops.indexOf(e.target) : -1;
+        if (i < 0) return;
+        e.preventDefault();
+        (stops[i + (e.shiftKey ? -1 : 1)] ?? ta).focus({ preventScroll: true });
+      } else if (!mod && !e.altKey && ((e.key.length === 1 && e.key !== ' ') || e.key === 'Backspace')) {
+        // Moving the focus during keydown sends the character to the textarea.
+        backToText();
+      }
+    };
+    const areaListeners = [
+      ['pointerdown', onPointerDown],
+      ['mousedown', onMouseDown],
+      ['pointerup', onPointerEnd],
+      ['pointercancel', onPointerEnd],
+      ['change', onChange],
+      ['focusin', onFocusIn],
+      ['keydown', onOutsideKey],
+    ] as [string, EventListener][];
     // The textarea sits above the canvas; give it the board's wheel pan / zoom.
     const onWheel = (e: WheelEvent): void => {
       const canvas = document.getElementById('board');
@@ -241,14 +362,17 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     const s: Session = {
       id,
       original: el.text,
+      originalStyle: el.style,
       wrap,
       ta,
       dispose: () => {
         ta.removeEventListener('blur', onBlur);
+        for (const [type, fn] of areaListeners) document.removeEventListener(type, fn, true);
         wrap.remove();
       },
     };
     session = s;
+    for (const [type, fn] of areaListeners) document.addEventListener(type, fn, true);
     layer.append(wrap);
     place(s);
     ta.focus({ preventScroll: true });

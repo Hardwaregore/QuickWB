@@ -10,6 +10,8 @@ export type IconName =
   | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
   | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings'
+  // accounts
+  | 'user' | 'boards' | 'signout'
   // actions
   | 'menu' | 'undo' | 'redo' | 'plus' | 'minus' | 'fit' | 'export' | 'download' | 'open'
   | 'trash' | 'copy' | 'duplicate' | 'paste' | 'cut'
@@ -77,6 +79,15 @@ const ICONS: Record<IconName, readonly Shape[]> = {
   unlock: [['rect', { x: 5, y: 11, width: 14, height: 9.5, rx: 2 }], p('M8 11V7.5a4 4 0 0 1 7.7-1.5')],
   // Keep tool active (tool persistence); the padlocks are for element locking only.
   pin: [p('M8.5 4h7'), p('M10 4v5.5L6.5 14h11L14 9.5V4'), p('M12 14v6.5')],
+
+  user: [['circle', { cx: 12, cy: 8, r: 4 }], p('M4.5 20.5a7.5 7.5 0 0 1 15 0')],
+  boards: [
+    ['rect', { x: 3.5, y: 4, width: 7, height: 7, rx: 1.5 }],
+    ['rect', { x: 13.5, y: 4, width: 7, height: 7, rx: 1.5 }],
+    ['rect', { x: 3.5, y: 13.5, width: 7, height: 7, rx: 1.5 }],
+    ['rect', { x: 13.5, y: 13.5, width: 7, height: 7, rx: 1.5 }],
+  ],
+  signout: [p('M10 4H6.5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2H10'), p('M15 8l4 4-4 4'), p('M19 12H9')],
 
   menu: [p('M4 7h16'), p('M4 12h16'), p('M4 17h16')],
   undo: [p('M9 14L4.5 9.5 9 5'), p('M4.5 9.5H14a5 5 0 0 1 0 10h-3')],

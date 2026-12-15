@@ -1,6 +1,8 @@
 /**
  * Editing commands that only need the Store. Each one leaves the store in a
- * committed state (calls store.commit() when it changed elements).
+ * committed state (calls store.commit() when it changed elements), except
+ * applyStyle() while text is being edited: that change joins the editing
+ * session, which the text editor commits as one undo step.
  * Owner: store agent.
  */
 import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
@@ -81,11 +83,15 @@ export function nudgeSelection(store: Store, dxScreen: number, dyScreen: number)
  *  - Always merges into store.prefs.
  *  - If elements are selected: applies to each (strokeWidth / fontSize divided
  *    by the current zoom), re-runs relayout() for text-bearing elements, commits.
+ *  - While text is being edited (store.editingId) it applies to that element
+ *    only and does NOT commit: the text editor commits (or rolls back) the whole
+ *    session, so it stays one undo step and a new empty text leaves no trace.
  *  - Highlighter paths keep their 5x width factor.
  */
 export function applyStyle(store: Store, patch: Partial<Style>): void {
   store.setPrefs(patch);
-  const sel = store.selectedElements();
+  const edited = store.editingId === null ? undefined : store.getElement(store.editingId);
+  const sel = edited ? [edited] : store.selectedElements();
   if (sel.length === 0) return;
   const z = store.camera.z;
   const retext = patch.fontSize !== undefined || patch.fontFamily !== undefined;
@@ -105,7 +111,7 @@ export function applyStyle(store: Store, patch: Partial<Style>): void {
     return retext || hasText ? relayout(next) : next;
   });
   store.updateElements(updated);
-  store.commit();
+  if (!edited) store.commit();
 }
 /**
  * The style the panel should display, in SCREEN px units: the first selected

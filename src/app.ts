@@ -6,6 +6,7 @@ import type { Store } from './core/store';
 import type { Point, Rect, Style, ToolId } from './core/types';
 import type { Board } from './render/board';
 import type { ImageCache } from './render/images';
+import type { MenuEntry } from './ui/widgets';
 
 export type ToastKind = 'info' | 'error';
 
@@ -82,6 +83,8 @@ export interface App {
   readonly board: Board;
   readonly actions: Actions;
   readonly tools: ToolsApi;
+  /** Account entries of the main menu (set by src/account/ when there is a server). */
+  accountMenu?: () => readonly MenuEntry[];
   toast(message: string, kind?: ToastKind): void;
   /**
    * In-page confirmation dialog (never window.confirm). Resolves true when

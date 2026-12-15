@@ -155,7 +155,8 @@ function storedAt(v: unknown): number {
   return isRecord(v) && typeof v.storedAt === 'number' && Number.isFinite(v.storedAt) ? v.storedAt : 0;
 }
 
-function osTheme(): ThemeName {
+/** The theme the operating system asks for (also used for account boards without one). */
+export function osTheme(): ThemeName {
   try {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   } catch {
