@@ -65,8 +65,9 @@
  * QUESTIONS (question.ts): start() takes the question the solve tool armed. It
  * goes with the picture; with one, an empty region is not refused (step 3) and
  * the question is asked without a picture. ask() is the same run with no region
- * at all: the answer is laid out in the middle of the view (deps.layoutInView,
- * at the current zoom). The typed question is cleared once it is answered.
+ * at all: the answer is laid out in the middle of the view, or in the nearest
+ * free spot when something is there (deps.layoutInView, at the current zoom).
+ * The typed question is cleared once it is answered.
  *
  * THINKING (thinking.ts): from step 5 the log takes the streamed summary (not
  * with "show thinking" off). It stays after the run, unless nothing had arrived
@@ -113,7 +114,7 @@ export interface SolveDeps {
   /** Default: layoutSolveResult. */
   layout(result: SolveResult, region: Rect, existing: readonly WBElement[], zoom: number): SolveBlock;
   /** For a question without a region. Default: layoutSolveResultInView. */
-  layoutInView(result: SolveResult, view: Rect, zoom: number): SolveBlock;
+  layoutInView(result: SolveResult, view: Rect, zoom: number, existing: readonly WBElement[]): SolveBlock;
 }
 
 export interface SolveSessionOptions {
@@ -421,7 +422,7 @@ export class SolveSession {
         return;
       }
 
-      const block = region ? deps.layout(result, rect, store.elements, zoom) : deps.layoutInView(result, visibleArea(store), store.camera.z);
+      const block = region ? deps.layout(result, rect, store.elements, zoom) : deps.layoutInView(result, visibleArea(store), store.camera.z, store.elements);
       const reveal = this.insert(block);
       const answered = block.elements.length > 0;
       const around = !answered ? rect : region ? unionRects(rect, block.bounds) : block.bounds;

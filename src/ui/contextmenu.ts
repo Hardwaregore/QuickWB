@@ -196,6 +196,17 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     open(e.clientX, e.clientY);
   });
 
+  // Shift+F10 opens the menu in the middle of the board. Windows and Linux browsers turn it into a
+  // contextmenu event themselves (stopped here); on macOS they do not.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'F10' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.target !== canvas && e.target !== document.body) return;
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    cancelGesture();
+    open(r.left + r.width / 2, r.top + r.height / 2);
+  });
+
   canvas.addEventListener('wheel', () => handle?.close(false), { passive: true });
   store.subscribe((changed) => {
     if (!handle) return;

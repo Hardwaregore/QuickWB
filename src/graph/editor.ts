@@ -103,7 +103,11 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
   const interaction = createInteraction(app, root, {
     apply,
     commit,
-    changed: () => schedule(),
+    changed: () => {
+      // On a phone the open sheet would cover the graph being explored.
+      if (interaction.id !== null && narrow?.matches) collapsedChoice = true;
+      schedule();
+    },
     keeps: (node) => panel.contains(node),
   });
 

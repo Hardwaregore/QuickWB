@@ -132,7 +132,9 @@ describe('layout with math', () => {
     // Deep nesting fails cleanly and the engine keeps working.
     typeset(`${'{'.repeat(900)}x${'}'.repeat(900)}`, false);
     expect(typeset('y', false)?.graphic).toBeDefined();
-    const l = layoutText('see $\\nope$', style, null);
+    // So does a formula of absurd size.
+    for (const huge of ['\\rule{100000em}{1em}', 'a\\kern100000000em b']) expect(typeset(huge, false)?.error, huge).toBe('Formula is too large');
+    const l =layoutText('see $\\nope$', style, null);
     expect(l.errors?.[0]).toContain('nope');
     expect(l.rows?.[0].parts[1]).toMatchObject({ text: '$\\nope$', error: true });
   });

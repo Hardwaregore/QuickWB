@@ -11,7 +11,8 @@ import type { ChangeKind, Handle, Point, Viewport } from '../core/types';
 import { watchMath } from '../math/sync';
 import type { ImageCache } from './images';
 import { PathBuilder, fillPath, strokePath, viewBox } from './path';
-import { type Ctx2D, drawElement, drawGrid, elementScreenOutline, renderScene } from './renderer';
+import { isPaper } from './paper';
+import { type Ctx2D, drawGrid, drawOverPaper, elementScreenOutline, renderScene } from './renderer';
 
 const OVERLAY_WIDTH = 1.5;
 const HANDLE_SIZE = 9;
@@ -154,7 +155,7 @@ export class Board {
       faded: overlay.erasing,
     };
     renderScene(ctx, store.elements, camera, viewport, opts);
-    if (overlay.draft) drawElement(ctx, overlay.draft, camera, viewport, opts);
+    if (overlay.draft) drawOverPaper(ctx, overlay.draft, store.elements.filter(isPaper), camera, viewport, opts);
 
     ctx.save();
     ctx.setTransform(pr, 0, 0, pr, 0, 0);

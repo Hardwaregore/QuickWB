@@ -765,6 +765,12 @@ describe('layoutSolveResultInView', () => {
     expect(block.bounds.h).toBeGreaterThan(view.h);
     expect(block.bounds.y).toBeCloseTo(view.y, 9);
   });
+
+  it('keeps clear of what is already in the middle of the view', () => {
+    const inTheWay = createShape('rect', { x: 500, y: 300, w: 200, h: 200 }, STYLE);
+    const block = layoutSolveResultInView(result({ answer: 'x = 4' }), view, 1, [inTheWay]);
+    expect(rectsIntersect(block.bounds, renderBounds(inTheWay))).toBe(false);
+  });
 });
 
 describe('layoutNote', () => {

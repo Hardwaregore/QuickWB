@@ -14,7 +14,7 @@
  */
 import type { App } from '../app';
 import type { ThinkingLog, ThinkingStatus } from '../solve/thinking';
-import { addThinkingToBoard } from '../solve/thinkingboard';
+import { addThinkingToBoard, stripMarkdown } from '../solve/thinkingboard';
 import { h } from './dom';
 import { iconButton } from './widgets';
 
@@ -65,9 +65,10 @@ export function mountThinkingPanel(
   const atEnd = (): boolean => body.scrollHeight - body.scrollTop - body.clientHeight < 24;
 
   function render(): void {
-    const { status, text } = log;
+    const { status } = log;
     panel.hidden = !open;
     if (!open) return;
+    const text = stripMarkdown(log.text);
     const follow = status === 'live' && atEnd();
     if (text !== content.data) {
       if (content.data !== '' && text.startsWith(content.data)) content.appendData(text.slice(content.data.length));

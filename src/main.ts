@@ -13,7 +13,7 @@ import { contentBounds } from './core/elements';
 import { expandRect } from './core/geometry';
 import { Store } from './core/store';
 import { mountBoardView } from './home/board';
-import { currentStartRoute, HOME, parseHash, recall, showRoute, watchRoute } from './home/route';
+import { currentStartRoute, HOME, localTarget, parseHash, recall, showRoute, watchRoute } from './home/route';
 import { startHome } from './home/start';
 import { mountTopBar } from './home/topbar';
 import { copySelection, cutSelection, initClipboard, pasteFromMenu } from './io/clipboard';
@@ -84,10 +84,7 @@ async function start(): Promise<void> {
     // With a server that lost or refused the session, the address may still name an account board.
     const lost = visit.startup.kind === 'expired' || visit.startup.kind === 'offline';
     try {
-      persisted = await initPersistence(store, {
-        boardId: !lost && named?.view === 'board' ? named.id : null,
-        remembered: remembered?.view === 'board' ? remembered.id : null,
-      });
+      persisted = await initPersistence(store, localTarget(named, remembered, lost));
     } catch (err) {
       console.warn('Persistence unavailable', err);
     }

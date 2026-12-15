@@ -25,7 +25,8 @@
  *    "Scroll wheel" setting can force either). With ctrlKey/metaKey (also
  *    trackpad pinch) always zoom: z *= exp(-deltaY * k) with k chosen so a
  *    mouse wheel notch is ~15-20%. Shift pans sideways. A scroll that starts
- *    over a PDF page (also a locked or annotated one) scrolls the document.
+ *    over a PDF page (also a locked or annotated one) scrolls the document,
+ *    and with a mouse wheel stops at its ends.
  *    Always preventDefault (listener must be non-passive).
  *  - Middle-button drag, Space + drag, or the hand tool: pan. Space keeps its
  *    native meaning (press the button, open the colour picker, type) on text
@@ -116,7 +117,7 @@
 import type { App, ToolsApi } from '../app';
 import { wheelMode } from '../core/appprefs';
 import { clampZoom, panBy, screenToWorld, zoomAt } from '../core/camera';
-import { hitTest } from '../core/elements';
+import { elementAABB, hitTest } from '../core/elements';
 import type { Point, ToolId } from '../core/types';
 import { isEditableTarget } from '../ui/dom';
 import { focusedByPointer, trackFocusOrigin } from '../ui/focusorigin';
@@ -124,7 +125,7 @@ import { cropCursor, cropGesture, panGesture } from './crop';
 import { creationGesture } from './draw';
 import type { Gesture, PointerSample, ToolContext } from './gesture';
 import { screenDist } from './gesture';
-import { WheelRouter, wheelZoomFactor } from './math';
+import { WheelRouter, clampDocumentScroll, wheelZoomFactor } from './math';
 import { selectCursor, selectGesture } from './select';
 import { solveGesture } from './solve';
 
@@ -218,6 +219,8 @@ export class ToolController implements ToolsApi {
   private pinch: Pinch | null = null;
   private safariZoom: number | null = null;
   private readonly wheel = new WheelRouter();
+  /** Asset of the PDF page the current wheel scroll started on. */
+  private scrolledAsset: string | null = null;
   private spaceDown = false;
   private lastPress: { t: number; screen: Point } | null = null;
   private cursor = '';
@@ -517,15 +520,38 @@ export class ToolController implements ToolsApi {
       () => this.overDocument(at),
       store.viewport.h,
     );
-    if (plan.kind === 'zoom') store.setCamera(zoomAt(cam, at, cam.z * wheelZoomFactor(plan.delta)));
-    else store.setCamera(panBy(cam, -plan.dx, -plan.dy));
+    if (plan.kind === 'zoom') {
+      store.setCamera(zoomAt(cam, at, cam.z * wheelZoomFactor(plan.delta)));
+      return;
+    }
+    let dy = plan.dy;
+    if (this.wheel.wheelScrollsDocument) {
+      const ends = this.documentEnds();
+      if (ends) dy = clampDocumentScroll(dy, at.y, (ends.top - cam.y) * cam.z, (ends.bottom - cam.y) * cam.z);
+    }
+    store.setCamera(panBy(cam, -plan.dx, -dy));
   }
 
   /** Is the point on a PDF page, whether or not it is locked or drawn over? */
   private overDocument(screen: Point): boolean {
     const { store } = this.ctx;
     const world = screenToWorld(store.camera, screen);
-    return store.elements.some((el) => el.type === 'image' && el.page !== undefined && hitTest(el, world, 0));
+    const page = store.elements.find((el) => el.type === 'image' && el.page !== undefined && hitTest(el, world, 0));
+    this.scrolledAsset = page?.type === 'image' ? page.assetId : null;
+    return page !== undefined;
+  }
+
+  /** World y of the top and bottom of the PDF being scrolled. */
+  private documentEnds(): { top: number; bottom: number } | null {
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const el of this.ctx.store.elements) {
+      if (el.type !== 'image' || el.page === undefined || el.assetId !== this.scrolledAsset) continue;
+      const box = elementAABB(el);
+      top = Math.min(top, box.y);
+      bottom = Math.max(bottom, box.y + box.h);
+    }
+    return bottom > top ? { top, bottom } : null;
   }
 
   /** Safari trackpad pinch (it sends gesture events instead of ctrl+wheel). */

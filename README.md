@@ -10,7 +10,7 @@ highlight to the Claude API.
 ## Features
 
 - Pen, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
-  never removes uploaded images, PDF pages or file cards (select them and press Delete) and skips
+  never removes uploaded images, PDF pages, file cards or graphs (select them and press Delete) and skips
   locked elements
 - Rectangles, ellipses, diamonds, lines and arrows (arrowheads, dashed / dotted strokes, curved lines)
 - Free text, shape labels and sticky notes

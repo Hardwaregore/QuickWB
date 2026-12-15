@@ -116,9 +116,16 @@ export class WheelRouter {
   private last = -Infinity;
   private px = 0;
   private py = 0;
+  private held = false;
+
+  /** The last route() was a mouse wheel scrolling a document instead of zooming: see clampDocumentScroll. */
+  get wheelScrollsDocument(): boolean {
+    return this.held;
+  }
 
   route(e: WheelInput, mode: 'auto' | 'zoom' | 'pan', overDocument: () => boolean, pageHeight: number): WheelPlan {
     const [dx, dy] = wheelPixels(e.deltaX, e.deltaY, e.deltaMode, pageHeight);
+    this.held = false;
     if (e.zoomKey) {
       // Zooming changes what is under the pointer: the next scroll is read afresh.
       this.last = -Infinity;
@@ -144,10 +151,23 @@ export class WheelRouter {
     else this.device ??= classifyWheel(e);
 
     const zooms = mode === 'zoom' || (mode === 'auto' && this.device === 'mouse');
+    this.held = this.document && this.device === 'mouse' && mode !== 'pan';
     if (this.document || !zooms || !(Math.abs(dy) > Math.abs(dx))) return { kind: 'pan', dx, dy };
     const notch = this.device === 'mouse' && (Math.abs(e.wheelDeltaY ?? 0) >= 120 || isMacNotch(e.deltaY));
     return { kind: 'zoom', delta: notch ? Math.sign(dy) * Math.max(NOTCH_PX, Math.abs(dy)) : dy };
   }
+}
+
+/**
+ * A wheel scroll of a document stops at its ends: past them the pointer would
+ * be over empty board and the next notch would zoom instead of scrolling back.
+ * `top` / `bottom` = screen y of the document's ends before the scroll; the
+ * result keeps the pointer within them and never scrolls the other way.
+ */
+export function clampDocumentScroll(dy: number, pointerY: number, top: number, bottom: number): number {
+  if (dy > 0) return Math.max(0, Math.min(dy, bottom - 1 - pointerY));
+  if (dy < 0) return Math.min(0, Math.max(dy, top + 1 - pointerY));
+  return 0;
 }
 
 /** Wheel deltas in CSS px (deltaMode 0 = px, 1 = lines, 2 = pages). Non-finite values become 0. */

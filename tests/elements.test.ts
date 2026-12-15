@@ -4,7 +4,9 @@ import {
   cloneElement,
   contentBounds,
   createFile,
+  createGraph,
   createImage,
+  defaultGraphContent,
   createLine,
   createPath,
   createShape,
@@ -665,6 +667,8 @@ describe('isErasable', () => {
     const path = createPath([P(0, 0), P(10, 0)], style(), false);
     expect(isErasable(img)).toBe(false);
     expect(isErasable(file)).toBe(false);
+    // Erasing an annotation on a graph must not take the graph with it.
+    expect(isErasable(createGraph({ x: 0, y: 0, w: 10, h: 10 }, defaultGraphContent(), style()))).toBe(false);
     expect(isErasable(path)).toBe(true);
     expect(isErasable({ ...path, locked: true })).toBe(false);
     expect(isErasable(createShape('note', { x: 0, y: 0, w: 10, h: 10 }, style()))).toBe(true);

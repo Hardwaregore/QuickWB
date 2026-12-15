@@ -118,6 +118,10 @@
   color: var(--ink-2);
   font-size: 11px;
 }
+.graph-range-row span {
+  flex: none;
+  white-space: nowrap;
+}
 .graph-range-row .graph-input {
   height: 26px;
   padding: 0 5px;
@@ -283,6 +287,19 @@
   box-shadow: var(--shadow);
 }
 
+/* The solve chip (ui/solve.css) shares the panel's row: keep it clear of the panel. */
+@media (min-width: 640px) {
+  #ui:has(> .graph-panel:not([hidden], .dock-right)) > .chrome.solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l) + 288px + 8px);
+  }
+  #ui:has(> .graph-panel.collapsed:not([hidden], .dock-right)) > .chrome.solve-bar {
+    --solve-l: calc(var(--gap) + var(--safe-l) + 128px + 8px);
+  }
+  #ui:has(> .graph-panel.dock-right:not([hidden])) > .chrome.solve-bar {
+    --solve-r: calc(var(--gap) + var(--safe-r) + 288px + 8px);
+  }
+}
+
 /* ---------- narrow screens: a sheet above the toolbar ---------- */
 
 @media (max-width: 639.98px) {
@@ -296,6 +313,10 @@
   }
   .graph-panel.collapsed {
     right: auto;
+  }
+  /* The solve chip takes the row just above the toolbar while it shows. */
+  #ui:has(> .solve-bar:not([hidden])) > .graph-panel {
+    bottom: calc(var(--gap) + var(--safe-b) + 2 * var(--bar) + 16px);
   }
   /* 16px keeps iOS from zooming the page into a focused field. */
   .graph-input {

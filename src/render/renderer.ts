@@ -51,7 +51,8 @@ import type {
   Viewport,
   WBElement,
 } from '../core/types';
-import { type Box, CLIP_LIMIT, boxIntersects } from './clip';
+import { type Box, CLIP_LIMIT, boxIntersects, clipPolygon, exceedsLimit } from './clip';
+import { isPaper, paperUnder } from './paper';
 import type { ImageCache } from './images';
 import { type UnitRect, covers, visibleUnitRect } from '../pdf/geometry';
 import type { PdfLayer } from '../pdf/pages';
@@ -627,7 +628,8 @@ interface HighlightPass {
 const HIGHLIGHT_PASSES: Readonly<Record<'light' | 'dark', readonly HighlightPass[]>> = {
   light: [
     { blend: 'multiply', alpha: 0.4 },
-    { blend: 'source-over', alpha: 0.12 },
+    // Enough to be seen over black areas of pictures, where multiply does nothing.
+    { blend: 'source-over', alpha: 0.2 },
   ],
   dark: [
     { blend: 'source-over', alpha: 0.34 },
@@ -1360,11 +1362,69 @@ export function renderScene(
 ): void {
   if (!(camera.z > 0) || !Number.isFinite(camera.z) || !(viewport.w > 0) || !(viewport.h > 0)) return;
   const visible = visibleWorldRect(camera, viewport);
+  const pages: ImageElement[] = [];
   for (const el of elements) {
     const bounds = finiteBounds(el);
     if (bounds && !rectsIntersect(bounds, visible)) continue;
-    drawElement(ctx, el, camera, viewport, opts);
+    drawOverPaper(ctx, el, pages, camera, viewport, opts);
+    if (opts.theme === 'dark' && isPaper(el)) pages.push(el);
   }
+}
+
+/** Add the outline of a PDF page to the current path (base transform). */
+function tracePage(ctx: Ctx2D, page: ImageElement, camera: Camera, view: Box): void {
+  const outline = boxPath(page, frameOf(page, camera), view).subs[0];
+  if (!outline) return;
+  const pts = exceedsLimit(outline.pts) ? clipPolygon(outline.pts, view) : outline.pts;
+  if (pts.length < 6) return;
+  ctx.moveTo(pts[0], pts[1]);
+  for (let i = 2; i + 1 < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+  ctx.closePath();
+}
+
+/**
+ * drawElement, given the PDF pages under the element: in the dark theme the
+ * part over a page is drawn in light colours (see paper.ts), the rest as usual.
+ */
+export function drawOverPaper(
+  ctx: Ctx2D,
+  el: WBElement,
+  pages: readonly ImageElement[],
+  camera: Camera,
+  viewport: Viewport,
+  opts: RenderOptions,
+): void {
+  const under = opts.theme === 'dark' ? paperUnder(el, pages) : null;
+  if (under === null) {
+    drawElement(ctx, el, camera, viewport, opts);
+    return;
+  }
+  const onPaper: RenderOptions = { ...opts, theme: 'light' };
+  if (under === 'whole') {
+    drawElement(ctx, el, camera, viewport, onPaper);
+    return;
+  }
+  const pr = opts.pixelRatio > 0 ? opts.pixelRatio : 1;
+  const view = viewBox(viewport.w, viewport.h, 8);
+  // Off the pages: everything outside each of them in turn.
+  ctx.save();
+  for (const page of under) {
+    ctx.setTransform(pr, 0, 0, pr, 0, 0);
+    ctx.beginPath();
+    ctx.rect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+    tracePage(ctx, page, camera, view);
+    ctx.clip('evenodd');
+  }
+  drawElement(ctx, el, camera, viewport, opts);
+  ctx.restore();
+  // On the pages.
+  ctx.save();
+  ctx.setTransform(pr, 0, 0, pr, 0, 0);
+  ctx.beginPath();
+  for (const page of under) tracePage(ctx, page, camera, view);
+  ctx.clip();
+  drawElement(ctx, el, camera, viewport, onPaper);
+  ctx.restore();
 }
 
 /** renderBounds, or null when it is not finite ("unknown": draw it and let clipping handle it). */

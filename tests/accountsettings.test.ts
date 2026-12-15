@@ -99,17 +99,37 @@ describe('settings writer', () => {
       put: (s) => server.api.putSettings(s),
       verifyUser: async () => true,
       onError: () => undefined,
-      storedKey: async () => (await server.api.getSettings())?.apiKey ?? '',
+      stored: () => server.api.getSettings(),
     });
-    // Only the model was chosen: "no key" means "not known".
+    // The defaults the dialog showed mean "not known".
     writer.write({ apiKey: '', model: DEFAULT_SOLVE_MODEL });
     await writer.idle();
-    expect(server.settings).toEqual({ apiKey: KEY, model: DEFAULT_SOLVE_MODEL });
+    expect(server.settings).toEqual({ apiKey: KEY, model: MODEL });
     // A new key, then "Remove key": the removal reaches the server.
     writer.write({ apiKey: `${KEY}-new`, model: MODEL });
     writer.write({ apiKey: '', model: MODEL });
     await writer.idle();
     expect(server.settings).toEqual({ apiKey: '', model: MODEL });
+  });
+
+  it('keeps stored options it could not read, unless they were set here', async () => {
+    const server = new FakeServer();
+    const kept = { apiKey: KEY, model: 'claude-fable-5-2', effort: 'low', showWork: false, instructions: 'In French' };
+    server.settings = { ...kept };
+    const writer = createSettingsWriter({
+      put: (s) => server.api.putSettings(s),
+      verifyUser: async () => true,
+      onError: () => undefined,
+      stored: () => server.api.getSettings(),
+    });
+    // The dialog showed the defaults; only the diagrams were switched off.
+    writer.write({ apiKey: '', model: DEFAULT_SOLVE_MODEL, visuals: false });
+    await writer.idle();
+    expect(server.settings).toEqual({ ...kept, visuals: false });
+    // Switched on again (the default is an absent option): that reaches the server too.
+    writer.write({ apiKey: '', model: DEFAULT_SOLVE_MODEL, instructions: 'Short' });
+    await writer.idle();
+    expect(server.settings).toEqual({ ...kept, instructions: 'Short' });
   });
 
   it('never writes into another user’s account', async () => {

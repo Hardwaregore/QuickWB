@@ -15,7 +15,7 @@ import {
   lockName,
   withFreshAssetIds,
 } from '../src/home/localboards';
-import { hashFor, parseHash, parseMemory, startRoute } from '../src/home/route';
+import { hashFor, localTarget, parseHash, parseMemory, startRoute } from '../src/home/route';
 
 const style = defaultPrefs();
 const image = (assetId: string) => createImage(assetId, { x: 0, y: 0, w: 10, h: 10 }, style);
@@ -29,6 +29,14 @@ describe('routes', () => {
     for (const bad of ['', '#', '#board/', '#board/a b', '#board/../x', '#other']) expect(parseHash(bad)).toBeNull();
     expect(hashFor({ view: 'board', id: 'first' })).toBe('#board/first');
     expect(hashFor({ view: 'board', id: '<script>' })).toBe('#board');
+  });
+
+  it('opens the local board that was clicked, also after the session ended', () => {
+    const clicked = { view: 'board', id: 'first' } as const;
+    const home = { view: 'home' } as const;
+    expect(localTarget(clicked, home, false)).toEqual({ boardId: 'first', remembered: null });
+    expect(localTarget(clicked, home, true)).toEqual({ boardId: null, remembered: 'first' });
+    expect(localTarget(null, clicked, true)).toEqual({ boardId: null, remembered: 'first' });
   });
 
   it('starts from the address, else the tab, else the tab closed last, else home', () => {

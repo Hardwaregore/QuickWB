@@ -323,7 +323,8 @@ export function createInteraction(app: App, root: HTMLElement, hooks: Interactio
     }
     marker = h('span', { class: 'graph-marker', hidden: true });
     tip = h('span', { class: 'graph-tip', role: 'status', hidden: true });
-    const hint = graphScene(el).mode === '3d' ? 'Drag to turn, scroll to zoom' : 'Drag to pan, scroll to zoom';
+    const touch = window.matchMedia?.('(pointer: coarse)').matches === true;
+    const hint = `Drag to ${graphScene(el).mode === '3d' ? 'turn' : 'pan'}, ${touch ? 'pinch' : 'scroll'} to zoom`;
     layer = h(
       'div',
       {

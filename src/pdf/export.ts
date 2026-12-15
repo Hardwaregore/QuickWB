@@ -16,6 +16,7 @@
 import type { PDFDocument, PDFPage } from 'pdf-lib';
 import type { App } from '../app';
 import { hitTestAll, renderBounds } from '../core/elements';
+import { rectsIntersect } from '../core/geometry';
 import type { Store } from '../core/store';
 import type { ImageElement, Point, Rect, WBElement } from '../core/types';
 import { downloadBlob, timestampedName } from '../io/download';
@@ -39,10 +40,23 @@ export function isPdfPage(el: WBElement): el is PdfPageElement {
   return el.type === 'image' && el.page !== undefined;
 }
 
-/** Asset id of the PDF whose page is selected, or null. */
+/**
+ * Asset id of the PDF the selection is about, or null: pages of one document,
+ * alone or with things drawn on them. A wider selection ("select all" on a
+ * board with more on it) is an ordinary export.
+ */
 export function selectedPdfAsset(store: Store): string | null {
-  const page = store.selectedElements().find((el) => isPdfPage(el) && store.assets.has(el.assetId));
-  return page && isPdfPage(page) ? page.assetId : null;
+  const selected = store.selectedElements();
+  const pages = selected.filter(isPdfPage).filter((el) => store.assets.has(el.assetId));
+  const assetId = pages[0]?.assetId;
+  if (assetId === undefined) return null;
+  const boxes = pages.map((page) => renderBounds(page));
+  const onPages = (el: WBElement): boolean => {
+    if (isPdfPage(el)) return el.assetId === assetId;
+    const b = renderBounds(el);
+    return boxes.some((p) => rectsIntersect(p, b));
+  };
+  return selected.every(onPages) ? assetId : null;
 }
 
 /** The topmost PDF page under a world point, locked or not. */

@@ -114,7 +114,7 @@ export async function openAccountBoard(
   const settingsLoaded = stored.loaded;
   const writer = createSettingsWriter({
     put: (s) => api.putSettings(s),
-    storedKey: settingsLoaded ? undefined : async () => (await api.getSettings())?.apiKey ?? '',
+    stored: settingsLoaded ? undefined : () => api.getSettings(),
     verifyUser,
     onError: (err) => session?.onSettingsError(err),
   });

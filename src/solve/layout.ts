@@ -455,14 +455,24 @@ export function buildSolveBlock(result: SolveResult, origin: Point, zoom: number
 /**
  * The block for a question that has no place on the board: in the middle of
  * `view` (the visible part of the board, world units); one taller than the view
- * starts at its top.
+ * starts at its top. When that would cover something on the board, the nearest
+ * free spot (chooseOrigin) is taken instead: the session brings it into view.
  */
-export function layoutSolveResultInView(result: SolveResult, view: Rect, zoom: number): SolveBlock {
+export function layoutSolveResultInView(
+  result: SolveResult,
+  view: Rect,
+  zoom: number,
+  existing: readonly WBElement[] = [],
+): SolveBlock {
   const stage = buildStage(result);
   const k = 1 / zoomOf(zoom);
   const w = stage.size.w * k;
   const h = stage.size.h * k;
-  return place(stage, { x: view.x + (view.w - w) / 2, y: h <= view.h ? view.y + (view.h - h) / 2 : view.y }, zoom);
+  const x = view.x + (view.w - w) / 2;
+  const y = h <= view.h ? view.y + (view.h - h) / 2 : view.y;
+  // A region of no size whose "below" is the middle of the view, the first spot chooseOrigin tries.
+  const above = { x, y: y - REGION_GAP_PX * k, w: 0, h: 0 };
+  return place(stage, chooseOrigin(above, { w, h }, existing, zoom), zoom);
 }
 
 /**

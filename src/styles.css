@@ -1225,6 +1225,10 @@ kbd {
   .help-body {
     grid-template-columns: 1fr;
   }
+  /* The message gets its own line, so Reset all and Done stay side by side. */
+  .help-status {
+    flex-basis: 100%;
+  }
 }
 
 /* Short windows: the whole dialog scrolls rather than squeezing the list away. */

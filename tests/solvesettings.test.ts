@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SOLVE_SETTINGS, maskApiKey, sanitizeSolveSettings, SETTINGS_KEY } from '../src/solve/settings';
 import { DEFAULT_SOLVE_MODEL, SOLVE_MODELS } from '../src/solve/types';
 
@@ -101,6 +101,10 @@ describe('sanitizeSolveSettings', () => {
 });
 
 describe('solve settings without localStorage', () => {
+  // Node 25 and newer has a localStorage global of its own: take it away for this one.
+  beforeEach(() => vi.stubGlobal('localStorage', undefined));
+  afterEach(() => vi.unstubAllGlobals());
+
   it('starts from the defaults and remembers a save for the session', async () => {
     expect(typeof globalThis.localStorage).toBe('undefined');
     const settings = await freshSettings();

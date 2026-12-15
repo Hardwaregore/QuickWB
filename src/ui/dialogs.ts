@@ -467,6 +467,7 @@ export function initHelp(root: HTMLElement): () => void {
       },
     });
     (binder as ReturnType<typeof rebinder> | null)?.listen(modal.backdrop);
-    closeBtn.focus({ preventScroll: true });
+    // Not the close button: opened from the keyboard, its tooltip would cover the text.
+    modal.dialog.focus({ preventScroll: true });
   };
 }

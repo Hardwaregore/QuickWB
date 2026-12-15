@@ -1,3 +1,6 @@
+import { defaultPrefs } from '../src/core/elements';
+import { selectedPdfAsset } from '../src/pdf/export';
+import type { Store } from '../src/core/store';
 import { deflateSync, crc32 } from 'node:zlib';
 import { PDFDocument, degrees } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
@@ -363,5 +366,24 @@ describe('PdfPageCache', () => {
     cache.prune();
     expect(cache.heldBytes).toBe(0);
     expect(cache.status('pdf', 2)).toBe('missing');
+  });
+});
+
+describe('selectedPdfAsset', () => {
+  const style = defaultPrefs();
+  const page = createImage('doc', { x: 0, y: 0, w: 100, h: 140 }, style);
+  const note = createShape('rect', { x: 10, y: 10, w: 20, h: 20 }, style);
+  const elsewhere = createShape('rect', { x: 500, y: 500, w: 20, h: 20 }, style);
+  const storeWith = (selected: WBElement[]) =>
+    ({ selectedElements: () => selected, assets: { has: () => true } }) as unknown as Store;
+
+  it('takes pages alone or with their annotations', () => {
+    expect(selectedPdfAsset(storeWith([{ ...page, page: 1 }]))).toBe('doc');
+    expect(selectedPdfAsset(storeWith([{ ...page, page: 1 }, note]))).toBe('doc');
+  });
+
+  it('leaves a wider selection to the ordinary export', () => {
+    expect(selectedPdfAsset(storeWith([{ ...page, page: 1 }, elsewhere]))).toBeNull();
+    expect(selectedPdfAsset(storeWith([note]))).toBeNull();
   });
 });

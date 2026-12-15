@@ -62,6 +62,8 @@ const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 /** A single formula never needs more (an untrusted one could try). */
 const MAX_OPS = 20000;
 const MAX_DEPTH = 200;
+/** Longest side of a formula, in graphic units (\rule and \kern take any length). */
+const MAX_SIZE = 5_000_000;
 /** MathJax's style sheet values for table rules and frames. */
 const RULE_WIDTH = 70;
 
@@ -265,5 +267,6 @@ export function compileSvg(svg: SvgNode): MathGraphic {
   const root: Pen = { fill: 'currentColor', stroke: 'currentColor', strokeWidth: 0, dash: null, cap: 'butt' };
   for (const child of svg.children ?? []) walk(child, IDENTITY, root, [], 0);
   const [, top, width, height] = box;
+  if (width > MAX_SIZE || height > MAX_SIZE) throw new Error('Formula is too large');
   return { width: Math.max(0, width), ascent: -top, descent: height + top, ops };
 }

@@ -8,12 +8,14 @@ const HEADING = 'Model’s thinking (summary)';
 /** A board text, not a document: a longer summary is cut here. */
 const MAX_BOARD_CHARS = 8000;
 
-/** Markdown emphasis and headings mean nothing in a text element. */
+/** Markdown emphasis and headings mean nothing in a text element, or in the panel. */
+export function stripMarkdown(text: string): string {
+  return text.replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/^#{1,6} +/gm, '');
+}
+
+/** The summary as it goes onto the board. */
 export function plainThinking(text: string): string {
-  const plain = text
-    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
-    .replace(/^#{1,6} +/gm, '')
-    .trim();
+  const plain = stripMarkdown(text).trim();
   return plain.length <= MAX_BOARD_CHARS ? plain : `${plain.slice(0, MAX_BOARD_CHARS).replace(/\p{Cs}$/u, '').trimEnd()}…`;
 }
 

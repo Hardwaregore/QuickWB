@@ -132,6 +132,13 @@
   .solve-chip {
     transform-origin: bottom center;
   }
+  /* With a summary to show as well, the field takes a row of its own; its placeholder stands in for the hint. */
+  .solve-chip:not(.working):has(> .solve-thinking-toggle:not([hidden])) > .solve-text {
+    display: none;
+  }
+  .solve-chip:has(> .solve-thinking-toggle:not([hidden])) > .solve-question-box:not([hidden]) {
+    flex-basis: 100%;
+  }
 }
 
 /* ---------- thinking panel ---------- */

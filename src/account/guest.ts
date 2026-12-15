@@ -184,7 +184,8 @@ export function createGuest(root: HTMLElement, api: Api, startup: GuestStartup, 
     // Failures are asked about here: a toast would be gone with the reload that follows.
     for (;;) {
       try {
-        if ((await api.getSettings())?.apiKey) return;
+        const kept = await api.getSettings();
+        if (kept?.apiKey) return;
         if (!agreed) {
           const answer = await choiceDialog(root, {
             title: 'Move your API key to your account?',
@@ -198,7 +199,8 @@ export function createGuest(root: HTMLElement, api: Api, startup: GuestStartup, 
           if (answer === 'no') return;
           agreed = true;
         }
-        await api.putSettings(local);
+        // The account's own choices (model, instructions, …) stay; only the key moves in.
+        await api.putSettings(kept ? { ...kept, apiKey: local.apiKey } : local);
         forgetBrowserSolveSettings();
         return;
       } catch (err) {

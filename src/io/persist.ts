@@ -90,6 +90,8 @@ const SAVE_DELAY_BIG_MS = 400;
 const BIG_DOCUMENT_ELEMENTS = 2000;
 /** Give up on IndexedDB (and keep going in memory) when opening + reading takes longer than this. */
 export const OPEN_TIMEOUT_MS = 2500;
+/** Once it has answered: reading and cleaning up many big boards may take a while. */
+const READ_TIMEOUT_MS = 30_000;
 const WATCHED: readonly ChangeKind[] = ['elements', 'camera', 'prefs', 'theme', 'assets'];
 
 interface Opened {
@@ -115,17 +117,22 @@ function openAndRead(ms: number, opts: PersistenceOptions): Promise<Opened> {
       release?.();
       conn?.close();
     };
-    const timer = setTimeout(() => {
+    const giveUp = (): void => {
       late = true;
       abandon();
       reject(new Error('indexedDB did not answer'));
-    }, ms);
+    };
+    let timer = setTimeout(giveUp, ms);
     const work = async (): Promise<Opened> => {
       const db = await openDb();
       conn = db;
       if (late) throw new Error('late');
       const locks = lockManager();
       const catalog = await loadCatalog(db);
+      if (late) throw new Error('late');
+      // Not hanging: opening an empty board over a slow read would look like a lost one.
+      clearTimeout(timer);
+      timer = setTimeout(giveUp, READ_TIMEOUT_MS);
       const wanted = opts.boardId ?? null;
       let boardId = pickBoard(catalog, wanted, opts.remembered ?? null);
       // Every board was deleted: start a new one.

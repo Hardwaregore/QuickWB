@@ -47,7 +47,8 @@ import { fontCss, labelPadding, layoutText, measureLine } from '../core/text';
 import type { ShapeElement, Style, TextElement, WBElement } from '../core/types';
 import { hasMathMarkup, onMathReady } from '../math';
 import { createMathPreview } from '../math/preview';
-import { textColor } from '../render/renderer';
+import { themeOnPaper } from '../render/paper';
+import { resolveColor, textColor } from '../render/renderer';
 import { h } from './dom';
 import { focusedByPointer } from './focusorigin';
 
@@ -58,6 +59,7 @@ const MAX_FONT_PX = 200;
 /** Below / above these on-screen sizes the camera is adjusted when editing starts. */
 const TOO_SMALL_PX = 10;
 const COMFY_FONT_PX = 24;
+const TRACKING_SAMPLE = 'The quick brown fox jumps over the lazy dog 0123456789';
 /** Chrome carrying this attribute belongs to the editing area (see above). */
 const KEEPS_EDITING = '[data-keeps-editing]';
 
@@ -100,6 +102,30 @@ export function initTextEditor(app: App, root: HTMLElement): void {
   let busy = false;
   /** Set when the close was caused by undo / redo / load (leave the store alone). */
   let historyChange = false;
+
+  const trackings = new Map<string, number>();
+  /**
+   * The canvas sets text at REF_FONT_PX and scales it down. A font with optical sizes (San
+   * Francisco on macOS) then runs narrower than the textarea at its real size: the letter
+   * spacing (px) that closes the gap, so that lines sit and wrap alike.
+   */
+  const tracking = (family: Style['fontFamily'], px: number): number => {
+    const key = `${family} ${px.toFixed(2)}`;
+    let spacing = trackings.get(key);
+    if (spacing !== undefined) return spacing;
+    const probe = h('span', { text: TRACKING_SAMPLE });
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+    probe.style.font = fontCss(family, px);
+    layer.append(probe);
+    const actual = probe.getBoundingClientRect().width;
+    probe.remove();
+    const wanted = (measureLine(TRACKING_SAMPLE, family) * px) / REF_FONT_PX;
+    // Bounded: a browser's minimum font size would otherwise squash the letters together.
+    spacing = actual > 0 ? Math.max(-0.15 * px, Math.min(0.15 * px, (wanted - actual) / TRACKING_SAMPLE.length)) : 0;
+    if (trackings.size >= 200) trackings.clear();
+    trackings.set(key, spacing);
+    return spacing;
+  };
 
   /** Zoom so the element's text is comfortably readable; keeps it centred in the view. */
   const ensureReadable = (el: TextBearing): void => {
@@ -150,8 +176,9 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.scrollTop = 0;
     const isNote = el.type === 'note';
     const isText = el.type === 'text';
-    const color = textColor(el, store.theme);
+    const color = textColor(el, themeOnPaper(el, store.elements, store.theme));
     ta.style.font = fontCss(el.style.fontFamily, inner);
+    ta.style.letterSpacing = `${tracking(el.style.fontFamily, inner)}px`;
     ta.style.lineHeight = String(LINE_HEIGHT);
     ta.style.color = color;
     ta.style.caretColor = ta.style.color;
@@ -190,6 +217,10 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     const h2 = layout.rows ? ta.scrollHeight || layout.lines.length * inner * LINE_HEIGHT : Math.max(layout.height * u, ta.scrollHeight);
     ta.style.height = `${h2}px`;
     ta.style.top = `${isNote ? padW * u : (H - h2) / 2}px`;
+    // The source of a formula can be much longer than what it typesets to, and then spills off the
+    // note or filled shape: its ink would be unreadable there, so it takes the paper with it.
+    const spills = layout.rows !== undefined && h2 + (isNote ? padW * u : 0) > H && el.style.fill !== 'transparent';
+    ta.style.background = spills ? resolveColor(el.style.fill, store.theme) : '';
   };
 
   const showPreview = (s: Session): void => {

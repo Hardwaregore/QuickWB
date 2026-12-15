@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyWheel, WheelRouter, type WheelInput } from '../src/tools/math';
+import { clampDocumentScroll, classifyWheel, WheelRouter, type WheelInput } from '../src/tools/math';
 
 const px = (deltaY: number, wheelDeltaY?: number, deltaX = 0) => ({ deltaX, deltaY, deltaMode: 0, wheelDeltaY });
 
@@ -122,5 +122,29 @@ describe('WheelRouter', () => {
       dx: 0,
       dy: 48,
     });
+  });
+});
+
+describe('document scroll ends', () => {
+  it('stops with the pointer still over the document', () => {
+    // Document from y -500 to 900 on screen, pointer at 400.
+    expect(clampDocumentScroll(100, 400, -500, 900)).toBe(100);
+    expect(clampDocumentScroll(2000, 400, -500, 900)).toBe(499);
+    expect(clampDocumentScroll(-2000, 400, -500, 900)).toBe(-899);
+  });
+
+  it('never scrolls the other way when the pointer is already past an end', () => {
+    expect(clampDocumentScroll(100, 950, -500, 900)).toBe(0);
+    expect(clampDocumentScroll(-100, 0, 100, 900)).toBe(0);
+    expect(clampDocumentScroll(0, 400, -500, 900)).toBe(0);
+  });
+
+  it('applies to a mouse wheel only', () => {
+    const at = (time: number, sample: ReturnType<typeof px>): WheelInput => ({ ...sample, time, x: 10, y: 10, shift: false, zoomKey: false });
+    const r = new WheelRouter();
+    r.route(at(0, px(100, -120)), 'auto', () => true, 800);
+    expect(r.wheelScrollsDocument).toBe(true);
+    r.route(at(1000, px(3, -9)), 'auto', () => true, 800);
+    expect(r.wheelScrollsDocument).toBe(false);
   });
 });

@@ -48,6 +48,24 @@ export function parseMemory(raw: string | null | undefined): ViewMemory {
   }
 }
 
+/**
+ * The local board to open: the one the address names (nothing else will do),
+ * else the one remembered. With `lost` (a session that ended or a server that
+ * does not answer) the address may still name a board of the account: it is then
+ * only preferred, and another board is opened when this browser has no such one.
+ */
+export function localTarget(
+  named: Route | null,
+  remembered: Route | null,
+  lost: boolean,
+): { boardId: string | null; remembered: string | null } {
+  const namedId = named?.view === 'board' ? named.id : null;
+  const rememberedId = remembered?.view === 'board' ? remembered.id : null;
+  return lost
+    ? { boardId: null, remembered: namedId ?? rememberedId }
+    : { boardId: namedId, remembered: rememberedId };
+}
+
 export function startRoute(hash: string, session: string | null | undefined, local: string | null | undefined): Route {
   return parseHash(hash) ?? parseMemory(session).route ?? parseMemory(local).route ?? HOME;
 }

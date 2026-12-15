@@ -602,12 +602,12 @@ export function segmentHitsElement(el: WBElement, a: Point, b: Point, tolerance:
 
 /**
  * Whether the eraser may remove the element. The eraser removes DRAWN content
- * only: never uploaded content ('image' / 'file': delete those with Select +
- * Delete, so annotations on a photo or PDF page can be erased on their own)
- * and never locked elements.
+ * only: never uploaded content or graphs ('image' / 'file' / 'graph': delete
+ * those with Select + Delete, so annotations on a photo, PDF page or graph can
+ * be erased on their own) and never locked elements.
  */
 export function isErasable(el: WBElement): boolean {
-  return !el.locked && el.type !== 'image' && el.type !== 'file';
+  return !el.locked && el.type !== 'image' && el.type !== 'file' && el.type !== 'graph';
 }
 
 // ------------------------------------------------------------- transforms
