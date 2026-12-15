@@ -5,6 +5,7 @@
 import './styles.css';
 import './ui/editing.css';
 
+import { detectAccount, mountAccount, openAccountBoard } from './account/account';
 import type { Actions, App } from './app';
 import * as act from './core/actions';
 import { contentBounds } from './core/elements';
@@ -54,12 +55,18 @@ async function start(): Promise<void> {
     if (changed.has('assets')) images.prune();
   });
 
-  // Restore the autosaved board before anything renders (gives up on a hanging IndexedDB).
+  // Signed in, the board comes from the server and never touches this browser's storage.
+  const visit = await detectAccount();
+  const session = await openAccountBoard(ui, visit, store);
+
+  // Otherwise restore the autosaved board before anything renders (gives up on a hanging IndexedDB).
   let persisted: PersistenceInit | null = null;
-  try {
-    persisted = await initPersistence(store);
-  } catch (err) {
-    console.warn('Persistence unavailable', err);
+  if (!session) {
+    try {
+      persisted = await initPersistence(store);
+    } catch (err) {
+      console.warn('Persistence unavailable', err);
+    }
   }
   applyTheme();
 
@@ -152,6 +159,7 @@ async function start(): Promise<void> {
   initClipboard(app);
   initDragAndDrop(app, ui);
   if (persisted?.otherTabOpen) mountOtherTabNotice(ui, persisted.autosaving);
+  mountAccount(app, ui, visit, session, persisted);
 
   // Handy for debugging and for the e2e tests.
   (window as unknown as { __quickwb: App }).__quickwb = app;

@@ -1,7 +1,11 @@
 /**
- * Solve settings (API key + model), kept in this browser's localStorage under
- * SETTINGS_KEY -- never in the board, never in a .qwb file, never autosaved to
- * IndexedDB with the document. Owner: solve-api agent.
+ * Solve settings (API key + model) -- never in the board, never in a .qwb file,
+ * never autosaved to IndexedDB with the document. Owner: solve-api agent.
+ *
+ * Signed out they are kept in this browser's localStorage under SETTINGS_KEY.
+ * Signed in (useAccountSettings) they come from the account: an in-memory copy
+ * loaded at start, saving writes through to the server, and localStorage is
+ * neither read nor written.
  *
  * Works without localStorage (private mode, node): then the settings live in
  * memory for the session. Reads tolerate missing / corrupt / foreign JSON.
@@ -20,6 +24,28 @@ const MAX_KEY_CHARS = 300;
  * storage holds the truth (so a change made in another tab is picked up).
  */
 let unsaved: SolveSettings | null = null;
+
+/** Set while signed in: the account's settings and the way to store them. */
+let account: { current: SolveSettings; readonly write: (settings: SolveSettings) => void } | null = null;
+
+/** Switch to the account's settings (`initial` is what the server has, null for none). */
+export function useAccountSettings(initial: unknown, write: (settings: SolveSettings) => void): void {
+  account = { current: sanitizeSolveSettings(initial), write };
+}
+
+export function solveSettingsLocation(): 'browser' | 'account' {
+  return account ? 'account' : 'browser';
+}
+
+/** Remove the settings kept in this browser (the key moved into an account). */
+export function forgetBrowserSolveSettings(): void {
+  unsaved = null;
+  try {
+    storage()?.removeItem(SETTINGS_KEY);
+  } catch {
+    // Storage is unusable; there is nothing to remove.
+  }
+}
 
 /** localStorage, or null where it does not exist or may not be touched (the getter itself can throw). */
 function storage(): Storage | null {
@@ -51,6 +77,7 @@ export function sanitizeSolveSettings(value: unknown): SolveSettings {
 
 /** Current settings (sanitized). Never throws. */
 export function loadSolveSettings(): SolveSettings {
+  if (account) return account.current;
   if (unsaved) return unsaved;
   try {
     const raw = storage()?.getItem(SETTINGS_KEY);
@@ -63,6 +90,11 @@ export function loadSolveSettings(): SolveSettings {
 /** Store sanitized settings and return them. Never throws (falls back to memory). */
 export function saveSolveSettings(settings: SolveSettings): SolveSettings {
   const clean = sanitizeSolveSettings(settings);
+  if (account) {
+    account.current = clean;
+    account.write(clean);
+    return clean;
+  }
   try {
     const store = storage();
     if (!store) throw new Error('no localStorage');

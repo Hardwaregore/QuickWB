@@ -8,10 +8,11 @@
  * interact with the board (pointerdown on the canvas), collapses it. A new
  * selection does not expand it. Desktop always shows the card.
  *
- * Visible when elements are selected (and not editing text / export mode) or
- * when a creation tool (pen, highlighter, shapes, line, arrow, text, note) is
- * active. Shows only the controls relevant to the selected element types /
- * the active tool:
+ * Visible when elements are selected, when text is being edited (text element,
+ * note or shape label), or when a creation tool (pen, highlighter, shapes,
+ * line, arrow, text, note) is active; never in export mode. Shows only the
+ * controls relevant to the selected element types / the edited element / the
+ * active tool:
  *   - Stroke colour swatches (STROKE_COLORS + a custom colour <input type=color>)
  *   - Fill colour swatches (FILL_COLORS + custom) -- shapes & notes
  *   - Stroke width (STROKE_WIDTHS, shown as S / M / L / XL line samples)
@@ -19,15 +20,23 @@
  *   - Arrowheads start / end -- lines
  *   - Font size (FONT_SIZES as S / M / L / XL), font family, alignment -- text, notes, labelled shapes
  *   - Opacity slider
- *   - With a selection: layer order (front / forward / backward / back),
- *     duplicate, lock (actions.lockSelection), delete.
+ *   - With a selection (not while editing text): layer order (front / forward /
+ *     backward / back), duplicate, lock (actions.lockSelection), delete.
  * Colour swatches and segmented controls are radio groups with one tab stop
  * and arrow-key roving (rovingRadios).
  * Values shown come from currentStyle(store) (screen px units; highlight the
  * preset within 10% of the value, none otherwise). Changes go through
- * app.actions.setStyle(patch). Slider drags must not spam history: call
- * setStyle on 'change' (and may preview on 'input' if it can do so without
- * committing).
+ * app.actions.setStyle(patch). Slider drags must not spam history: setStyle
+ * commits, so it runs on 'change'. While text is being edited setStyle does not
+ * commit, so the slider and colour picker also preview on 'input'; the panel is
+ * not rebuilt under a control that is being dragged.
+ *
+ * While editing, the panel and toggle are part of the editing area
+ * (data-keeps-editing, see texteditor.ts) and stay clear of an on-screen
+ * keyboard (visualViewport) and of the text being edited: the desktop card
+ * moves to the right edge (or below the text) when the text is under it; the
+ * narrow-screen sheet docks above or below the text, and beside the toggle over
+ * the full height when the bars leave too little room.
  */
 import type { App } from '../app';
 import { currentStyle } from '../core/actions';
@@ -72,11 +81,32 @@ const COLOR_NAMES: Record<string, string> = {
 
 const HEX_RE = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 
+/** Placement while editing (screen px): window margin (--gap), space between pieces. */
+const GAP_PX = 12;
+const SPACE_PX = 8;
+/** The sheet is never squeezed below this, even if it then covers some text. */
+const MIN_SHEET_PX = 120;
+/** A card moved under the text is at least this tall (else the less covering side wins). */
+const MIN_CARD_BELOW_PX = 200;
+/** The narrowest column the sheet's controls fit in (the desktop card's width). */
+const COLUMN_PX = 236;
+/** Room kept free around the text for the caret and the next characters. */
+const CARET_ROOM_PX = 12;
+/** A smaller part of the window hidden at the bottom is browser chrome, not a keyboard. */
+const KEYBOARD_MIN_PX = 80;
+
 function needsFor(app: App): Needs | null {
   const { store } = app;
-  if (store.mode === 'export' || store.editingId !== null) return null;
-  const sel = store.selectedElements();
+  if (store.mode === 'export') return null;
   const n: Needs = { stroke: false, fill: false, width: false, dash: false, arrows: false, font: false, highlighterOnly: false, layers: false };
+  if (store.editingId !== null) {
+    const el = store.getElement(store.editingId);
+    if (!el) return null;
+    addElementNeeds(n, el);
+    n.font = true; // also for a label that is still empty
+    return n;
+  }
+  const sel = store.selectedElements();
   if (sel.length > 0) {
     n.layers = true;
     n.highlighterOnly = sel.every((el) => el.type === 'path' && el.highlighter);
@@ -152,7 +182,7 @@ function presetIndex(presets: readonly number[], value: number): number {
 
 export function mountStylePanel(app: App, root: HTMLElement): void {
   const { store, actions } = app;
-  const panel = h('div', { class: 'chrome style-panel card', id: 'style-panel', role: 'region', 'aria-label': 'Style' });
+  const panel = h('div', { class: 'chrome style-panel card', id: 'style-panel', role: 'region', 'aria-label': 'Style', 'data-keeps-editing': '' });
   const body = h('div', { class: 'style-body' });
   panel.append(body);
 
@@ -161,12 +191,13 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
   const toggleDot = h('span', { class: 'style-toggle-dot' });
   const toggle = h('button', { type: 'button', class: 'style-toggle-btn', 'aria-controls': 'style-panel', 'aria-expanded': 'false' }, toggleDot);
   setTip(toggle, 'Style', undefined, 'left');
-  const toggleWrap = h('div', { class: 'chrome style-toggle card' }, toggle);
+  const toggleWrap = h('div', { class: 'chrome style-toggle card', 'data-keeps-editing': '' }, toggle);
   const setExpanded = (on: boolean): void => {
     expanded = on;
     panel.classList.toggle('expanded', on);
     toggle.setAttribute('aria-expanded', String(on));
     toggle.classList.toggle('open', on);
+    placeSoon();
   };
   toggle.addEventListener('click', () => setExpanded(!expanded));
   // Starting to work on the board folds the sheet away again.
@@ -182,14 +213,156 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
   panel.hidden = true;
   toggleWrap.hidden = true;
 
+  // While editing: keep clear of the on-screen keyboard and of the text.
+  const place = (): void => {
+    const scroll = panel.scrollTop;
+    for (const p of ['top', 'bottom', 'left', 'right', 'maxHeight', 'zIndex'] as const) panel.style[p] = '';
+    toggleWrap.style.top = toggleWrap.style.bottom = '';
+    const ta = store.editingId === null ? null : root.querySelector<HTMLElement>('.text-editor-input');
+    if (!ta || panel.hidden) return;
+    const vv = window.visualViewport;
+    const viewTop = vv ? vv.offsetTop : 0;
+    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const hidden = window.innerHeight - viewBottom;
+    const keyboard = hidden > KEYBOARD_MIN_PX;
+    // Wide screens have no toggle: the panel is a card at the side.
+    if (toggleWrap.getClientRects().length === 0) placeCard(ta.getBoundingClientRect(), viewBottom, keyboard);
+    else {
+      // The toolbar is behind the keyboard, so the button can sit right on top of it.
+      if (keyboard) toggleWrap.style.bottom = `${hidden + GAP_PX}px`;
+      placeSheet(ta.getBoundingClientRect(), viewTop, viewBottom);
+    }
+    panel.scrollTop = scroll;
+  };
+
+  /** Top edge of a piece of chrome, or `otherwise` when it is not on screen. */
+  const edge = (selector: string, side: 'top' | 'bottom', otherwise: number): number => {
+    const r = root.querySelector(selector)?.getBoundingClientRect();
+    return r && r.height > 0 ? r[side] : otherwise;
+  };
+
+  /** How much of the text the panel covers, in px². */
+  const covering = (text: DOMRect): number => {
+    const w = Math.min(text.right + CARET_ROOM_PX, panel.offsetLeft + panel.offsetWidth) - Math.max(text.left - CARET_ROOM_PX, panel.offsetLeft);
+    const h = Math.min(text.bottom, panel.offsetTop + panel.offsetHeight) - Math.max(text.top, panel.offsetTop);
+    return w > 0 && h > 0 ? w * h : 0;
+  };
+
+  const placeCard = (text: DOMRect, viewBottom: number, keyboard: boolean): void => {
+    const top = panel.offsetTop;
+    // Above the keyboard; each side also ends above the buttons in its bottom corner.
+    const room = (from: number, corner: string): number =>
+      Math.max(MIN_SHEET_PX, Math.min(viewBottom - GAP_PX, edge(corner, 'top', viewBottom) - SPACE_PX) - from);
+    const left = (): void => {
+      panel.style.left = panel.style.right = panel.style.top = '';
+      panel.style.maxHeight = keyboard ? `${room(top, '.zoom-cluster')}px` : '';
+    };
+    left();
+    const onLeft = covering(text);
+    if (onLeft === 0) return;
+    // The other side, under Export and the save status.
+    const rightTop = Math.max(top, edge('.export-wrap', 'bottom', 0) + SPACE_PX, edge('.qwb-sync', 'bottom', 0) + SPACE_PX);
+    panel.style.left = 'auto';
+    panel.style.right = 'calc(var(--gap) + var(--safe-r))';
+    panel.style.top = `${rightTop}px`;
+    panel.style.maxHeight = `${room(rightTop, '.help-wrap')}px`;
+    const onRight = covering(text);
+    if (onRight === 0) return;
+    // Text across both sides: under it, if a usable card fits there.
+    const below = text.bottom + SPACE_PX;
+    left();
+    if (room(below, '.zoom-cluster') >= MIN_CARD_BELOW_PX) {
+      panel.style.top = `${below}px`;
+      panel.style.maxHeight = `${room(below, '.zoom-cluster')}px`;
+    } else if (onRight < onLeft) {
+      panel.style.left = 'auto';
+      panel.style.right = 'calc(var(--gap) + var(--safe-r))';
+      panel.style.top = `${rightTop}px`;
+      panel.style.maxHeight = `${room(rightTop, '.help-wrap')}px`;
+    }
+  };
+
+  const placeSheet = (text: DOMRect, viewTop: number, viewBottom: number): void => {
+    const button = toggleWrap.getBoundingClientRect();
+    const topEdge = viewTop + GAP_PX + button.height + SPACE_PX;
+    const covered = text.bottom > button.top && text.top < button.bottom && text.right > button.left && text.left < button.right;
+    if (covered) {
+      toggleWrap.style.top = `${topEdge}px`;
+      toggleWrap.style.bottom = 'auto';
+    }
+    if (!expanded) return;
+    // The sheet ends above the button, or where the button was before it moved out of the way.
+    const bottomEdge = covered ? button.bottom : button.top - SPACE_PX;
+    const natural = panel.offsetHeight;
+    const enough = Math.min(natural, MIN_SHEET_PX);
+    const below = bottomEdge - Math.max(topEdge, text.bottom + SPACE_PX);
+    const above = Math.min(bottomEdge, text.top - SPACE_PX) - topEdge - (covered ? button.height + SPACE_PX : 0);
+    const onTop = below < natural && above > below;
+    const room = onTop ? above : below;
+    if (room >= enough) {
+      panel.style.maxHeight = `${Math.min(natural, room)}px`;
+      if (onTop) {
+        panel.style.top = `${topEdge + (covered ? button.height + SPACE_PX : 0)}px`;
+        panel.style.bottom = 'auto';
+      } else {
+        panel.style.bottom = `${window.innerHeight - bottomEdge}px`;
+      }
+      return;
+    }
+    // Too little between the bars: beside the button, over everything that is visible.
+    panel.style.zIndex = '1'; // above the top bar while it is open
+    const limit = toggleWrap.getBoundingClientRect().left - SPACE_PX;
+    panel.style.right = `${window.innerWidth - limit}px`;
+    const first = viewTop + GAP_PX;
+    const last = viewBottom - GAP_PX;
+    const full = Math.min(panel.scrollHeight + 2, last - first);
+    const over = Math.min(last, text.top - SPACE_PX) - first;
+    const under = last - Math.max(first, text.bottom + SPACE_PX);
+    const clear = Math.max(over, under) >= enough;
+    const height = clear ? Math.min(full, Math.max(over, under)) : full;
+    panel.style.top = `${clear && under > over ? last - under : first}px`;
+    panel.style.bottom = 'auto';
+    panel.style.maxHeight = `${height}px`;
+    if (clear) return;
+    // No room above or below the text: a column at one side of it, if that fits.
+    const leftOf = Math.min(limit, text.left - CARET_ROOM_PX) - GAP_PX;
+    const rightOf = limit - (text.right + CARET_ROOM_PX);
+    if (Math.max(leftOf, rightOf) < COLUMN_PX) return;
+    if (leftOf >= rightOf) panel.style.right = `${window.innerWidth - GAP_PX - leftOf}px`;
+    else panel.style.left = `${limit - rightOf}px`;
+  };
+  // Next frame: after the text editor has moved its textarea.
+  let placing = false;
+  const placeSoon = (): void => {
+    if (placing) return;
+    placing = true;
+    requestAnimationFrame(() => {
+      placing = false;
+      place();
+    });
+  };
+  window.addEventListener('resize', placeSoon);
+  window.visualViewport?.addEventListener('resize', placeSoon);
+  window.visualViewport?.addEventListener('scroll', placeSoon);
+
+  /** Slider or colour input previewing live: rebuilding would take it from under the pointer. */
+  let live: HTMLInputElement | null = null;
+  const release = (): void => {
+    live = null;
+  };
+  document.addEventListener('pointerdown', release, true);
+  document.addEventListener('keydown', release, true);
+
   // Keep focus in the panel across rebuilds (keyboard users) by remembering the focused control's key.
   let lastKey = '';
   const render = (): void => {
     const needs = needsFor(app);
     panel.hidden = needs === null;
     toggleWrap.hidden = needs === null;
+    placeSoon();
     if (!needs) {
       lastKey = '';
+      release();
       if (expanded) setExpanded(false);
       return;
     }
@@ -205,6 +378,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     toggleDot.classList.toggle('neutral', dot === null);
     if (dot === null || dot === 'ink' || dot === 'transparent') toggleDot.style.removeProperty('--swatch');
     else toggleDot.style.setProperty('--swatch', dot);
+    if (live && live.isConnected && store.editingId !== null) return;
     // Skip rebuilding when nothing visible changed (drags and pans fire many updates).
     const key = JSON.stringify([
       needs,
@@ -374,13 +548,22 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       'aria-label': `Custom ${label.toLowerCase()} colour`,
       value: customOn ? value.slice(0, 7) : '#000000',
     });
-    input.addEventListener('change', () => {
+    input.dataset.key = `${key}-custom`;
+    const apply = (): void => {
       if (HEX_RE.test(input.value)) pick(input.value.toLowerCase());
+    };
+    input.addEventListener('input', () => {
+      if (store.editingId === null) return;
+      live = input;
+      apply();
+    });
+    input.addEventListener('change', () => {
+      release();
+      apply();
     });
     const chip = h('label', {
       class: `swatch custom${customOn ? ' set' : ''}`,
       style: customOn ? `--swatch:${value}` : undefined,
-      dataset: { key: `${key}-custom` },
     }, input);
     setTip(chip, 'Custom colour', undefined, 'left');
     chip.removeAttribute('aria-label');
@@ -406,11 +589,20 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       range.style.setProperty('--fill', `${range.value}%`);
     };
     paint();
-    range.addEventListener('input', paint);
-    // Committing only on 'change' keeps one undo step per drag.
-    range.addEventListener('change', () => {
+    const apply = (): void => {
       const v = Number(range.value);
       if (Number.isFinite(v)) actions.setStyle({ opacity: Math.max(0, Math.min(1, v / 100)) });
+    };
+    range.addEventListener('input', () => {
+      paint();
+      if (store.editingId === null) return;
+      live = range;
+      apply();
+    });
+    // Outside editing setStyle commits: only on 'change', for one undo step per drag.
+    range.addEventListener('change', () => {
+      release();
+      apply();
     });
     return section('Opacity', h('div', { class: 'range-row' }, range, out));
   }
@@ -466,6 +658,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     } else if (store.selection.size > 0 && (changed.has('elements') || changed.has('camera') || changed.has('history'))) {
       schedule();
     }
+    if (store.editingId !== null && (changed.has('elements') || changed.has('camera') || changed.has('viewport'))) placeSoon();
   });
 }
 

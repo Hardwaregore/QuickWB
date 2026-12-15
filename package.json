@@ -6,8 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prestart": "npm run build",
+    "start": "node --experimental-strip-types server/main.ts",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host",
+    "preview": "npm run build && vite preview --host",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "node e2e/run.mjs"
@@ -17,6 +19,7 @@
     "pdfjs-dist": "^6.5.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "playwright": "1.63.0",
     "typescript": "^6.0.0",
     "vite": "^8.4.0",

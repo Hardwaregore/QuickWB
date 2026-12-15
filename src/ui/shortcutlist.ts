@@ -60,6 +60,7 @@ export const SHORTCUTS: readonly ShortcutInfo[] = [
   { group: 'Edit', label: 'Lock selection (unlock: right-click it, or Menu > Unlock all)', keys: 'Mod+Shift+L' },
   { group: 'Edit', label: 'Edit text of selection', keys: 'Enter' },
   { group: 'Edit', label: 'Finish text editing', keys: 'Esc / Mod+Enter' },
+  { group: 'Edit', label: 'While typing: go to the style panel (Esc returns to the text)', keys: 'Tab' },
   { group: 'Edit', label: 'Nudge (10 px with Shift)', keys: 'Arrow keys' },
   { group: 'Edit', label: 'Bring forward / Send backward', keys: '] / [' },
   { group: 'Edit', label: 'Bring to front / Send to back', keys: 'Shift+] / Shift+[' },

@@ -30,7 +30,8 @@
  *    key is stored, one line below names it in masked form ("sk-ant-…1234").
  *  - "Model": <select> of SOLVE_MODELS ("<label> — <hint>").
  *  - One quiet paragraph: the highlighted area is sent to Anthropic's Claude
- *    API to be solved; the key is stored only in this browser; usage is billed
+ *    API to be solved; where the key is stored (this browser, or signed in: the
+ *    account on the server, encrypted); usage is billed
  *    to the key's account. Keys are created in the Claude Console
  *    (platform.claude.com), a link with target="_blank" rel="noopener noreferrer".
  *  - Buttons: "Remove key" (only when a key is stored; saves '' and resolves
@@ -42,7 +43,7 @@
  */
 import './solve.css';
 import type { App } from '../app';
-import { loadSolveSettings, maskApiKey, saveSolveSettings } from '../solve/settings';
+import { loadSolveSettings, maskApiKey, saveSolveSettings, solveSettingsLocation } from '../solve/settings';
 import { SOLVE_MODELS, type SolveSettings } from '../solve/types';
 import { openModal, type ModalHandle } from './dialogs';
 import { h } from './dom';
@@ -120,6 +121,7 @@ export function openSolveSettingsDialog(root: HTMLElement): Promise<SolveSetting
   return new Promise((resolve) => {
     const stored = loadSolveSettings();
     const hasKey = stored.apiKey !== '';
+    const inAccount = solveSettingsLocation() === 'account';
     const n = ++idSeq;
     const keyId = `solve-key-${n}`;
     const modelId = `solve-model-${n}`;
@@ -199,7 +201,11 @@ export function openSolveSettingsDialog(root: HTMLElement): Promise<SolveSetting
           { class: 'solve-field' },
           h('label', { class: 'solve-label', for: keyId, text: 'Claude API key' }),
           h('div', { class: 'solve-key' }, keyInput, revealBtn),
-          hasKey ? h('p', { class: 'solve-note', id: noteId, text: `Saved in this browser: ${maskApiKey(stored.apiKey)}` }) : null,
+          hasKey ? h('p', {
+                class: 'solve-note',
+                id: noteId,
+                text: `Saved in ${inAccount ? 'your account' : 'this browser'}: ${maskApiKey(stored.apiKey)}`,
+              }) : null,
         ),
         h(
           'div',
@@ -210,7 +216,10 @@ export function openSolveSettingsDialog(root: HTMLElement): Promise<SolveSetting
         h(
           'p',
           { class: 'solve-about' },
-          'The area you highlight is sent to Anthropic’s Claude API to be solved. Your key is stored only in this browser, ' +
+          'The area you highlight is sent to Anthropic’s Claude API to be solved. ' +
+            (inAccount
+              ? 'Your key is stored in your account, encrypted on the server; requests still go from this browser straight to Anthropic, '
+              : 'Your key is stored only in this browser, ') +
             'and usage is billed to the key’s account. Create a key in the Claude Console at ',
           h('a', { href: CONSOLE_KEYS_URL, target: '_blank', rel: 'noopener noreferrer', text: 'platform.claude.com' }),
           '.',

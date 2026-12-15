@@ -207,6 +207,35 @@ describe('applyStyle / currentStyle', () => {
   });
 });
 
+describe('applyStyle while text is being edited', () => {
+  it('applies to the edited element only, without committing: the editing session stays one step', () => {
+    const s = storeWith(rect('a'), rect('b'));
+    s.setEditing('a');
+    applyStyle(s, { fill: '#ffc9c9' });
+    applyStyle(s, { opacity: 0.5 });
+    expect(s.getElement('a')?.style).toMatchObject({ fill: '#ffc9c9', opacity: 0.5 });
+    expect(s.getElement('b')?.style.fill).toBe(STYLE.fill);
+    expect(s.prefs.fill).toBe('#ffc9c9');
+    expect(s.hasUncommitted).toBe(true);
+    s.commit(); // what finishing the editor does
+    s.undo();
+    expect(s.getElement('a')?.style).toMatchObject({ fill: STYLE.fill, opacity: 1 });
+    s.undo(); // the next step is the one before the session
+    expect(s.elements).toHaveLength(0);
+  });
+  it('leaves no history for a new text element that is rolled back, in a creation tool too', () => {
+    const s = storeWith();
+    s.setTool('text');
+    s.addElements([{ ...rect('t'), type: 'text' } as WBElement]);
+    s.setEditing('t');
+    applyStyle(s, { fontSize: 36 });
+    expect(s.getElement('t')?.style.fontSize).toBe(36);
+    s.rollback();
+    expect(s.elements).toHaveLength(0);
+    expect(s.canUndo).toBe(false);
+  });
+});
+
 describe('insertElements', () => {
   it('centres on the viewport centre by default and selects', () => {
     const s = new Store();

@@ -1,0 +1,345 @@
+/* Accounts: dialogs, the button beside Export, the save status and notices. Uses the tokens from styles.css. */
+
+/* The menu grows by the account entries: it must still fit a small screen. */
+.menu.main-menu {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+/* ---------- button beside Export (wide screens) ---------- */
+
+.export-wrap {
+  gap: 8px;
+}
+.qwb-account-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--bar) - 4px);
+  height: calc(var(--bar) - 4px);
+  padding: 0;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.qwb-account-btn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* Narrower, the toolbar needs the room; the main menu has the same entries. */
+@media (min-width: 960px) {
+  .qwb-account-btn {
+    display: flex;
+  }
+}
+
+/* ---------- save status (below Export) ---------- */
+
+.qwb-sync {
+  position: fixed;
+  top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+  right: calc(var(--gap) + var(--safe-r));
+}
+.qwb-sync-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.qwb-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.qwb-sync[data-status='saving'] .qwb-sync-dot {
+  background: var(--accent);
+}
+.qwb-sync:not([data-status='saved'], [data-status='saving']) .qwb-sync-dot {
+  background: var(--danger);
+}
+.qwb-sync:not([data-status='saved'], [data-status='saving']) .qwb-sync-btn {
+  color: var(--danger);
+  font-weight: 500;
+}
+/* Export mode has its own bar up there. */
+#ui:has(.export-bar:not([hidden])) > .qwb-sync {
+  display: none;
+}
+
+.qwb-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- "this is the browser's board" notice ---------- */
+
+/* Same spot and layering as the other-tab notice (io/io.css): under all other chrome. */
+.qwb-account-notice-action {
+  flex: none;
+  white-space: nowrap;
+}
+.qwb-account-notice {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 8px);
+  transform: translateX(-50%);
+  z-index: calc(var(--z-ui) - 1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 2 * var(--gap)));
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--danger);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+}
+.qwb-tab-notice ~ .qwb-account-notice {
+  bottom: calc(var(--gap) + var(--safe-b) + var(--bar) + 64px);
+}
+@media (max-width: 639.98px) {
+  .qwb-account-notice {
+    left: calc(var(--gap) + var(--safe-l));
+    right: calc(var(--gap) + var(--safe-r) + var(--bar) + 8px);
+    transform: none;
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* ---------- loading / failed to load ---------- */
+
+#ui > .qwb-boot {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--gap);
+}
+.qwb-boot-card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 20px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.qwb-boot-text {
+  margin: 0;
+  color: var(--ink-2);
+  text-align: center;
+}
+.qwb-boot-boards {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+/* ---------- dialogs ---------- */
+
+.dialog.qwb-account-dialog {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.qwb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+.qwb-form .dialog-actions {
+  margin-top: 4px;
+}
+.qwb-actions {
+  flex-wrap: wrap;
+}
+.qwb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.qwb-label {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.qwb-input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.qwb-input[readonly] {
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+/* iOS zooms into inputs with smaller text. */
+@media (pointer: coarse) {
+  .qwb-input {
+    height: 44px;
+    font-size: 16px;
+  }
+}
+/* A username for password managers only. */
+input.qwb-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.qwb-note,
+.qwb-warning,
+.qwb-error {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.qwb-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+.qwb-warning {
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+}
+.qwb-link {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.qwb-link:hover {
+  text-decoration: underline;
+}
+.qwb-auth-dialog .qwb-link {
+  margin-top: 8px;
+}
+.qwb-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-top: 14px;
+}
+.qwb-section {
+  margin: 6px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+}
+.qwb-who {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+.qwb-who .dialog-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog.qwb-boards-dialog {
+  max-width: 480px;
+}
+.qwb-board-new,
+.qwb-board-renaming {
+  display: flex;
+  gap: 6px;
+}
+.qwb-board-new {
+  margin: 14px 0 8px;
+}
+.qwb-board-renaming {
+  flex: 1;
+  min-width: 0;
+}
+/* Small phones: the name gets a line of its own while renaming. */
+@media (max-width: 399.98px) {
+  .qwb-board-renaming {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .qwb-board-renaming .qwb-input {
+    flex-basis: 100%;
+  }
+}
+.qwb-board-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.qwb-board {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+}
+.qwb-board-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.qwb-board-open:hover {
+  background: var(--surface-2);
+}
+.qwb-board-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.qwb-board.current .qwb-board-name {
+  color: var(--accent);
+}
+.qwb-board-time {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+@media (forced-colors: active) {
+  .qwb-sync-dot {
+    background: CanvasText !important;
+  }
+}
