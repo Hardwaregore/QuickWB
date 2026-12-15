@@ -61,6 +61,8 @@ interface ModelLike {
   offsetOf(atom: ModelAtom): number;
 }
 
+/** Atoms whose branches are scripts or limits (a fraction's numerator and denominator are MathLive's own). */
+const HAS_LIMITS: ReadonlySet<string> = new Set(['extensible-symbol', 'mop', 'subsup', 'op', 'operator']);
 const ABOVE = ['superscript', 'above'];
 const BELOW = ['subscript', 'below'];
 
@@ -75,24 +77,27 @@ function branchEnd(owner: ModelAtom, names: readonly string[]): ModelAtom | null
  * Up and Down as in Desmos: between the limits of an integral or sum and what is next to them, and between a
  * subscript and a superscript (fractions are done by MathLive itself). Returns true when the caret moved.
  */
-export function moveVertically(model: ModelLike, up: boolean): boolean {
+export function moveVertically(model: ModelLike, up: boolean, select?: (from: number, to: number) => void): boolean {
   const here = model.at(model.position);
   if (!here) return false;
   const [toward, from] = up ? [ABOVE, BELOW] : [BELOW, ABOVE];
   const go = (atom: ModelAtom): boolean => {
-    model.position = model.offsetOf(atom);
+    const at = model.offsetOf(atom);
+    model.position = at;
+    // An empty slot is selected (as MathLive does when it moves into one), not left with the caret after it.
+    if (atom.type === 'placeholder') select?.(at - 1, at);
     return true;
   };
   // Inside a limit or script: to the other one of the same atom (the nearest one that has it: a subscript typed
   // with _ inside the slot of a sum is a script of its own, and the sum's limits are one level further out).
   const owner = here.parent;
-  if (owner && toward.includes(String(here.parentBranch))) return false;
+  if (owner && HAS_LIMITS.has(String(owner.type)) && toward.includes(String(here.parentBranch))) return false;
   for (let atom: ModelAtom | undefined = here; atom?.parent; atom = atom.parent) {
-    if (!from.includes(String(atom.parentBranch))) continue;
+    if (!from.includes(String(atom.parentBranch)) || !HAS_LIMITS.has(String(atom.parent.type))) continue;
     const dest = branchEnd(atom.parent, toward);
     if (dest) return go(dest);
   }
-  if (owner && from.includes(String(here.parentBranch))) return go(owner);
+  if (owner && from.includes(String(here.parentBranch)) && HAS_LIMITS.has(String(owner.type))) return go(owner);
   // Next to an integral, sum ...: its limits, looking left across what was written after it.
   for (let atom: ModelAtom | undefined = here; atom; atom = atom.leftSibling) {
     if (atom.type === 'extensible-symbol' || atom.type === 'mop') {
@@ -114,7 +119,9 @@ function verticalKeys(field: MathfieldElement): void {
       if (!model || typeof model.at !== 'function' || typeof model.offsetOf !== 'function') return;
       let moved = false;
       try {
-        moved = moveVertically(model, e.key === 'ArrowUp');
+        moved = moveVertically(model, e.key === 'ArrowUp', (a, b) => {
+          field.selection = { ranges: [[a, b]], direction: 'forward' };
+        });
       } catch {
         moved = false;
       }

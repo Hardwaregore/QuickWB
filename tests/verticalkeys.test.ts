@@ -51,4 +51,20 @@ describe('Up and Down between the limits of a sum', () => {
     expect(moveVertically(m, true)).toBe(true);
     expect(m.position).toBe(atoms.indexOf(high));
   });
+
+  it('selects an empty slot it moves into, and leaves a fraction to MathLive', () => {
+    const { atoms, low, high } = sumWith(false);
+    high.type = 'placeholder';
+    const picked: number[][] = [];
+    const m = model(atoms, atoms.indexOf(low));
+    expect(moveVertically(m, true, (a, b) => picked.push([a, b]))).toBe(true);
+    expect(picked).toEqual([[atoms.indexOf(high) - 1, atoms.indexOf(high)]]);
+
+    // In the numerator of a fraction, Down is MathLive's.
+    const frac: Atom = { id: 9, type: 'genfrac', parentBranch: 'body', parent: null, children: [] };
+    const top: Atom = { id: 10, type: 'mord', parentBranch: 'above', parent: frac };
+    const bottom: Atom = { id: 11, type: 'mord', parentBranch: 'below', parent: frac };
+    frac.children = [top, bottom];
+    expect(moveVertically(model([frac, top, bottom], 1), false)).toBe(false);
+  });
 });
