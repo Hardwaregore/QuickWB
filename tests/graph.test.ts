@@ -16,7 +16,14 @@ const curve = (expr: string, kind: GraphCurve['kind'] = 'function', extra: Parti
 });
 
 const graph = (content: Partial<GraphContent> = {}, w = 480, h = 360): GraphElement =>
-  createGraph({ x: 0, y: 0, w, h }, { ...defaultGraphContent(), ...content }, { ...STYLE, fontSize: 13 });
+  createGraph({ x: 0, y: 0, w, h }, { ...defaultGraphContent(), curves: [curve('a x^2')], params: [newParam('a')], ...content }, { ...STYLE, fontSize: 13 });
+
+describe('a new graph', () => {
+  it('starts without an expression', () => {
+    const fresh = defaultGraphContent();
+    expect([fresh.curves, fresh.params]).toEqual([[], []]);
+  });
+});
 
 const kindOf = (line: string): string => {
   const parsed = parseLine(line);

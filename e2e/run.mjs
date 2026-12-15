@@ -3797,10 +3797,16 @@ test('graph: G inserts an interactive graph; the slider and the expression redra
   assert.deepEqual(await selection(page), [graph.id]);
   const panel = page.locator('#graph-panel');
   await panel.waitFor({ state: 'visible' });
-  // The expression is a math field (LaTeX, as in equation mode) once the editor has loaded.
+  // A new graph has no expression: it is added here. It is a math field (LaTeX, as in equation mode) once the editor has loaded.
+  assert.equal(await page.evaluate(() => window.__quickwb.store.elements[0].curves.length), 0, 'a new graph is empty');
+  await panel.getByRole('button', { name: /Add expression/ }).click();
   const expression = panel.locator('[data-key="expr-0"]');
   await page.waitForFunction(() => document.querySelector('#graph-panel math-field[data-key="expr-0"]'));
-  assert.equal(await expression.evaluate((e) => e.value), 'y=a x^{2}');
+  await page.waitForFunction(() => document.activeElement?.matches('math-field[data-key="expr-0"]'));
+  await page.keyboard.type('y=a*x^2');
+  await key(page, 'Enter');
+  await page.waitForFunction(() => window.__quickwb.store.elements[0].curves[0]?.expr === 'a*x^2' || window.__quickwb.store.elements[0].curves[0]?.expr === 'a x^2');
+  assert.equal(await expression.evaluate((e) => e.value), 'y=a\\cdot x^{2}');
   const one = async () => (await els(page))[0];
   /** Mean screen height of the curve's blue, relative to the middle of the graph (positive = below). */
   const curveSide = async () => {
