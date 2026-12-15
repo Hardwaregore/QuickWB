@@ -16,15 +16,24 @@ export function restoreLatexEscapes(source: string): string {
     .replace(/\f(?=[A-Za-z])/g, '\\f')
     .replace(/[\b](?=[A-Za-z])/g, '\\b')
     .replace(/\n(?=(?:eq|abla|otin)(?![A-Za-z]))/g, '\\n');
-  if (!/[\t\r]/.test(s)) return s;
+  const fixTabs = /[\t\r]/.test(s);
+  if (!fixTabs && !s.includes('\\n')) return s;
   return parseMath(s)
-    .map((segment) =>
-      segment.type === 'math'
-        ? segment.src.replace(/\t(?=[A-Za-z])/g, '\\t').replace(/\r(?!\n)(?=[A-Za-z])/g, '\\r')
-        : segment.src,
-    )
+    .map((segment) => {
+      if (segment.type === 'math') {
+        return fixTabs ? segment.src.replace(/\t(?=[A-Za-z])/g, '\\t').replace(/\r(?!\n)(?=[A-Za-z])/g, '\\r') : segment.src;
+      }
+      return segment.src.replace(LITERAL_NEWLINE, '\n');
+    })
     .join('');
 }
+
+/**
+ * A backslash and an n written as text between the formulas (a model that escapes its line breaks twice):
+ * a line break, unless it starts a command such as \neq or \nabla.
+ */
+const LITERAL_NEWLINE =
+  /(?<!\\)\\n(?!(?:eq|eg|e|abla|otin|otag|ot|u|i|olimits|leq|geq|less|gtr|mid|parallel|sim|cong|rightarrow|leftarrow|Rightarrow|Leftarrow|leftrightarrow|subseteq|supseteq|exists|atural|ormalsize|ewline|onumber|earrow|warrow|vdash|vDash|prec|succ|ll|gg)(?![A-Za-z]))/g;
 
 /** `source` with its display formulas made inline (for a one-line field behind a prefix). */
 export function inlineMath(source: string): string {

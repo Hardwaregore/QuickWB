@@ -118,6 +118,12 @@ describe('LaTeX in replies', () => {
     expect(restoreLatexEscapes('one\n\ntwo\tthree')).toBe('one\n\ntwo\tthree');
   });
 
+  it('turns a backslash and n between formulas into a line break, but not a command or a formula', () => {
+    expect(restoreLatexEscapes('Factor: $x+1$\\nPartial fractions:\\nThe constants')).toBe('Factor: $x+1$\nPartial fractions:\nThe constants');
+    expect(restoreLatexEscapes('so a \\neq b and \\nabla f')).toBe('so a \\neq b and \\nabla f');
+    expect(restoreLatexEscapes('$a\\nb$ and \\\\n')).toBe('$a\\nb$ and \\\\n');
+  });
+
   it('keeps backslashes through parsing and sanitising, and cuts before a formula', () => {
     const solution = '$\\frac{a}{b} \\neq \\sqrt{2}$\nand $$\\int_0^1 x\\,dx$$';
     const clean = sanitizeSolveResult(JSON.parse(JSON.stringify({ ...RESULT, solution })));
