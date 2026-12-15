@@ -17,6 +17,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
     "mathjax-full": "^3.2.2",
+    "mathlive": "^0.111.4",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.0"
   },

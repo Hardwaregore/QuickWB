@@ -1,0 +1,46 @@
+/* The math field of equation mode, over the element being edited (texteditor.ts sets font and colour). */
+.text-editor math-field.equation-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-block;
+  width: max-content;
+  min-width: 2em;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  overflow: visible;
+  white-space: normal;
+  pointer-events: auto;
+  outline: 1px dashed var(--accent, #2f6fed);
+  outline-offset: 4px;
+  --caret-color: currentcolor;
+  --selection-background-color: rgba(47, 111, 237, 0.25);
+  --contains-highlight-background-color: transparent;
+}
+
+math-field.equation-input::part(container) {
+  min-height: 0;
+  padding: 0;
+}
+
+math-field.equation-input::part(content) {
+  padding: 0;
+}
+
+math-field.equation-input::part(menu-toggle),
+math-field.equation-input::part(virtual-keyboard-toggle) {
+  display: none;
+}
+
+/* The style panel's switch: it has to read as on, alone in its row. */
+:root .style-panel .seg .seg-btn.on[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Not in use yet (texteditor.ts): laid out, so that it can take the focus, but not seen. */
+.text-editor math-field.equation-input.pending {
+  opacity: 0 !important;
+}

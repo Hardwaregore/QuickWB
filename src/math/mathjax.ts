@@ -41,6 +41,15 @@ const PACKAGES = [
  */
 function prepare(tex: string): string {
   return tex
+    // What equation mode's math field writes that MathJax does not know: an unfilled slot is a box.
+    .replace(/\\placeholder(?:\[[^\]]*\])?\{[^{}]*\}/g, '\\square ')
+    .replace(/\\differentialD(?![A-Za-z])/g, '\\mathrm{d}')
+    .replace(/\\exponentialE(?![A-Za-z])/g, '\\mathrm{e}')
+    .replace(/\\imaginaryI(?![A-Za-z])/g, '\\mathrm{i}')
+    .replace(/\\mleft(?![A-Za-z])/g, '\\left')
+    .replace(/\\mright(?![A-Za-z])/g, '\\right')
+    // A common slip for \infty.
+    .replace(/\\infinity(?![A-Za-z])/g, '\\infty')
     .replace(/\\tag\*?\s*\{([^{}]*)\}/g, '\\qquad\\text{($1)}')
     .replace(/\\label\s*\{[^{}]*\}/g, '')
     .replace(/\\(?:nonumber|notag)\b/g, '');

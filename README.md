@@ -27,7 +27,11 @@ highlight to the Claude API.
 - A home page showing every board. It is what opens first, unless you closed the tab with a board
   open, which takes you back to that board
 - LaTeX in typed text and in Solve answers: `$...$` or `\(...\)` inline, `$$...$$` or `\[...\]` on
-  its own line, `\$` for a dollar sign
+  its own line, `\$` for a dollar sign. A line that is nothing but LaTeX (`\int_0^1 x^2\,dx`) needs no
+  delimiters
+- Equation mode (the style panel of a text box) types maths as in Desmos: `int`, `sum`, `prod`, `lim`,
+  `sqrt`, `pi`, `/` for a fraction, `^` and `_`; LaTeX works too. Tab or the arrows move between the
+  slots, and limits or powers left empty are dropped when you click away
 - Interactive graphs (Insert graph, `G`): 2D curves and 3D surfaces, with sliders for their
   parameters. Select a graph to edit it; Explore it to drag and zoom inside it
 - PDFs stay sharp, and scrolling over one moves down the document. With a PDF page selected, Export
@@ -223,7 +227,8 @@ your API account.
 **Options.** Menu > Solve settings also has custom instructions that are sent with every solve, how
 hard the model works, whether to show the worked steps and graphs, and whether to show a summary of
 the model's thinking while it works. You can type your own question about the highlighted area in
-the Solve bar, or ask one without highlighting anything.
+the Solve bar, or ask one without highlighting anything. The "Show thinking" button goes away by
+itself: 10 seconds after the solve, or 2 seconds after you close the panel.
 
 **Privacy.** Nothing leaves your machine until you use Solve. Each solve sends one request from your
 browser straight to Anthropic's API (`api.anthropic.com`), authenticated with your key: a picture of

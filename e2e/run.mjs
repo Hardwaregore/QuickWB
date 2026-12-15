@@ -3549,6 +3549,35 @@ test('PDF: Export with a page selected downloads the original pages with the ann
   assert.ok(nearColor(painted.blank, [255, 255, 255], 3), `blank elsewhere: ${painted.blank}`);
 });
 
+test('equation mode: int becomes an integral with slots, unused limits go, and LaTeX can be typed', async ({ page }) => {
+  await key(page, 't');
+  const toggle = page.getByRole('button', { name: 'Equation mode' });
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  const open = async (x, y) => {
+    await key(page, 't');
+    await page.mouse.click(x, y);
+    await page.waitForFunction(() => document.activeElement?.tagName === 'MATH-FIELD');
+  };
+  const last = async () => (await els(page)).at(-1).text;
+  const off = () => page.mouse.click(1100, 700);
+
+  await open(500, 300);
+  await page.keyboard.type('int', { delay: 40 });
+  assert.equal(await last(), '$$\\int_{\\placeholder{}}^{\\placeholder{}}\\placeholder{}\\,d\\placeholder{}$$');
+  await off();
+  assert.equal(await last(), '$$\\int \\placeholder{}\\,d\\placeholder{}$$', 'the empty limits are gone');
+
+  await open(500, 450);
+  await page.keyboard.type('\\int_{0}^{1}{x^2}dx', { delay: 20 });
+  await off();
+  assert.equal(await last(), '$$\\int_0^1{x^2}dx$$');
+
+  await open(500, 600);
+  await off();
+  assert.equal((await els(page)).length, 2, 'a box left empty goes');
+});
+
 test('LaTeX in text: typeset on the board, the source in the editor, kept over a reload', async ({ page }) => {
   const source = '$\\frac{1111}{2222}$';
   const el = await typeText(page, 500, 300, source);
@@ -3727,6 +3756,13 @@ test('solve: a typed question alone is asked without a picture; the thinking can
   await panel.waitFor();
   await chip.getByRole('button', { name: 'Hide thinking' }).click();
   await panel.waitFor({ state: 'hidden' });
+
+  // Closing the panel with its × takes the chip's offer away shortly after.
+  await chip.getByRole('button', { name: 'Show thinking' }).click();
+  await panel.getByRole('button', { name: 'Close thinking' }).click();
+  const offer = chip.getByRole('button', { name: 'Show thinking' });
+  assert.ok(await offer.isVisible(), 'not at once');
+  await offer.waitFor({ state: 'hidden', timeout: 4000 });
 });
 
 test('solve settings: effort, show work, graphs, thinking and custom instructions shape the request and the answer', async ({ page }) => {

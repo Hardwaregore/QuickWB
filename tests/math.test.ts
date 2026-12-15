@@ -6,6 +6,7 @@ import { layoutText, setTextMeasurer } from '../src/core/text';
 import type { ChangeKind, ShapeElement, TextElement } from '../src/core/types';
 import { elementHasMath, ensureMathReady, loadMath, mathReady } from '../src/math';
 import { typeset } from '../src/math/engine';
+import { equationTex, texToText, textToTex, typedTex } from '../src/math/equation';
 import { MAX_TEX_LENGTH, parseMath, type Segment } from '../src/math/segments';
 import { compileSvg, parseTransform } from '../src/math/svg';
 import { watchMath } from '../src/math/sync';
@@ -167,5 +168,62 @@ describe('layout with math', () => {
     expect(elementHasMath(tall)).toBe(true);
     expect(elementHasMath({ ...note, text: '$5' })).toBe(false);
     await ensureMathReady([tall]);
+  });
+});
+
+describe('LaTeX without delimiters', () => {
+  const tex = (t: string): string[] =>
+    parseMath(t).flatMap((s) => (s.type === 'math' ? [s.tex] : []));
+
+  it('takes a line that is nothing but LaTeX', () => {
+    const typed = '\\int^{\\infinity}_{0}{\\frac{1}{x^{2}}}dx';
+    expect(tex(typed)).toEqual([`\\displaystyle ${typed}`]);
+    for (const t of ['\\pi r^2', 'E = \\frac{1}{2} m v_{max}^2', '\\sum_{n=1}^{N} a_n', '\\iint f \\, dxdy', 'x \\to \\infty']) {
+      expect(tex(t), t).toHaveLength(1);
+    }
+    const block = '\\begin{pmatrix}\n1 & 2 \\\\\n3 & 4\n\\end{pmatrix}';
+    expect(tex(`A matrix:\n${block}\ndone`)).toEqual([block]);
+  });
+
+  it('keeps every other line as text and the source intact', () => {
+    for (const t of ['use \\frac for fractions', 'here \\pi is three', 'C:\\temp\\min', 'a \\n b', 'x^2 + 1', '\\nope', '50\\% of \\$5']) {
+      expect(tex(t), t).toEqual([]);
+    }
+    const mixed = 'Area:\n\\pi r^2\nand $x$';
+    expect(tex(mixed)).toEqual(['\\displaystyle \\pi r^2', 'x']);
+    expect(parseMath(mixed).map((s) => s.src).join('')).toBe(mixed);
+    expect(tex('$$\n\\frac{a}{b}\n$$')).toEqual(['\n\\frac{a}{b}\n']);
+  });
+
+  it('accepts \\infinity', async () => {
+    await loadMath();
+    expect(typeset('\\int_0^{\\infinity} x\\,dx', true)?.error).toBeUndefined();
+  });
+});
+
+describe('equation mode', () => {
+  it('drops the optional slots left empty and keeps the required ones', () => {
+    const p = '\\placeholder{}';
+    expect(texToText(`\\int_{${p}}^{${p}}x\\,d x`)).toBe('$$\\int x\\,d x$$');
+    expect(texToText(`\\int_{0}^{${p}}${p}\\,d x`)).toBe(`$$\\int_{0}${p}\\,d x$$`);
+    expect(texToText(`\\lim_{${p}\\to ${p}}x^{}`)).toBe('$$\\lim x$$');
+    expect(texToText(`\\sqrt[${p}]{2}+a_{n}`)).toBe('$$\\sqrt{2}+a_{n}$$');
+    expect(texToText(`\\frac{${p}}{${p}}`)).toBe('');
+  });
+
+  it('fills the templates into what was typed before the field was ready', () => {
+    expect(typedTex('int')).toContain('\\int_{\\placeholder{}}^{\\placeholder{}}');
+    expect(typedTex('x^2+\\int')).toBe('x^2+\\int');
+    expect(typedTex('print')).toBe('print');
+  });
+
+  it('reads a text back as one formula', () => {
+    expect(equationTex('$$\\frac12$$')).toBe('\\frac12');
+    expect(equationTex('\\pi r^2')).toBe('\\pi r^2');
+    expect(equationTex('')).toBe('');
+    expect(equationTex('see $x$')).toBeNull();
+    expect(textToTex('x^2+1')).toBe('x^2+1');
+    expect(textToTex('total cost: 5%')).toBe('\\text{total cost: 5\\%}');
+    expect(textToTex('two\nlines')).toBeNull();
   });
 });

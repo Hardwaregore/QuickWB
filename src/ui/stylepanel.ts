@@ -39,6 +39,7 @@
  * the full height when the bars leave too little room.
  */
 import type { App } from '../app';
+import { equationMode, onEquationModeChange, setEquationMode } from '../core/appprefs';
 import { currentStyle } from '../core/actions';
 import { FILL_COLORS, FONT_SIZES, HIGHLIGHTER_DEFAULT_COLOR, STROKE_COLORS, STROKE_WIDTHS } from '../core/constants';
 import type { ArrowHead, Color, Dash, FontFamily, Style, TextAlign, ToolId, WBElement } from '../core/types';
@@ -54,6 +55,8 @@ interface Needs {
   dash: boolean;
   arrows: boolean;
   font: boolean;
+  /** A text box, or the text tool: offer equation mode. */
+  equation: boolean;
   /** Only highlighter strokes: the 'ink' swatch means "default yellow". */
   highlighterOnly: boolean;
   layers: boolean;
@@ -98,7 +101,7 @@ const KEYBOARD_MIN_PX = 80;
 function needsFor(app: App): Needs | null {
   const { store } = app;
   if (store.mode === 'export') return null;
-  const n: Needs = { stroke: false, fill: false, width: false, dash: false, arrows: false, font: false, highlighterOnly: false, layers: false };
+  const n: Needs = { stroke: false, fill: false, width: false, dash: false, arrows: false, font: false, equation: false, highlighterOnly: false, layers: false };
   if (store.editingId !== null) {
     const el = store.getElement(store.editingId);
     if (!el) return null;
@@ -131,7 +134,7 @@ function addElementNeeds(n: Needs, el: WBElement): void {
       n.fill = n.font = true;
       break;
     case 'text':
-      n.stroke = n.font = true;
+      n.stroke = n.font = n.equation = true;
       break;
     case 'path':
       n.stroke = n.width = true;
@@ -166,7 +169,7 @@ function addToolNeeds(n: Needs, tool: ToolId): boolean {
       n.stroke = n.width = n.dash = n.arrows = true;
       return true;
     case 'text':
-      n.stroke = n.font = true;
+      n.stroke = n.font = n.equation = true;
       return true;
     case 'note':
       n.fill = n.font = true;
@@ -384,6 +387,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     // Skip rebuilding when nothing visible changed (drags and pans fire many updates).
     const key = JSON.stringify([
       needs,
+      equationMode(),
       { ...shown, strokeWidth: presetIndex(STROKE_WIDTHS, shown.strokeWidth), fontSize: presetIndex(FONT_SIZES, shown.fontSize) },
     ]);
     if (key === lastKey) return;
@@ -499,6 +503,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
                 onClick: () => actions.setStyle({ textAlign: a }),
               })),
             ),
+            needs.equation ? equationToggle() : null,
           ),
         ),
       );
@@ -654,6 +659,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     });
   };
   render();
+  onEquationModeChange(renderSoon);
   store.subscribe((changed) => {
     if (changed.has('selection') || changed.has('tool') || changed.has('prefs') || changed.has('mode') || changed.has('editing')) {
       renderSoon();
@@ -670,6 +676,20 @@ interface SegItem {
   readonly content: Node;
   readonly on: boolean;
   readonly onClick: () => void;
+}
+
+function equationToggle(): HTMLElement {
+  const on = equationMode();
+  const button = h('button', {
+    type: 'button',
+    class: `seg-btn${on ? ' on' : ''}`,
+    'aria-pressed': String(on),
+    dataset: { key: 'equation' },
+    text: 'Equation mode',
+    onclick: () => setEquationMode(!on),
+  });
+  setTip(button, 'Equation mode', undefined, 'bottom');
+  return h('div', { class: 'seg' }, button);
 }
 
 function segmented(label: string, items: readonly SegItem[]): HTMLElement {

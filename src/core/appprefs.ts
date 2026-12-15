@@ -19,9 +19,11 @@ export const PREFS_KEY = 'quickwb.prefs';
 
 export interface AppPrefs {
   readonly wheel: WheelMode;
+  /** Text boxes are typed as equations (ui/equationfield.ts). */
+  readonly equation: boolean;
 }
 
-const DEFAULT_PREFS: AppPrefs = { wheel: 'auto' };
+const DEFAULT_PREFS: AppPrefs = { wheel: 'auto', equation: false };
 
 /** Values that could not be written (no storage, blocked, full): they win over storage. */
 const unsaved = new Map<string, string>();
@@ -59,8 +61,11 @@ export function writeStored(key: string, value: unknown): void {
 
 export function sanitizeAppPrefs(raw: unknown): AppPrefs {
   if (typeof raw !== 'object' || raw === null) return DEFAULT_PREFS;
-  const wheel = (raw as { wheel?: unknown }).wheel;
-  return { wheel: WHEEL_MODES.some((m) => m.mode === wheel) ? (wheel as WheelMode) : DEFAULT_PREFS.wheel };
+  const { wheel, equation } = raw as { wheel?: unknown; equation?: unknown };
+  return {
+    wheel: WHEEL_MODES.some((m) => m.mode === wheel) ? (wheel as WheelMode) : DEFAULT_PREFS.wheel,
+    equation: equation === true,
+  };
 }
 
 let cached: AppPrefs | null = null;
@@ -83,6 +88,27 @@ export function wheelMode(): WheelMode {
 export function setWheelMode(wheel: WheelMode): void {
   cached = sanitizeAppPrefs({ ...prefs(), wheel });
   writeStored(PREFS_KEY, cached);
+}
+
+export function equationMode(): boolean {
+  return prefs().equation;
+}
+
+const equationListeners = new Set<() => void>();
+
+export function setEquationMode(equation: boolean): void {
+  if (equation === prefs().equation) return;
+  cached = { ...prefs(), equation };
+  writeStored(PREFS_KEY, cached);
+  for (const listener of [...equationListeners]) listener();
+}
+
+/** Called when setEquationMode changes it in this tab. */
+export function onEquationModeChange(listener: () => void): () => void {
+  equationListeners.add(listener);
+  return () => {
+    equationListeners.delete(listener);
+  };
 }
 
 /** Forget what was read and what could not be written (tests). */

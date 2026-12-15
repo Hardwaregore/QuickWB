@@ -7,6 +7,9 @@
  * colour, alignment, rotation via CSS transform about the element centre) so
  * that what you type lines up with what the renderer will draw. The renderer
  * does not draw the edited element's text meanwhile.
+ *  - Equation mode (core/appprefs.ts): a text box that is empty or one formula
+ *    is edited in a MathLive field (equationfield.ts) instead of the textarea,
+ *    and holds `$$tex$$`; slots left empty are dropped when editing ends.
  *  - Text with math ($...$) is edited as source; a preview of the typeset
  *    result (math/preview.ts) follows below it.
  *  - text elements: no wrapping (white-space: pre), textarea grows with content.
@@ -39,17 +42,21 @@
  *  - The textarea is never rendered below 16 px / above 200 px (iOS zoom,
  *    absurd sizes): the wrapper is CSS-scaled instead so it still coincides.
  */
+import type { MathfieldElement } from 'mathlive';
 import type { App } from '../app';
+import { equationMode, onEquationModeChange } from '../core/appprefs';
 import { fitRect } from '../core/camera';
 import { LINE_HEIGHT, REF_FONT_PX } from '../core/constants';
 import { relayout } from '../core/elements';
 import { fontCss, labelPadding, layoutText, measureLine } from '../core/text';
 import type { ShapeElement, Style, TextElement, WBElement } from '../core/types';
-import { hasMathMarkup, onMathReady } from '../math';
+import { hasMathMarkup, loadMath, onMathReady } from '../math';
+import { equationTex, texToText, textToTex, typedTex } from '../math/equation';
 import { createMathPreview } from '../math/preview';
 import { themeOnPaper } from '../render/paper';
 import { resolveColor, textColor } from '../render/renderer';
 import { h } from './dom';
+import { closeEquationKeyboard, createEquationField, equationValue, loadEquationField, onEquationKeyboard, setUpEquationField } from './equationfield';
 import { focusedByPointer } from './focusorigin';
 
 type TextBearing = ShapeElement | TextElement;
@@ -60,6 +67,8 @@ const MAX_FONT_PX = 200;
 const TOO_SMALL_PX = 10;
 const COMFY_FONT_PX = 24;
 const TRACKING_SAMPLE = 'The quick brown fox jumps over the lazy dog 0123456789';
+/** What MathLive adds to the page for its field: part of the editing area. */
+const MATH_CHROME = '.ML__keyboard, .ML__popover, .ML__tooltip, #mathlive-suggestion-popover, ui-menu-container';
 /** Chrome carrying this attribute belongs to the editing area (see above). */
 const KEEPS_EDITING = '[data-keeps-editing]';
 
@@ -87,6 +96,11 @@ interface Session {
   readonly originalStyle: Style;
   readonly wrap: HTMLElement;
   readonly ta: HTMLTextAreaElement;
+  /** The math field while it is the input, in place of the textarea. */
+  math: MathfieldElement | null;
+  /** The math field changed the text: its LaTeX is what the element holds. */
+  typed: boolean;
+  setEquation(on: boolean): void;
   readonly dispose: () => void;
 }
 
@@ -176,6 +190,12 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.scrollTop = 0;
     const isNote = el.type === 'note';
     const isText = el.type === 'text';
+    if (s.math) {
+      s.math.style.fontSize = `${inner}px`;
+      s.math.style.color = textColor(el, themeOnPaper(el, store.elements, store.theme));
+      s.math.style.opacity = String(el.style.opacity);
+      return;
+    }
     const color = textColor(el, themeOnPaper(el, store.elements, store.theme));
     ta.style.font = fontCss(el.style.fontFamily, inner);
     ta.style.letterSpacing = `${tracking(el.style.fontFamily, inner)}px`;
@@ -225,7 +245,8 @@ export function initTextEditor(app: App, root: HTMLElement): void {
 
   const showPreview = (s: Session): void => {
     const el = store.getElement(s.id);
-    if (!isTextBearing(el) || s.wrap.hidden) {
+    // The math field is its own preview.
+    if (!isTextBearing(el) || s.wrap.hidden || s.math) {
       preview.element.hidden = true;
       return;
     }
@@ -253,10 +274,12 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     preview.element.hidden = true;
     busy = true;
     try {
+      // Read before the field goes; a half-typed \command counts.
+      const equation = s.math && !historyChange && (s.typed || s.math.mode === 'latex') ? texToText(equationValue(s.math)) : null;
       s.dispose();
       const el = store.getElement(s.id);
       if (isTextBearing(el) && !historyChange) {
-        const text = el.text.replace(/\s+$/, '');
+        const text = equation ?? el.text.replace(/\s+$/, '');
         const cur = text === el.text ? el : relayout({ ...el, text });
         if (cur !== el) store.updateElements([cur]);
         if (cur.type === 'text' && text === '') {
@@ -306,12 +329,23 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     if (el.type === 'text') ta.classList.add('nowrap');
     const wrap = h('div', { class: 'text-editor' }, ta);
 
-    const onInput = (): void => {
+    /** The math field once it has replaced the textarea (equation mode). */
+    let math: MathfieldElement | null = null;
+    /** A math field that is in place but can not take the focus yet (see showMath). */
+    let pending: MathfieldElement | null = null;
+    const input = (): HTMLElement => math ?? ta;
+    const write = (value: string): void => {
       const cur = store.getElement(id);
       if (!isTextBearing(cur)) return;
-      const value = ta.value.replace(/\r\n?/g, '\n');
       if (value !== cur.text) store.updateElements([relayout({ ...cur, text: value })]);
       if (session) refresh(session);
+    };
+    const onInput = (): void => write(ta.value.replace(/\r\n?/g, '\n'));
+    const onMathInput = (): void => {
+      if (!math || session !== s) return;
+      s.typed = true;
+      const tex = math.getValue('latex-expanded');
+      write(tex === '' ? '' : `$$${tex}$$`);
     };
     const onKey = (e: KeyboardEvent): void => {
       e.stopPropagation();
@@ -334,25 +368,28 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     let pressInside = false;
     let pointerType = 'mouse';
     const backToText = (): void => {
-      if (session === s) ta.focus({ preventScroll: true });
+      if (session === s) input().focus({ preventScroll: true });
     };
+    const inMathChrome = (target: EventTarget | null): boolean => math !== null && target instanceof Element && target.closest(MATH_CHROME) !== null;
     const tabStops = (): HTMLElement[] =>
       Array.from(document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(`${KEEPS_EDITING} :is(button, input)`)).filter(
         (c) => c.tabIndex >= 0 && !c.disabled && c.getClientRects().length > 0,
       );
     const onBlur = (e: FocusEvent): void => {
       // Window lost focus (tab switch): keep editing, the caret returns with the window.
-      if (document.activeElement === ta) return;
-      if (pressInside || keepsEditing(e.relatedTarget)) return;
+      if (document.activeElement === input()) return;
+      // The focus landing, a little late, in the math field that is about to take over.
+      if (pending !== null && e.relatedTarget === pending) return;
+      if (pressInside || keepsEditing(e.relatedTarget) || inMathChrome(e.relatedTarget)) return;
       finish();
     };
     const onPointerDown = (e: PointerEvent): void => {
       pointerType = e.pointerType;
       pressInside = keepsEditing(e.target) !== null;
       // Presses on the canvas end the session through the tool controller, which also swallows them.
-      if (pressInside || e.target === ta || e.target instanceof HTMLCanvasElement) return;
+      if (pressInside || e.target === input() || inMathChrome(e.target) || e.target instanceof HTMLCanvasElement) return;
       // With the focus on a panel control no blur is coming; otherwise onBlur decides.
-      if (document.activeElement !== ta) finish();
+      if (document.activeElement !== input()) finish();
     };
     const onMouseDown = (e: MouseEvent): void => {
       const holder = keepsEditing(e.target);
@@ -381,12 +418,12 @@ export function initTextEditor(app: App, root: HTMLElement): void {
       }
     };
     const onFocusIn = (e: FocusEvent): void => {
-      if (e.target !== ta && !keepsEditing(e.target)) finish();
+      if (e.target !== input() && e.target !== pending && !keepsEditing(e.target) && !inMathChrome(e.target)) finish();
     };
     const onOutsideKey = (e: KeyboardEvent): void => {
       const inside = keepsEditing(e.target) !== null;
       // document.body: the focused panel control vanished in a rebuild.
-      if (e.target === ta || (!inside && e.target !== document.body)) return;
+      if (e.target === input() || (!inside && e.target !== document.body)) return;
       if (e.isComposing) return;
       const mod = e.ctrlKey || e.metaKey;
       if (e.key === 'Escape') {
@@ -402,7 +439,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
         const i = e.target instanceof HTMLElement ? stops.indexOf(e.target) : -1;
         if (i < 0) return;
         e.preventDefault();
-        (stops[i + (e.shiftKey ? -1 : 1)] ?? ta).focus({ preventScroll: true });
+        (stops[i + (e.shiftKey ? -1 : 1)] ?? input()).focus({ preventScroll: true });
       } else if (!mod && !e.altKey && ((e.key.length === 1 && e.key !== ' ') || e.key === 'Backspace')) {
         // Moving the focus during keydown sends the character to the textarea.
         backToText();
@@ -431,13 +468,129 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     ta.addEventListener('blur', onBlur);
     ta.addEventListener('wheel', onWheel, { passive: false });
 
+    /** Enter and Escape finish, unless the field needs them for a half-typed \command. Runs before its own handlers. */
+    const onMathKey = (e: KeyboardEvent): void => {
+      if (!math || e.isComposing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const done = e.key === 'Enter' ? mod || (!e.shiftKey && math.mode !== 'latex') : e.key === 'Escape' && math.mode !== 'latex';
+      if (!done) return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish();
+    };
+    wrap.addEventListener('keydown', onMathKey, true);
+    // MathLive blurs and at once refocuses itself when its keyboard opens: look again afterwards.
+    const onMathBlur = (e: FocusEvent): void =>
+      queueMicrotask(() => {
+        if (session === s && math) onBlur(e);
+      });
+
+    /**
+     * Replace the textarea by a math field holding `tex`, which stands for the text `covers`.
+     * A field fresh from loading may not take the focus for a few frames: the textarea stays in
+     * use until it does, and what was typed into it meanwhile is then typed into the field.
+     */
+    const showMath = (tex: string, covers: string): boolean => {
+      const field = createEquationField();
+      if (!field) return false;
+      pending = field;
+      field.classList.add('pending');
+      field.addEventListener('input', onMathInput);
+      // The board's shortcuts and clipboard handlers listen further up.
+      for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste']) field.addEventListener(type, stop);
+      field.addEventListener('wheel', onWheel, { passive: false });
+      wrap.append(field);
+      setUpEquationField(field, tex);
+      void loadMath(); // to measure what is typed
+      const takeOver = (frames: number): void => {
+        if (session !== s || pending !== field) return;
+        const typing = document.activeElement === ta;
+        // Before the focus moves: losing it here must not end the session.
+        ta.removeEventListener('blur', onBlur);
+        onEquationKeyboard(field, revealAboveKeyboard);
+        field.focus();
+        // MathLive may focus only after a delay: listen on the textarea until it has.
+        if (typing && document.activeElement !== field && frames > 0) {
+          ta.addEventListener('blur', onBlur);
+          requestAnimationFrame(() => takeOver(frames - 1));
+          return;
+        }
+        pending = null;
+        math = s.math = field;
+        field.classList.remove('pending');
+        const late = ta.value.startsWith(covers) ? ta.value.slice(covers.length) : '';
+        ta.remove();
+        field.focus();
+        field.addEventListener('blur', onMathBlur);
+        if (late !== '') {
+          field.executeCommand(['insert', typedTex(late), { selectionMode: 'placeholder', format: 'latex' }]);
+          onMathInput();
+        }
+        refresh(s);
+      };
+      takeOver(60);
+      return true;
+    };
+    /** MathLive's on-screen keyboard covers the page: pan the equation above it. */
+    const revealAboveKeyboard = (keyboardTop: number): void => {
+      if (session !== s || !math) return;
+      const over = math.getBoundingClientRect().bottom + 16 - keyboardTop;
+      const cam = store.camera;
+      if (over > 0) store.setCamera({ ...cam, y: cam.y + over / cam.z });
+    };
+    const showText = (value: string): void => {
+      math?.removeEventListener('blur', onMathBlur);
+      pending?.remove();
+      pending = null;
+      ta.value = value;
+      wrap.append(ta);
+      closeEquationKeyboard();
+      math?.remove();
+      math = s.math = null;
+      s.typed = false;
+      ta.addEventListener('blur', onBlur);
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(value.length, value.length);
+    };
+    /** `convert`: the mode was switched while typing, so prose is wrapped in \text{}. */
+    const setEquation = (on: boolean, convert = true): void => {
+      const cur = store.getElement(id);
+      if (session !== s || !cur || cur.type !== 'text' || on === (math !== null || pending !== null)) return;
+      if (!on) {
+        const value = s.typed && math ? texToText(equationValue(math)) : cur.text;
+        showText(value);
+        write(value);
+        return;
+      }
+      // Not converting: the field holds the text as it was opened, and takes what was typed since as typing.
+      const covers = convert ? ta.value : s.original;
+      const tex = convert ? textToTex(covers) : ta.value.startsWith(covers) ? equationTex(covers) : null;
+      if (tex === null) {
+        if (convert) app.toast('Equation mode edits a single equation, not lines of text');
+        return;
+      }
+      if (!showMath(tex, covers)) {
+        void loadEquationField().then((loaded) => {
+          if (loaded && equationMode()) setEquation(true, convert);
+        });
+        return;
+      }
+      if (convert && tex !== '') onMathInput();
+    };
+
     const s: Session = {
       id,
       original: el.text,
       originalStyle: el.style,
       wrap,
       ta,
+      math: null,
+      typed: false,
+      setEquation: (on) => setEquation(on),
       dispose: () => {
+        math?.removeEventListener('blur', onMathBlur);
+        if (math || pending) closeEquationKeyboard();
+        pending = null;
         ta.removeEventListener('blur', onBlur);
         for (const [type, fn] of areaListeners) document.removeEventListener(type, fn, true);
         wrap.remove();
@@ -449,6 +602,7 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     refresh(s);
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(ta.value.length, ta.value.length);
+    if (equationMode()) setEquation(true, false);
   };
 
   const sync = (): void => {
@@ -456,6 +610,12 @@ export function initTextEditor(app: App, root: HTMLElement): void {
     if (!session && store.editingId !== null) start(store.editingId);
     else if (session) refresh(session);
   };
+
+  onEquationModeChange(() => {
+    if (equationMode()) void loadEquationField();
+    session?.setEquation(equationMode());
+  });
+  if (equationMode()) void loadEquationField();
 
   onMathReady(() => {
     if (session) refresh(session);

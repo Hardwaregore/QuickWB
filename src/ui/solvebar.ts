@@ -17,7 +17,9 @@
  *    "Solving…") and a "Cancel" button that calls actions.cancelSolve().
  *  - While there is a thinking summary (solve/thinking.ts): "Show thinking" /
  *    "Hide thinking" for the side panel (thinkingpanel.ts) and, once the solve
- *    is over, a button that dismisses it.
+ *    is over, a button that dismisses it. The summary also goes by itself: 10 s
+ *    after the solve, or 2 s after the panel is closed, unless the panel is open
+ *    or the chip is under the mouse or has keyboard focus.
  *  - Hidden otherwise, and always hidden in export mode.
  * DOM chrome like the toolbar: class "chrome", not part of exports.
  *
@@ -65,6 +67,9 @@ import { iconButton } from './widgets';
 export const SOLVE_HINT_TEXT = 'Drag over a question to solve it';
 export const SOLVE_QUESTION_LABEL = 'Ask a question (optional)';
 const WORKING_FALLBACK = 'Solving…';
+/** How long a finished thinking summary is offered: untouched, and once the panel was closed. */
+const THINKING_IDLE_MS = 10_000;
+const THINKING_CLOSED_MS = 2_000;
 const CONSOLE_KEYS_URL = 'https://platform.claude.com/settings/keys';
 
 let idSeq = 0;
@@ -138,7 +143,37 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
   const live = h('div', { class: 'solve-live', id: liveId, role: 'status', 'aria-live': 'polite' });
   root.append(bar, live);
 
-  const panel = mountThinkingPanel(app, root, thinkingLog, { onChange: () => sync(), focusToggle: () => thinkingBtn.focus() });
+  let expiry: number | undefined;
+  let expiryDelay = THINKING_IDLE_MS;
+  let expiryState = '';
+  let hovered = false;
+  /** (Re)start the countdown to dropping the summary, or stop it while it is in use. */
+  const arm = (): void => {
+    window.clearTimeout(expiry);
+    if (thinkingLog.status !== 'done' || panel.isOpen || hovered || chip.querySelector(':focus-visible')) return;
+    expiry = window.setTimeout(() => thinkingLog.clear(), expiryDelay);
+  };
+  chip.addEventListener('pointerenter', (e) => {
+    // A touch leaves no pointer resting on the chip.
+    hovered = e.pointerType === 'mouse';
+    arm();
+  });
+  chip.addEventListener('pointerleave', () => {
+    hovered = false;
+    arm();
+  });
+  chip.addEventListener('focusin', arm);
+  // Focus has not moved yet while focusout runs.
+  chip.addEventListener('focusout', () => queueMicrotask(arm));
+
+  const panel = mountThinkingPanel(app, root, thinkingLog, {
+    onChange: () => sync(),
+    focusToggle: () => thinkingBtn.focus(),
+    onDismiss: () => {
+      expiryDelay = THINKING_CLOSED_MS;
+      arm();
+    },
+  });
   thinkingBtn.setAttribute('aria-controls', panel.id);
   thinkingBtn.addEventListener('click', () => panel.toggle());
 
@@ -186,6 +221,14 @@ export function mountSolveBar(app: App, root: HTMLElement): void {
     const solving = store.tool === 'solve';
     const thought = thinkingLog.status !== 'none';
     const show = store.mode !== 'export' && (working || solving || thought);
+    const state = `${thinkingLog.status} ${panel.isOpen}`;
+    if (state !== expiryState) {
+      expiryState = state;
+      expiryDelay = THINKING_IDLE_MS;
+      // A hidden chip gets no pointerleave.
+      if (!show) hovered = false;
+      arm();
+    }
     bar.hidden = !show;
     if (!show) return;
 

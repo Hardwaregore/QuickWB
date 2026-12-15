@@ -7,6 +7,8 @@
  *  - $$...$$    display (on its own line, centred).
  *  - \( \)      inline.        \[ \]   display.
  *  - \$         a literal dollar sign.
+ *  - a line that is nothing but LaTeX (a known command, no prose) needs no
+ *    delimiters: `\int_0^1 x^2 dx`. So does a \begin{…} … \end{…} block.
  *
  * Every segment keeps its source (`src`), so joining the sources gives the
  * input back.
@@ -23,7 +25,7 @@ export const MAX_FORMULAS = 200;
 
 /** Cheap test: can this text differ from plain text at all? */
 export function hasMathMarkup(text: string): boolean {
-  return text.includes('$') || text.includes('\\(') || text.includes('\\[');
+  return text.includes('$') || text.includes('\\');
 }
 
 const SPACE = /\s/;
@@ -57,6 +59,52 @@ function findInlineClose(text: string, from: number): number {
   return -1;
 }
 
+/** Commands that mark an undelimited line as a formula. */
+const BARE_COMMAND = new RegExp(
+  '\\\\(?:[dt]?frac|[dt]?binom|sqrt|i{0,3}nt|oint|sum|prod|lim|infty|infinity|partial|nabla|cdot|times|div|pm|mp|' +
+    'leq?|geq?|neq?|approx|equiv|sim|propto|to|(?:[Ll]eft|[Rr]ight|[Ll]eftright)arrow|mapsto|in|notin|subset(?:eq)?|cup|cap|' +
+    'forall|exists|vec|hat|bar|overline|underline|d?dot|tilde|math(?:bb|bf|rm|cal)|left|begin|' +
+    '(?:arc)?(?:sin|cos|tan)h?|sec|csc|cot|log|ln|exp|det|gcd|max|min|' +
+    'alpha|beta|[Gg]amma|[Dd]elta|(?:var)?epsilon|zeta|eta|(?:var)?[Tt]heta|iota|kappa|[Ll]ambda|mu|nu|[Xx]i|[Pp]i|rho|' +
+    '[Ss]igma|tau|[Uu]psilon|(?:var)?[Pp]hi|chi|[Pp]si|[Oo]mega)(?![A-Za-z])',
+);
+/** Delimited math on the line (the scanner's job), or a Windows path. */
+const NOT_BARE = /\$|(?<!\\)(?:\\\\)*\\[()[\]]|(?<![A-Za-z])[A-Za-z]:\\/;
+const SHORT_WORDS = new Set(['be', 'do', 'if', 'in', 'is', 'it', 'my', 'of', 'or', 'so', 'to', 'we']);
+
+/** Words outside commands and braces that are not variables or differentials. */
+export function hasProse(line: string): boolean {
+  let rest = line.replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\{[^{}]*\})?/g, ' ');
+  for (let before = ''; before !== rest; ) {
+    before = rest;
+    rest = rest.replace(/\{[^{}]*\}/g, ' ');
+  }
+  const words = rest.replace(/\\[A-Za-z]+/g, ' ').match(/\p{L}+/gu) ?? [];
+  return words.some(
+    (w) => SHORT_WORDS.has(w.toLowerCase()) || (w.length >= 3 && /[aeiou\u0080-\uffff]/.test(w) && !/^(?:d[a-z])+$/.test(w)),
+  );
+}
+
+/** End of the undelimited formula starting on the line at `from`, or -1. */
+function bareEnd(text: string, from: number): number {
+  const lineEnd = (at: number): number => {
+    const n = text.indexOf('\n', at);
+    return n < 0 ? text.length : n;
+  };
+  let end = lineEnd(from);
+  const first = text.slice(from, end);
+  if (!first.includes('\\')) return -1;
+  const env = /\\begin\s*\{([A-Za-z]+\*?)\}/.exec(first)?.[1];
+  if (env !== undefined) {
+    const close = text.indexOf(`\\end{${env}}`, from);
+    if (close >= 0) end = lineEnd(close);
+  }
+  const source = text.slice(from, end);
+  // Room for the \displaystyle put in front of it.
+  if (source.length > MAX_TEX_LENGTH - 20 || BLANK_LINE.test(source)) return -1;
+  return BARE_COMMAND.test(source) && !NOT_BARE.test(source) && !hasProse(source) ? end : -1;
+}
+
 export function parseMath(text: string): Segment[] {
   const out: Segment[] = [];
   let plain = 0; // start of the pending plain run
@@ -84,6 +132,20 @@ export function parseMath(text: string): Segment[] {
   while (i < text.length) {
     const c = text[i];
     const next = text[i + 1];
+    // Only reached outside formulas, so a line start here is really plain text.
+    if ((i === 0 || text[i - 1] === '\n') && formulas < MAX_FORMULAS) {
+      const end = bareEnd(text, i);
+      if (end >= 0) {
+        flush(i);
+        const src = text.slice(i, end);
+        const block = src.includes('\n');
+        out.push({ type: 'math', src, tex: block ? src.trim() : `\\displaystyle ${src.trim()}`, display: block });
+        formulas++;
+        i = end;
+        plain = i;
+        continue;
+      }
+    }
     if (c === '\\') {
       if (next === '$') {
         flush(i);
