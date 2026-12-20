@@ -12,7 +12,7 @@
  *
  * Live streams: deleting a token ends the streams opened with it
  * (ctx.live.revalidate({ tokenHash }) after the row is gone). A new 'write'
- * token makes every board of its user count as shared (access.ts
+ * or 'full' token makes every board of its user count as shared (access.ts
  * boardShared): nothing to call, the next open sees it.
  */
 import type { Ctx, Methods, RouteRequest, UserPrincipal } from './context.ts';
@@ -41,7 +41,7 @@ function tokenOf(auth: UserPrincipal, row: TokenListRow): AccessToken {
   } catch {
     // A name that does not open (never expected) still lets the token be listed and deleted.
   }
-  return { id: row.id, name, scope: row.scope === 'write' ? 'write' : 'read', createdAt: row.created_at, lastUsed: row.last_used };
+  return { id: row.id, name, scope: row.scope === 'write' || row.scope === 'full' ? row.scope : 'read', createdAt: row.created_at, lastUsed: row.last_used };
 }
 
 function list(ctx: Ctx, r: RouteRequest): void {
@@ -60,7 +60,7 @@ async function create(ctx: Ctx, r: RouteRequest): Promise<void> {
     throw invalid(`A token name is 1 to ${TOKEN_NAME_MAX} characters on one line.`);
   }
   const scope = body['scope'];
-  if (scope !== 'read' && scope !== 'write') throw invalid('A token can either read or write.');
+  if (scope !== 'read' && scope !== 'write' && scope !== 'full') throw invalid('A token can read, read and write, or have full access.');
   const created = ctx.db.transaction((): AccessTokenCreated => {
     ctx.sessions.stillValid(auth);
     const { n } = ctx.db.prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?').get(auth.userId) as { n: number };

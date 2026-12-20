@@ -18,6 +18,10 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
+    "@fontsource/gelasio": "4.5.10",
+    "@fontsource/inter": "4.5.15",
+    "@fontsource/roboto-mono": "4.5.10",
+    "@napi-rs/canvas": "^1.2.1",
     "mathjax-full": "^3.2.2",
     "mathlive": "^0.111.4",
     "pdf-lib": "^1.17.1",

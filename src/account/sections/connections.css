@@ -4,7 +4,7 @@
  * tokens and the room left for more.
  */
 
-/* Three short lists side by side where there is room: with any token, only with read and write, never. */
+/* Short lists side by side where there is room: with any token, with read and write, only with full access, never. */
 .acct-conn-groups {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

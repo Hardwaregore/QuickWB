@@ -65,11 +65,9 @@ import type { AccountSection } from './index';
 
 /** What a token can never do, whatever its scope (the allow-list in protocol-mcp.ts, in plain words). */
 const NEVER: readonly string[] = [
-  'Share boards or make share links',
-  'See or change your organizations',
+  'Change your organizations or who is in them',
   'Change your account, profile or password',
   'Spend money on AI with your key or an organization’s',
-  'Delete whole boards',
 ];
 
 function group(title: string, iconName: IconName, items: readonly string[], className = ''): HTMLElement {
@@ -96,14 +94,19 @@ function abilitiesCard(): HTMLElement {
         tools.filter((t) => !t.changes).map((t) => t.text),
       ),
       group(
-        'Only with read and write',
+        'With read and write',
         'pen',
-        tools.filter((t) => t.changes).map((t) => t.text),
+        tools.filter((t) => t.changes && !t.full).map((t) => t.text),
+      ),
+      group(
+        'Only with full access',
+        'key',
+        tools.filter((t) => t.full).map((t) => t.text),
       ),
       group('Never', 'close', NEVER, 'never'),
     ),
-    note('Boards an agent changes are edited live: what it does appears at once in every tab where the board is open, and is saved as it happens. While you have a read and write token, all your boards work this way.'),
-    note('Anyone who has one of your tokens can read your boards, and change them if it is read and write, until you revoke it. Changing your password revokes every token.'),
+    note('Boards an agent changes are edited live: what it does appears at once in every tab where the board is open, and is saved as it happens. While you have a token that can change boards, all your boards work this way.'),
+    note('Anyone who has one of your tokens can read your boards, change them if it is read and write, and delete or share them if it has full access, until you revoke it. Changing your password revokes every token.'),
   );
 }
 
@@ -151,7 +154,7 @@ function connectCard(url: string): HTMLElement {
     h(
       'ol',
       { class: 'acct-conn-steps' },
-      step('Make an access token above. Choose read only if the agent should only look, read and write to let it draw. Copy the token: it is shown once.'),
+      step('Make an access token above. Choose read only if the agent should only look, read and write to let it draw, full access only if it should also delete and share boards. Copy the token: it is shown once.'),
       step('With Claude Code, one command adds this server and your token:', blocks.command),
       step(
         h(
@@ -210,7 +213,7 @@ export const connections: AccountSection = {
         title: t.name,
         // The facts under the name, so a long name keeps its room; the scope is the one fact that classifies.
         subtitle: [createdText(t.createdAt), lastUsedText(t.lastUsed, Date.now())].filter(Boolean).join(' · '),
-        meta: [badge(scopeLabel(t.scope), t.scope === 'write' ? 'accent' : 'neutral')],
+        meta: [badge(scopeLabel(t.scope), t.scope === 'full' ? 'danger' : t.scope === 'write' ? 'accent' : 'neutral')],
         trailing: revoke,
       });
     };
@@ -309,6 +312,7 @@ export const connections: AccountSection = {
           options: [
             { value: 'write', label: 'Read and write' },
             { value: 'read', label: 'Read only' },
+            { value: 'full', label: 'Full access' },
           ],
           value: scope,
           onChange: (value) => {

@@ -288,10 +288,14 @@ function membershipCount(ctx: Ctx, userId: string, status: 'active' | 'invited')
 }
 
 function listOrgs(ctx: Ctx, r: RouteRequest): void {
-  const auth = requireSession(ctx, r);
+  sendJson(r.res, 200, { orgs: orgsOf(ctx, requireSession(ctx, r)) });
+}
+
+/** The caller's organizations and invitations, oldest first. Also used by the MCP tools (mcp-tools-boards.ts). */
+export function orgsOf(ctx: Ctx, auth: UserPrincipal): OrgSummary[] {
   const rows = ctx.db.prepare(`${OWN_SELECT} WHERE m.user_id = ? ORDER BY m.joined_at, m.rowid`).all(auth.userId) as unknown as OwnRow[];
   const privateKey = rows.length > 0 ? userKeys(ctx, auth).privateKey : null;
-  sendJson(r.res, 200, { orgs: rows.map((row) => toSummary(ctx, auth, row, privateKey!)) });
+  return rows.map((row) => toSummary(ctx, auth, row, privateKey!));
 }
 
 async function createOrg(ctx: Ctx, r: RouteRequest): Promise<void> {

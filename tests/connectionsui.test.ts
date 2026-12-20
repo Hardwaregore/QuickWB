@@ -79,6 +79,8 @@ describe('wording', () => {
     expect(scopeLabel('read')).toBe('Read only');
     expect(scopeHint('read')).toMatch(/cannot change anything/);
     expect(scopeHint('write')).toMatch(/cannot delete whole boards/);
+    expect(scopeLabel('full')).toBe('Full access');
+    expect(scopeHint('full')).toMatch(/delete whole boards.*share/);
   });
 
   it('says when a token was last used', () => {
@@ -206,12 +208,17 @@ describe('toolTexts', () => {
     expect(texts.find((t) => t.name === 'render_latex')?.changes).toBe(true);
     // Exactly the tools the server lets a read-only token use are listed under "With any token".
     expect(texts.filter((t) => !t.changes).map((t) => t.name)).toEqual([...MCP_READ_TOOLS].sort((a, b) => MCP_TOOLS.indexOf(a) - MCP_TOOLS.indexOf(b)));
+    // Deleting and sharing boards come last, apart: only a full-access token does them.
+    expect(texts.filter((t) => t.full).map((t) => t.name)).toEqual(['delete_board', 'share_board']);
+    expect(texts.slice(-2).every((t) => t.full && t.changes)).toBe(true);
+    // Every tool has its own words.
+    for (const t of texts) expect(t.text.toLowerCase()).not.toBe(t.name.replace(/_/g, ' '));
   });
 
   it('lists an unknown tool by its name, as one that changes something', () => {
     expect(toolTexts(['list_boards', 'move_board'])).toEqual([
-      { name: 'list_boards', text: 'See the list of your boards', changes: false },
-      { name: 'move_board', text: 'Move board', changes: true },
+      { name: 'list_boards', text: 'See the list of your boards and organizations', changes: false, full: false },
+      { name: 'move_board', text: 'Move board', changes: true, full: false },
     ]);
   });
 });

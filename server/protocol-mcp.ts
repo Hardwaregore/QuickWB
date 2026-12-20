@@ -25,7 +25,10 @@
  *   POST             /api/mcp
  *
  * A 'read' token may only GET, plus POST /api/mcp, where the tools that change
- * anything answer a tool error.
+ * anything answer a tool error. A 'full' token uses the same routes as a
+ * 'write' one; what it adds is inside /api/mcp: the tools of MCP_FULL_TOOLS,
+ * which delete a board for good and decide who can open it. Those two things
+ * stay closed to every other token, and to every token outside /api/mcp.
  *
  * MCP. POST /api/mcp speaks the Model Context Protocol over Streamable HTTP
  * (JSON-RPC 2.0, one JSON reply per request, no server-initiated stream:
@@ -35,14 +38,19 @@
  * the board's live room (protocol-live.ts), so people watching see them appear
  * and a tool never works from stale data: add_elements becomes 'put',
  * update_elements becomes 'set' with only the fields the call named,
- * delete_elements becomes 'del'.
+ * delete_elements becomes 'del', reorder_elements 'move'. Each changing call
+ * can be taken back with undo (kept in memory, per token and board).
+ *
+ * Text is measured, graphs are checked and boards are drawn (render_board) by
+ * the server's drawing process, which runs the app's own layout and renderer
+ * (server/render/).
  */
 
 export const TOKEN_PREFIX = 'qwb_';
 export const TOKEN_NAME_MAX = 60;
 export const MAX_TOKENS_PER_USER = 20;
 
-export type TokenScope = 'read' | 'write';
+export type TokenScope = 'read' | 'write' | 'full';
 
 export interface AccessToken {
   readonly id: string;
@@ -62,12 +70,22 @@ export interface AccessTokenCreated {
 export const MCP_TOOLS: readonly string[] = [
   'list_boards',
   'create_board',
+  'rename_board',
+  'delete_board',
+  'share_board',
   'get_board',
+  'render_board',
+  'export_svg',
+  'view_asset',
   'add_elements',
   'update_elements',
+  'move_elements',
+  'duplicate_elements',
+  'reorder_elements',
   'delete_elements',
+  'undo',
+  'add_image',
   'render_latex',
-  'export_svg',
 ];
 
 /**
@@ -76,7 +94,14 @@ export const MCP_TOOLS: readonly string[] = [
  * places it on the board). The server enforces exactly this list (mcp-tools.ts)
  * and the account page describes tokens from it.
  */
-export const MCP_READ_TOOLS: readonly string[] = ['list_boards', 'get_board', 'export_svg'];
+export const MCP_READ_TOOLS: readonly string[] = ['list_boards', 'get_board', 'render_board', 'export_svg', 'view_asset'];
+
+/**
+ * The tools only a 'full' token may use: deleting a whole board, and seeing
+ * and changing who it is shared with (share links included). Everything else
+ * outside MCP_READ_TOOLS needs 'write' or 'full'.
+ */
+export const MCP_FULL_TOOLS: readonly string[] = ['delete_board', 'share_board'];
 
 /**
  * MCP revisions POST /api/mcp speaks: the current one first (stateless,
@@ -97,13 +122,13 @@ export function mcpHowTo(url: string): string {
   return [
     'Connect a coding agent to your boards',
     '',
-    `1. Make an access token above. Choose "read" if the agent should only look, "write" to let it draw. Copy the token: it is shown once.`,
+    `1. Make an access token above. Choose "read" if the agent should only look, "write" to let it draw, "full" to also let it delete and share boards. Copy the token: it is shown once.`,
     `2. Point the agent at ${url} (Model Context Protocol over HTTP) and have it send the header`,
     `   Authorization: Bearer ${MCP_TOKEN_PLACEHOLDER}`,
     '3. With Claude Code, one command does both:',
     `   claude mcp add --transport http quickwb ${url} --header "Authorization: Bearer ${MCP_TOKEN_PLACEHOLDER}"`,
     '',
-    'The agent can then list, read and create boards, add, change and delete shapes, notes, text and arrows, place LaTeX figures and export a board as SVG.',
+    'The agent can then list, read and create boards, look at a board as a picture, add, change, move, copy and delete shapes, notes, text, arrows, graphs and pictures, and undo its own changes.',
     'What it changes appears live for everyone who has the board open. Delete the token to cut it off at once.',
   ].join('\n');
 }
