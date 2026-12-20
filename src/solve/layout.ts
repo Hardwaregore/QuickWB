@@ -851,6 +851,12 @@ const VERDICT_GAP_MARKS = 0.5;
 const VERDICT_ALIGN_MARKS = 4;
 /** A mark is in the way of other writing when this share of it is covered. */
 const VERDICT_COVER_SHARE = 0.15;
+/**
+ * A mark reads as its own item's only with free room beyond it: this many marks
+ * of nothing on the side away from the item. Between two columns that stand
+ * close together it would read as either's, so it is not put there.
+ */
+const VERDICT_CLEAR_MARKS = 1;
 /** A correction's font size, as a share of the mark it follows. */
 const VERDICT_TEXT_SHARE = 0.75;
 const RED: Color = STROKES.red;
@@ -891,9 +897,10 @@ function columnsOf(items: readonly Rect[]): number[] {
   return out;
 }
 
+type Side = 'left' | 'right';
+
 /** Where each item's mark stands on one side of the items: beside its item, in line with the marks of its column. */
-function verdictSpots(items: readonly Rect[], side: 'left' | 'right', size: number): Rect[] {
-  const cols = columnsOf(items);
+function verdictSpots(items: readonly Rect[], cols: readonly number[], side: Side, size: number): Rect[] {
   const gap = VERDICT_GAP_MARKS * size;
   return items.map((r, i) => {
     const edge = side === 'right' ? r.x + r.w : r.x;
@@ -942,9 +949,14 @@ interface Verdicts {
 
 /**
  * The verdicts of a grading as a marked paper: one check mark or cross beside
- * every graded item, all the same size (from the height of the writing) and on
- * the same side (the right, unless more of them are free on the left), in one
- * line per column of items. A cross's correction is written after it in red.
+ * every graded item, all the same size (from the height of the writing), in one
+ * line per column of items. A side is good for a column when every mark there
+ * is free and has free room beyond it (VERDICT_CLEAR_MARKS): the right for
+ * every column when it is good for all, else the left when that is, else each
+ * column its own good side (two columns close together: the left one's marks on
+ * its left, the right one's on its right, never between them). The marks of
+ * one column are always on one side. A cross's correction is written after it
+ * in red.
  */
 function verdictMarks(verdicts: readonly SolveAnnotation[], picture: SolvePicture, content: readonly Rect[], zoom: number, fontPx: number, wrapPx: number): Verdicts {
   const out: Verdicts = { elements: [], bounds: [], notes: [] };
@@ -954,16 +966,26 @@ function verdictMarks(verdicts: readonly SolveAnnotation[], picture: SolvePictur
   const heights = items.map((r) => r.h).sort((a, b) => a - b);
   const px = (heights[Math.floor(heights.length / 2)] / k) * VERDICT_SHARE;
   const size = clamp(Number.isFinite(px) ? px : VERDICT_MIN_PX, VERDICT_MIN_PX, VERDICT_MAX_PX) * k;
-  const right = verdictSpots(items, 'right', size);
-  const left = verdictSpots(items, 'left', size);
+  const cols = columnsOf(items);
+  const spots: Record<Side, Rect[]> = { right: verdictSpots(items, cols, 'right', size), left: verdictSpots(items, cols, 'left', size) };
   const blocked = (spot: Rect): boolean => covered(spot, content, VERDICT_COVER_SHARE);
-  // One side for the whole page; a mark that is in the way there may stand on the other side.
-  const main = left.filter(blocked).length < right.filter(blocked).length ? left : right;
-  const other = main === right ? left : right;
+  const clear = VERDICT_CLEAR_MARKS * size;
+  /** Free, with free room beyond it on the side away from the item. */
+  const roomy = (spot: Rect, side: Side): boolean =>
+    !blocked(spot) && !covered({ x: side === 'right' ? spot.x : spot.x - clear, y: spot.y, w: spot.w + clear, h: spot.h }, content, 0.03);
+  const of = (col: number): number[] => items.map((_, i) => i).filter((i) => cols[i] === col);
+  const good = (col: number, side: Side): boolean => of(col).every((i) => roomy(spots[side][i], side));
+  const all = [...new Set(cols)];
+  const page: Side | null = all.every((c) => good(c, 'right')) ? 'right' : all.every((c) => good(c, 'left')) ? 'left' : null;
+  const sideOf = new Map<number, Side>();
+  for (const c of all) {
+    const count = (side: Side): number => of(c).filter((i) => blocked(spots[side][i])).length;
+    sideOf.set(c, page ?? (good(c, 'right') ? 'right' : good(c, 'left') ? 'left' : count('left') < count('right') ? 'left' : 'right'));
+  }
   const taken: Rect[] = [];
   const corrections: WBElement[] = [];
   verdicts.forEach((a, i) => {
-    const spot = blocked(main[i]) && !blocked(other[i]) ? other[i] : main[i];
+    const spot = spots[sideOf.get(cols[i]) ?? 'right'][i];
     const kind = a.kind === 'correct' ? 'correct' : 'incorrect';
     out.elements.push(...verdictMark(kind, spot, clamp(size / k / 8, 2, 4) * k));
     out.bounds.push(spot);
@@ -1324,9 +1346,34 @@ export function chooseOrigin(
 }
 
 /**
+ * What the answer is put beside: the writing in the region (what lies in it,
+ * by its middle) and the marks made on it, not the region itself, which is as
+ * loose as the drag that made it. Its left edge is the writing's (marks may
+ * stand left of that). The region when nothing is written in it; something much
+ * larger than the region (a page under it) is not "in" it.
+ */
+export function questionBounds(region: Rect, existing: readonly WBElement[], marks: readonly WBElement[] = []): Rect {
+  let content: Rect | null = null;
+  for (const el of existing) {
+    const b = renderBounds(el);
+    if (![b.x, b.y, b.w, b.h].every(Number.isFinite)) continue;
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    if (cx < region.x || cx > region.x + region.w || cy < region.y || cy > region.y + region.h) continue;
+    if (b.w > 2 * region.w || b.h > 2 * region.h) continue;
+    content = content ? unionRects(content, b) : b;
+  }
+  if (!content) return region;
+  const drawn = contentBounds(marks);
+  const all = drawn ? unionRects(content, drawn) : content;
+  return { x: content.x, y: all.y, w: all.x + all.w - content.x, h: all.h };
+}
+
+/**
  * The marks on the picture first (markUpPicture, when `context.picture` is
  * given), then the column: built at the px plane's own (0, 0), chooseOrigin
- * for its size (keeping clear of the marks too), then scaled and moved there
+ * for its size beside the question (questionBounds: under the writing and in
+ * line with it, keeping clear of the marks too), then scaled and moved there
  * once. Annotations without a place on the picture join the column.
  */
 export function layoutSolveResult(
@@ -1339,6 +1386,6 @@ export function layoutSolveResult(
   const marks = pictureMarks(result, context, zoom, existing);
   const stage = buildStage(result, marks.unplaced, context.figures);
   const k = 1 / zoomOf(zoom);
-  const origin = chooseOrigin(region, { w: stage.size.w * k, h: stage.size.h * k }, [...existing, ...marks.elements], zoom);
+  const origin = chooseOrigin(questionBounds(region, existing, marks.elements), { w: stage.size.w * k, h: stage.size.h * k }, [...existing, ...marks.elements], zoom);
   return withMarks(place(stage, origin, zoom), marks.elements);
 }

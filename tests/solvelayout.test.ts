@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { FILL_COLORS, LINE_HEIGHT, STROKE_COLORS } from '../src/core/constants';
 import { contentBounds, createShape, DEFAULT_GRAPH_PITCH, DEFAULT_GRAPH_YAW, lineEnds, renderBounds } from '../src/core/elements';
-import { rectContainsRect, rectsIntersect } from '../src/core/geometry';
+import { rectContainsRect, rectsIntersect, unionRects } from '../src/core/geometry';
 import { sanitizeElements } from '../src/core/serialize';
 import { layoutText } from '../src/core/text';
 import type { GraphElement, LineElement, Point, Rect, ShapeElement, TextElement, WBElement } from '../src/core/types';
 import {
   buildSolveBlock,
   chooseOrigin,
+  questionBounds,
   COLUMN_PX,
   DIAGRAM_MAX_H_PX,
   DIAGRAM_MAX_W_PX,
@@ -778,10 +779,12 @@ describe('layoutSolveResult', () => {
     expect(block.bounds).toEqual(contentBounds(block.elements));
     for (const el of block.elements) expect(rectContainsRect(block.bounds, renderBounds(el))).toBe(true);
 
-    // Below is taken: to the right of the region, one gap away, top edges aligned.
-    expect(block.bounds.x).toBeCloseTo(region.x + region.w + REGION_GAP_PX / zoom, 9);
-    expect(block.bounds.y).toBeCloseTo(region.y, 9);
-    const origin = chooseOrigin(region, { w: block.bounds.w, h: block.bounds.h }, existing, zoom);
+    // Below is taken: to the right of the question (the writing in the region, not the looser region), one gap away, top edges aligned.
+    const asked = questionBounds(region, existing);
+    expect(asked).toEqual(renderBounds(question));
+    expect(block.bounds.x).toBeCloseTo(asked.x + asked.w + REGION_GAP_PX / zoom, 9);
+    expect(block.bounds.y).toBeCloseTo(asked.y, 9);
+    const origin = chooseOrigin(asked, { w: block.bounds.w, h: block.bounds.h }, existing, zoom);
     expect(origin.x).toBeCloseTo(block.bounds.x, 9);
     expect(origin.y).toBeCloseTo(block.bounds.y, 9);
     for (const el of existing) expect(rectsIntersect(block.bounds, renderBounds(el))).toBe(false);
@@ -793,12 +796,38 @@ describe('layoutSolveResult', () => {
     expect(block.bounds).toEqual(direct.bounds);
   });
 
-  it('goes straight below the region on an otherwise empty board', () => {
-    const block = layoutSolveResult(result({ answer: 'x = 4' }), region, [question], 1);
-    // The answer's box and its text.
-    expect(block.elements).toHaveLength(2);
+  it('goes straight below the writing, in line with its left edge, however loosely the region was dragged', () => {
+    const asked = renderBounds(question);
+    for (const loose of [region, { x: 700, y: 300, w: 900, h: 600 }, { x: 1000, y: 505, w: 215, h: 50 }]) {
+      const block = layoutSolveResult(result({ answer: 'x = 4' }), loose, [question], 1);
+      // The answer's box and its text.
+      expect(block.elements).toHaveLength(2);
+      expect(block.bounds.x).toBeCloseTo(asked.x, 9);
+      expect(block.bounds.y).toBeCloseTo(asked.y + asked.h + REGION_GAP_PX, 9);
+    }
+  });
+
+  it('goes below the region itself when nothing is written in it', () => {
+    const block = layoutSolveResult(result({ answer: 'x = 4' }), region, [], 1);
     expect(block.bounds.x).toBeCloseTo(region.x, 9);
     expect(block.bounds.y).toBeCloseTo(region.y + region.h + REGION_GAP_PX, 9);
+  });
+
+  it('questionBounds: what lies in the region by its middle, marks under it too, and not a page far larger than the region', () => {
+    const cut = createShape('rect', { x: 1230, y: 520, w: 120, h: 30 }, STYLE);
+    const page = createShape('rect', { x: 0, y: 0, w: 2400, h: 1200 }, STYLE);
+    // An element the drag cut through still belongs to the question; the page under it does not.
+    expect(questionBounds(region, [page, question, cut, blocker])).toEqual(unionRects(renderBounds(question), renderBounds(cut)));
+    expect(questionBounds(region, [page, blocker])).toEqual(region);
+    // Marks left of the writing do not move the left edge; marks under it move the bottom.
+    const left = createShape('rect', { x: 960, y: 520, w: 20, h: 20 }, STYLE);
+    const under = createShape('rect', { x: 1010, y: 570, w: 100, h: 20 }, STYLE);
+    const q = renderBounds(question);
+    const b = questionBounds(region, [question], [left, under]);
+    expect(b.x).toBe(q.x);
+    expect(b.y).toBe(q.y);
+    expect(b.x + b.w).toBe(q.x + q.w);
+    expect(b.y + b.h).toBe(renderBounds(under).y + renderBounds(under).h);
   });
 
   it('returns an empty block for an empty result', () => {

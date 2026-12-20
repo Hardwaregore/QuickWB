@@ -776,6 +776,8 @@ describe('grading: a check mark or a cross beside every graded item', () => {
         { kind: 'note', text: 'Correct', ...box },
         { kind: 'note', text: 'wrong.', ...box },
         { kind: 'note', text: 'correct to 3 places', ...box },
+        { kind: 'note', text: 'incorrect: should be $e^x$', ...box },
+        { kind: 'note', text: 'wrong sign here', ...box },
       ],
     });
     expect(r.annotations.map((a) => [a.kind, a.text])).toEqual([
@@ -785,6 +787,8 @@ describe('grading: a check mark or a cross beside every graded item', () => {
       ['correct', ''],
       ['incorrect', ''],
       ['note', 'correct to 3 places'],
+      ['incorrect', 'should be $e^x$'],
+      ['note', 'wrong sign here'],
     ]);
   });
 
@@ -858,6 +862,33 @@ describe('grading: a check mark or a cross beside every graded item', () => {
     const drawn = marksOf(marks.elements);
     expect(drawn).toHaveLength(2);
     for (const [i, m] of drawn.entries()) expect(m.box.x + m.box.w).toBeLessThan(renderBounds(items[i]).x);
+  });
+
+  it('never puts a mark between two columns that stand close together: the left column is marked on its left, the right one on its right', () => {
+    const leftCol = [typed('$2x = 2$', 200, 90), typed('$x^2 = 2x$', 200, 190), typed('$e^x = e^x$', 200, 290)];
+    const edge = Math.max(...leftCol.map((el) => renderBounds(el).x + renderBounds(el).w));
+    // The right column starts where a mark would only just fit.
+    const rightCol = [typed('$2e = 0$', edge + 45, 90), typed('$x^3 = 3x^2$', edge + 45, 190), typed('$5 = 0$', edge + 45, 290)];
+    const items = [...leftCol, ...rightCol];
+    const drawn = marksOf(markUpPicture(result({ annotations: items.map((el) => verdict('correct', el)) }), { width: 2000, height: 800, rect: { x: 100, y: 50, w: 1000, h: 400 } }, 1, items).elements);
+    expect(drawn).toHaveLength(6);
+    const gapLeft = Math.min(...leftCol.map((el) => renderBounds(el).x));
+    const gapRight = Math.max(...rightCol.map((el) => renderBounds(el).x + renderBounds(el).w));
+    for (const m of drawn.slice(0, 3)) expect(m.box.x + m.box.w).toBeLessThan(gapLeft);
+    for (const m of drawn.slice(3)) {
+      // Each after its own item, on the outer side.
+      expect(m.box.x).toBeGreaterThan(edge + 45);
+    }
+    expect(Math.min(...drawn.slice(3).map((m) => m.box.x))).toBeGreaterThan(renderBounds(rightCol[0]).x + renderBounds(rightCol[0]).w);
+    expect(Math.max(...drawn.map((m) => m.box.x))).toBeLessThan(gapRight + 3 * VERDICT_MAX_PX);
+    // The marks of a column are on one side and in one line.
+    for (const col of [drawn.slice(0, 3), drawn.slice(3)]) for (const m of col) expect(m.box.x).toBeCloseTo(col[0].box.x, 5);
+  });
+
+  it('keeps every mark on the right when the columns stand well apart', () => {
+    const items = [typed('$2x = 2$', 200, 90), typed('$5 = 0$', 200, 190), typed('$2e = 0$', 520, 90), typed('$7 = 7$', 520, 190)];
+    const drawn = marksOf(markUpPicture(result({ annotations: items.map((el) => verdict('correct', el)) }), { width: 2000, height: 800, rect: { x: 100, y: 50, w: 1000, h: 400 } }, 1, items).elements);
+    for (const [i, m] of drawn.entries()) expect(m.box.x).toBeGreaterThan(renderBounds(items[i]).x + renderBounds(items[i]).w);
   });
 
   it('marks a photo by the boxes alone, and keeps a note clear of the marks', () => {

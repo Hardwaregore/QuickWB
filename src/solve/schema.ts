@@ -508,6 +508,8 @@ function sanitizeAnnotation(o: Json): SolveAnnotation | null {
   // A note that only says "correct" is the verdict in words: it is drawn as the mark.
   if (kind === 'note' && /^(?:correct|right|✓|✔)[.!]?$/i.test(written)) kind = 'correct';
   else if (kind === 'note' && /^(?:incorrect|wrong|✗|✘)[.!]?$/i.test(written)) kind = 'incorrect';
+  // "incorrect: should be $0$" is the verdict and its correction.
+  else if (kind === 'note' && /^(?:incorrect|wrong)\s*[:;,–—-]\s*\S/i.test(written)) kind = 'incorrect';
   // A verdict is drawn as a mark: a 'correct' needs no words, and an 'incorrect' keeps only its correction.
   const said = kind === 'result' ? resultValue(written) : kind === 'correct' ? '' : kind === 'incorrect' ? written.replace(/^(?:incorrect|wrong)\b[\s:;,.–—-]*/i, '') : written;
   const body = said === '$$' ? '' : said;

@@ -2900,10 +2900,12 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.equal(await page.locator(SOLVE_CHIP).getByRole('button', { name: 'Cancel' }).isVisible(), false);
   const block = await boundsOf(page, answer.map((e) => e.id));
   const asked = await boundsOf(page, ids);
-  assert.ok(!rectsTouch(block, region) && !rectsTouch(block, asked), 'the answer does not cover the question');
-  approx(block.x, region.x, 2, 'left edges aligned');
-  const gap = block.y - (region.y + region.h);
-  assert.ok(gap > 10 && gap < 60, `just below the highlight: ${gap}`);
+  assert.ok(!rectsTouch(block, asked), 'the answer does not cover the question');
+  // Under the writing and in line with it, not with the looser rectangle that was dragged around it.
+  assert.ok(region.x < asked.x - 5, 'the drag was looser than the writing');
+  approx(block.x, asked.x, 2, 'left edges aligned');
+  const gap = block.y - (asked.y + asked.h);
+  assert.ok(gap > 10 && gap < 60, `just below the writing: ${gap}`);
   const onScreen = await selectionScreenBox(page);
   assert.ok(onScreen.y >= 0 && onScreen.y + onScreen.h <= DESKTOP.height && onScreen.x >= 0, 'the answer is in view');
 
