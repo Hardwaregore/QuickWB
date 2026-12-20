@@ -9,6 +9,9 @@
  * what the app does: inline style attributes, data: and blob: images and fonts
  * (imported SVGs and PDFs), the pdf.js worker and its WebAssembly, and requests
  * to the Claude API for the Solve tool.
+ *
+ * The app's icons (public/) are the one thing other sites may show: an MCP
+ * client displays them beside the server's name (mcp.ts serverInfo.icons).
  */
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
@@ -60,6 +63,9 @@ const TYPES: Readonly<Record<string, string>> = {
   '.ttf': 'font/ttf',
   '.wasm': 'application/wasm',
 };
+
+/** Files another site may embed, and a browser may keep for a day. */
+const PUBLIC_ICONS: ReadonlySet<string> = new Set(['favicon.ico', 'icon.svg', 'icon-48.png', 'icon-192.png', 'icon-512.png']);
 
 const COMPRESSIBLE = /^(text\/|application\/(json|wasm)|image\/svg)/;
 const GZIP_MIN_BYTES = 1024;
@@ -121,7 +127,8 @@ export function createStaticHandler(root: string): (req: IncomingMessage, res: S
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': type,
-        'Cache-Control': relative.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Cache-Control': relative.startsWith('assets/') ? 'public, max-age=31536000, immutable' : PUBLIC_ICONS.has(relative) ? 'public, max-age=86400' : 'no-cache',
+        ...(PUBLIC_ICONS.has(relative) ? { 'Cross-Origin-Resource-Policy': 'cross-origin', 'Access-Control-Allow-Origin': '*' } : {}),
         ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
         ...(gzip ? { 'Content-Encoding': 'gzip' } : { 'Content-Length': size }),
       });
