@@ -1,6 +1,12 @@
 /**
- * Top-left "hamburger" button with a dropdown menu, plus the primary Export
- * button top-right. Owner: ui-chrome agent.
+ * Top-left "hamburger" button with a dropdown menu, plus the Share button
+ * top-right. Owner: ui-chrome agent.
+ *
+ * Share: Export lives inside it. The button mounted here is for a board that
+ * cannot be shared with people (this browser's own boards, a link guest): it
+ * opens a small menu with "Export PNG / PDF…" and "Save to file". An account
+ * board replaces it with its own Share button, which opens the Share dialog
+ * (collab/sharedialog.ts) with the same Export button in it.
  *
  * Menu items: Home (all boards), (separator) Open..., Save to file, Export image / PDF...,
  * Insert file..., Insert graph, Keep tool active (checkable; the only way to reach tool lock on phones,
@@ -17,7 +23,7 @@ import type { App } from '../app';
 import { setWheelMode, WHEEL_MODES, wheelMode } from '../core/appprefs';
 import { h } from './dom';
 import { icon } from './icons';
-import { iconButton, openMenu, setCommandTip, type MenuEntry, type MenuHandle } from './widgets';
+import { iconButton, openMenu, setTip, type MenuEntry, type MenuHandle } from './widgets';
 
 export function mountMenu(app: App, root: HTMLElement): void {
   const { store, actions } = app;
@@ -114,23 +120,62 @@ export function mountMenu(app: App, root: HTMLElement): void {
     }
   });
 
-  const exportBtn = h(
+  // Share: for a board without people to share it with, the ways to hand it on.
+  let shareHandle: MenuHandle | null = null;
+  const shareBtn = h(
     'button',
-    { type: 'button', class: 'btn primary export-btn', onclick: () => actions.startExport() },
+    { type: 'button', class: 'btn primary share-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
     icon('export', 18),
-    h('span', { class: 'btn-label', text: 'Export' }),
+    h('span', { class: 'btn-label', text: 'Share' }),
   );
-  setCommandTip(exportBtn, 'Export image or PDF', 'export', 'left');
+  setTip(shareBtn, 'Share: export or save to a file', undefined, 'left');
+  const openShare = (focusFirst: boolean): void => {
+    if (shareHandle) return;
+    const r = shareBtn.getBoundingClientRect();
+    shareBtn.setAttribute('aria-expanded', 'true');
+    shareHandle = openMenu({
+      root,
+      entries: [
+        { label: 'Export PNG / PDF…', icon: 'export', command: 'export', onSelect: actions.startExport },
+        { label: 'Save to file', icon: 'download', command: 'saveBoard', onSelect: actions.saveBoard },
+      ],
+      label: 'Share',
+      // Under the button; openMenu keeps it on screen at the right edge.
+      x: r.left,
+      y: r.bottom + 8,
+      ignoreOutside: [shareBtn],
+      focusFirst,
+      returnFocus: shareBtn,
+      className: 'share-menu',
+      onClose: () => {
+        shareHandle = null;
+        shareBtn.setAttribute('aria-expanded', 'false');
+      },
+    });
+  };
+  shareBtn.addEventListener('click', (e) => {
+    if (shareHandle) shareHandle.close(false);
+    else openShare(e.detail === 0);
+  });
+  shareBtn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openShare(true);
+    }
+  });
 
   const menuWrap = h('div', { class: 'chrome menu-wrap card' }, button);
-  const exportWrap = h('div', { class: 'chrome export-wrap' }, exportBtn);
+  const exportWrap = h('div', { class: 'chrome export-wrap' }, shareBtn);
   root.append(menuWrap, exportWrap);
 
   const sync = (): void => {
     const exporting = store.mode === 'export';
     menuWrap.hidden = exporting;
     exportWrap.hidden = exporting;
-    if (exporting) handle?.close(false);
+    if (exporting) {
+      handle?.close(false);
+      shareHandle?.close(false);
+    }
   };
   sync();
   store.subscribe((changed) => {

@@ -1,5 +1,5 @@
 /**
- * The account's floating chrome: the button beside Export (wide screens), the
+ * The account's floating chrome: the button beside Share (wide screens), the
  * quiet save status beside the Home button (home/topbar.ts, also used for the
  * browser's own boards) and the notice saying that the board on screen is this
  * browser's, not the account's.
@@ -13,7 +13,7 @@ export function mountAccountButton(root: HTMLElement, label: string, onClick: (b
   const button = h('button', { type: 'button', class: 'qwb-account-btn card' }, icon('user', 20));
   setTip(button, label, undefined, 'left');
   button.addEventListener('click', () => onClick(button));
-  // Inside the Export button's box, so it moves and hides with it.
+  // Inside the Share button's box, so it moves and hides with it.
   (root.querySelector('.export-wrap') ?? root).prepend(button);
   return button;
 }

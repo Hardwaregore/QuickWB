@@ -266,7 +266,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     left();
     const onLeft = covering(text);
     if (onLeft === 0) return;
-    // The other side, under Export and the save status.
+    // The other side, under Share and the save status.
     const rightTop = Math.max(top, edge('.export-wrap', 'bottom', 0) + SPACE_PX, edge('.qwb-sync', 'bottom', 0) + SPACE_PX);
     panel.style.left = 'auto';
     panel.style.right = 'calc(var(--gap) + var(--safe-r))';

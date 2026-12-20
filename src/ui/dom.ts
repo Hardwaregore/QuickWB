@@ -125,7 +125,7 @@ const CHROME_CLEARANCE_PX = 8;
 
 /**
  * Screen-px part of the viewport not covered by floating chrome: below the
- * top bars (toolbar, menu, Export), above the bottom bars (zoom cluster, help,
+ * top bars (toolbar, menu, Share), above the bottom bars (zoom cluster, help,
  * phone toolbar), and right of the open style panel (left card) or above it
  * (phone bottom sheet). Layout boxes are used for the panel so its pop-in
  * animation does not shrink it.

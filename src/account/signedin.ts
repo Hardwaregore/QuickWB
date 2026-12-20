@@ -162,15 +162,17 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     indicator(view);
   }
 
-  // The Share button and, on a live board, the people in it (beside Export, top right).
+  // The Share button and, on a live board, the people in it (top right). It takes the place of the
+  // plain Share menu of ui/menu.ts: its dialog has the same Export button.
+  root.querySelector('.export-wrap > .share-btn')?.remove();
   const peersSlot = h('div', { class: 'qwb-live-peers' });
   const shareBtn = h(
     'button',
-    { type: 'button', class: 'btn qwb-share-btn', 'aria-haspopup': 'dialog' },
+    { type: 'button', class: 'btn primary qwb-share-btn', 'aria-haspopup': 'dialog' },
     icon('people', 18),
     h('span', { class: 'btn-label', text: 'Share' }),
   );
-  setTip(shareBtn, 'Share this board', undefined, 'bottom');
+  setTip(shareBtn, 'Share or export this board', undefined, 'bottom');
   shareBtn.addEventListener('click', () => void share());
   const collab = h('div', { class: 'qwb-live-bar' }, peersSlot, shareBtn);
   (root.querySelector('.export-wrap') ?? root).prepend(collab);
@@ -309,6 +311,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
         me: user,
         onChanged: () => void reread(),
         onLeft: goHomeNow,
+        onExport: () => app.actions.startExport(),
       });
       if (leaving) return;
       await reread();

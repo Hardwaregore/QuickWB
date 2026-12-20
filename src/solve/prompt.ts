@@ -2,7 +2,8 @@
  * The instructions sent to the model and the user turn built from a capture.
  * Pure; no DOM. Owner: solve-api agent.
  *
- * The response shape itself is enforced by SOLVE_RESULT_SCHEMA (schema.ts);
+ * The response shape is the schema of schema.ts, which is given to the model
+ * at the end of the system prompt (replyFormatPrompt), not enforced by the API;
  * this prompt explains what belongs in each field and the expression syntax
  * that solve/expr.ts can evaluate. Keep the two in step with expr.ts.
  */
@@ -54,6 +55,23 @@ export const DRAWING_POINTS_PROMPT = `The "points" of a drawing are a flat list 
 
 /** Offered when figures can be compiled ("figures"). */
 export const FIGURES_PROMPT = `"figures" are compiled with pdflatex and shown as pictures in the answer column. Use one for what graphs and diagrams draw badly: a careful geometric construction, a circuit (circuitikz), a pgfplots chart with shaded regions or several axes, a commutative diagram, a labelled 3D sketch. "tikz" is either the body of a document, which is placed in a standalone document with tikz, pgfplots, amsmath, amssymb and circuitikz loaded (for example a single tikzpicture environment), or, when you need other packages or TikZ libraries (\\usetikzlibrary), a complete document starting with \\documentclass{standalone}. Keep a figure about 6 to 10 cm wide, with text at the normal size, and make sure it compiles: no external files, no shell commands. At most ${SOLVE_LIMITS.figures} figures; leave "figures" empty when a graph or diagram does the job.`;
+
+/** The line before the schema in the system prompt (tests read the schema after it). */
+export const REPLY_SCHEMA_HEADING = 'JSON Schema of the reply:';
+
+/**
+ * The last part of the system prompt: the reply is one JSON object that follows
+ * `schema`. The API does not hold the reply to it (see schema.ts), so the
+ * rules of valid JSON are spelled out; json.ts repairs the slips that remain.
+ */
+export function replyFormatPrompt(schema: unknown): string {
+  return [
+    'Reply format. Your whole reply is one JSON object and nothing else: it starts with { and ends with }, with no Markdown, no code fence and no text before or after it. ' +
+      'It follows the JSON Schema below exactly: every property of every object is there, in the order given, and no others; where something does not apply, give the empty value its description names ("" or []). ' +
+      String.raw`It must be valid JSON. Inside a string write every backslash twice (\\frac{1}{2} for the LaTeX \frac{1}{2}, and \\\\ for the LaTeX line break \\), a double quote as \", and a line break as \n.`,
+    `${REPLY_SCHEMA_HEADING}\n${JSON.stringify(schema)}`,
+  ].join('\n\n');
+}
 
 /**
  * The system prompt for one solve: SOLVE_SYSTEM_PROMPT, followed by what the

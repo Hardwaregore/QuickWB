@@ -15,10 +15,15 @@
  * with buildSolveParams returning
  *   { model: settings.model, max_tokens: maxTokensFor(effort),
  *     betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',   // not for Claude Haiku 5.5
- *     system: buildSystemPrompt(options, offer),
+ *     system: buildSystemPrompt(options, offer) + replyFormatPrompt(buildSolveSchema(offer, visuals)),
  *     thinking: { type: 'adaptive', display: 'summarized' },             // 'omitted' with "show thinking" off
- *     output_config: { effort, format: { type: 'json_schema', schema: buildSolveSchema(offer, visuals) } },
+ *     output_config: { effort },
  *     messages: [{ role: 'user', content: buildUserContent(capture, { annotate, model }) }] }
+ *  - NO `output_config.format`: the answer's schema is too large for the API's
+ *    structured outputs (every request was refused with "The compiled grammar
+ *    is too large"), and that limit cannot be measured offline. The schema is
+ *    in the system prompt instead, and the reply is read leniently
+ *    (json.ts parseModelJson, then sanitizeSolveResult).
  *  - `offer` (SolveRequest.offer, else defaultOffer) decides whether the model is
  *    offered annotations / marks on the picture and LaTeX figures; what was not
  *    offered is dropped from the answer anyway (applyOptions). Picture positions
@@ -54,7 +59,8 @@ import Anthropic, {
 } from '@anthropic-ai/sdk';
 import type { BetaMessageStreamParams, BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages';
 import { createAiClient, keySourceOf, keySourceProblem, PROXY_API_KEY, type AiRoute, type KeySource } from './keysource';
-import { buildSystemPrompt, buildUserContent } from './prompt';
+import { parseModelJson } from './json';
+import { buildSystemPrompt, buildUserContent, replyFormatPrompt } from './prompt';
 import { buildSolveSchema, isEmptyResult, sanitizeSolveResult } from './schema';
 import type {
   SolveCapture,
@@ -182,24 +188,26 @@ export function buildSolveParams(capture: SolveCapture, settings: SolveSettings,
     model: settings.model,
     max_tokens: maxTokensFor(options.effort),
     ...fallbackFor(settings.model),
-    system: buildSystemPrompt(options, offered),
+    system: `${buildSystemPrompt(options, offered)}\n\n${replyFormatPrompt(buildSolveSchema(offered, options.visuals))}`,
     // The raw reasoning is never sent; 'summarized' streams a readable summary of it for the side panel.
     thinking: { type: 'adaptive', display: options.showThinking ? 'summarized' : 'omitted' },
-    output_config: { effort: options.effort, format: { type: 'json_schema', schema: buildSolveSchema(offered, options.visuals) } },
+    // No `format`: see the file comment.
+    output_config: { effort: options.effort },
     messages: [{ role: 'user', content: buildUserContent(capture, { annotate: offered.annotate, model: settings.model }) }],
   };
 }
 
 const INVALID_MESSAGE = 'The model did not return a usable answer. Try again.';
 
-/** The sanitized result in `text`, or null when it is not JSON or holds nothing to show. */
+/**
+ * The sanitized result in `text`, or null when it holds nothing to show. A
+ * reply that is plain prose (no object at all: the model answered in words)
+ * is shown as one step rather than thrown away.
+ */
 function resultFromText(text: string): SolveResult | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  let parsed = parseModelJson(text);
+  if (parsed === undefined && !text.includes('{')) parsed = { steps: [{ title: '', text, math: '' }] };
+  if (parsed === undefined) return null;
   const result = sanitizeSolveResult(parsed);
   return isEmptyResult(result) ? null : result;
 }
@@ -209,8 +217,8 @@ function resultFromText(text: string): SolveResult | null {
  *  - stop_reason 'refusal'    -> SolveError('refusal', "The model declined to answer this one.")
  *  - stop_reason 'max_tokens' -> SolveError('truncated', "The answer was too long and got cut off. Try highlighting a smaller part.")
  *  - otherwise concatenate the text of every content block of type 'text'
- *    (other block types -- thinking, fallback -- are ignored), JSON.parse it,
- *    sanitizeSolveResult; unparseable JSON or an empty result (isEmptyResult)
+ *    (other block types -- thinking, fallback -- are ignored), read it as JSON
+ *    (json.ts: lenient), sanitizeSolveResult; no JSON or an empty result (isEmptyResult)
  *    -> SolveError('invalid', "The model did not return a usable answer. Try again.")
  *  - when a server-side fallback switched models mid-answer (a 'fallback'
  *    block between text blocks) the stream keeps the declined model's partial
@@ -556,12 +564,8 @@ export async function requestFigureRepair(req: FigureRepairRequest, createClient
         .slice(from)
         .map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : ''))
         .join('');
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        continue;
-      }
+      const parsed = parseModelJson(text);
+      if (parsed === undefined) continue;
       // The same rules as a figure of a solve (schema.ts).
       const [figure] = sanitizeSolveResult({ figures: [{ title: '', tikz: (parsed as { tikz?: unknown } | null)?.tikz }] }).figures;
       if (figure) return figure.tikz;

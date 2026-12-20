@@ -1,4 +1,4 @@
-/* Accounts: dialogs, the button beside Export and notices (the save status is in home/home.css). Uses the tokens from styles.css. */
+/* Accounts: dialogs, the button beside Share and notices (the save status is in home/home.css). Uses the tokens from styles.css. */
 
 /* The menu grows by the account entries: it must still fit a small screen. */
 .menu.main-menu {
@@ -6,7 +6,7 @@
   overflow-y: auto;
 }
 
-/* ---------- button beside Export (wide screens) ---------- */
+/* ---------- button beside Share (wide screens) ---------- */
 
 .export-wrap {
   gap: 8px;

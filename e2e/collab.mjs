@@ -1009,7 +1009,8 @@ test('LaTeX figures: a figure in a Solve answer is compiled by the server and la
   assert.equal(res.status(), 200);
   assert.equal(res.headers()['content-type'], 'application/pdf');
   await page.locator('.toast', { hasText: 'Solved.' }).waitFor({ timeout: 30000 });
-  assert.ok(requests[0].output_config.format.schema.properties.figures, 'figures are offered to the model');
+  const offered = JSON.parse(requests[0].system.split('JSON Schema of the reply:\n')[1]);
+  assert.ok(offered.properties.figures, 'figures are offered to the model');
   const image = (await els(page)).find((e) => e.type === 'image');
   assert.ok(image, 'the figure is an image on the board');
   assert.ok(await page.evaluate((id) => (window.__quickwb.store.assets.get(id)?.blob.size ?? 0) > 0, image.assetId), 'with its file');

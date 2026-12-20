@@ -556,3 +556,21 @@ export async function runSuite(tests, filter = '') {
   }
   return { passed, failed };
 }
+
+/**
+ * Enter export mode the way a user does: Export is inside Share. On an account board the Share
+ * button opens the Share dialog, whose foot has the Export button; on any other board it opens a
+ * small menu. `tap` for a touch page.
+ */
+export async function startExport(page, { tap = false } = {}) {
+  const press = (locator) => (tap ? locator.tap() : locator.click());
+  const dialog = page.locator('.qwb-share-btn');
+  if (await dialog.isVisible()) {
+    await press(dialog);
+    await press(page.locator('.share-dialog .share-export'));
+  } else {
+    await press(page.locator('.share-btn'));
+    await press(page.locator('.share-menu .menu-item', { hasText: 'Export PNG / PDF' }));
+  }
+  await page.locator('.export-bar').waitFor();
+}

@@ -1,18 +1,26 @@
 /**
- * The JSON schema the model's answer must follow (Claude structured outputs,
- * `output_config.format`) and the sanitizer that turns whatever came back into
- * a trusted SolveResult. Pure; no DOM. Owner: solve-api agent.
+ * The JSON schema the model's answer follows and the sanitizer that turns
+ * whatever came back into a trusted SolveResult. Pure; no DOM. Owner: solve-api agent.
  *
- * SCHEMA RULES (structured outputs support a subset of JSON Schema; breaking
- * one makes EVERY request fail with a 400, and it cannot be tested offline):
+ * HOW THE SCHEMA IS USED: it is written into the system prompt (prompt.ts
+ * replyFormatPrompt), NOT passed as `output_config.format`. The API compiles a
+ * structured-output schema into a grammar and refuses one that is too large
+ * ("The compiled grammar is too large", a 400 on EVERY request); with steps,
+ * annotations, drawings and figures this schema is over that limit, and the
+ * limit is not published, so it cannot be checked offline. Nothing therefore
+ * guarantees the shape of the reply: json.ts reads it leniently and
+ * sanitizeSolveResult ENFORCES every limit and type.
+ *
+ * The schema still keeps to what structured outputs accept, so that a part of
+ * it can be handed to the API again (as handwriting.ts and the figure repair do
+ * with their two small schemas):
  *  - every object has `additionalProperties: false` and lists ALL its
  *    properties in `required` (no optional parameters),
  *  - only object / array / string / number / boolean and string `enum`,
  *  - no anyOf / oneOf / type arrays / null, no $ref, no recursion,
  *  - no minimum / maximum / minLength / maxLength / minItems / maxItems / pattern / format.
- * Limits therefore live in the descriptions and are ENFORCED by
- * sanitizeSolveResult. Do not name a property after the model's reasoning
- * ("reasoning", "thinking", "steps_of_thought"): that can trigger a refusal.
+ * Do not name a property after the model's reasoning ("reasoning",
+ * "thinking", "steps_of_thought"): that can trigger a refusal.
  */
 import { compileExpr } from './expr';
 import { displayMath, mathSafeCut, restoreLatexEscapes, restoreMathEscapes } from './latex';

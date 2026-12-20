@@ -15,6 +15,7 @@ import net from 'node:net';
 import assert from 'node:assert/strict';
 import { runAccountTests } from './accounts.mjs';
 import { runCollabTests } from './collab.mjs';
+import { startExport as openExport } from './harness.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'e2e', 'out');
@@ -297,8 +298,13 @@ async function exportSize(page) {
   return { w: Number(m[1].replace(/,/g, '')), h: Number(m[2].replace(/,/g, '')) };
 }
 
-async function startExport(page) {
-  await page.locator('.export-btn').click();
+/** The answer schema a solve request gives the model: the last part of its system prompt. */
+function promptSchema(body) {
+  return JSON.parse(body.system.split('JSON Schema of the reply:\n')[1]);
+}
+
+async function startExport(page, options) {
+  await openExport(page, options);
   await page.waitForFunction(() => window.__quickwb.store.mode === 'export' && window.__quickwb.store.crop);
   await page.locator('.export-bar').waitFor({ state: 'visible' });
 }
@@ -325,7 +331,7 @@ async function sampleBoard(page) {
 // ==================================================================== tests
 
 test('app boots without console errors and shows the chrome', async ({ page }) => {
-  for (const sel of ['.toolbar', '.menu-btn', '.export-btn', '.zoom-cluster', '#board']) {
+  for (const sel of ['.toolbar', '.menu-btn', '.share-btn', '.zoom-cluster', '#board']) {
     await page.locator(sel).first().waitFor({ state: 'visible' });
   }
   const c = await cam(page);
@@ -1582,7 +1588,7 @@ test('mobile 390x844 with touch: toolbar, draw, pinch-zoom', async ({ page }) =>
   approx(z1 / z0, 3, 0.2, 'pinch zoom factor');
   assert.equal(await count(page), 1, 'pinch drew nothing');
   // Export bar fits on the phone.
-  await page.locator('.export-btn').tap();
+  await startExport(page, { tap: true });
   await page.waitForFunction(() => window.__quickwb.store.mode === 'export');
   const eb = await page.locator('.export-bar').boundingBox();
   assert.ok(eb.x >= 0 && eb.x + eb.width <= MOBILE.width && eb.y + eb.height <= MOBILE.height, 'export bar fits');
@@ -1995,7 +2001,7 @@ test('phone 320x568: every export-bar control is inside the viewport', async ({ 
   await useTool(page, 'r', 'rect');
   await drag(page, 80, 180, 220, 300);
   await waitCount(page, 1);
-  await page.locator('.export-btn').tap();
+  await startExport(page, { tap: true });
   await page.waitForFunction(() => window.__quickwb.store.mode === 'export');
   await page.locator('.export-bar').waitFor({ state: 'visible' });
   const boxes = await page.evaluate(() =>
@@ -2772,8 +2778,8 @@ test('solve happy path: one request, the answer lands beside the question as one
   assert.ok(body.max_tokens >= 4096, `max_tokens ${body.max_tokens}`);
   assert.ok(typeof body.system === 'string' && body.system.includes('QuickWB') && body.system.length > 500, 'system prompt');
   assert.equal(body.output_config.effort, 'high');
-  assert.equal(body.output_config.format.type, 'json_schema');
-  const schema = body.output_config.format.schema;
+  assert.ok(!('format' in body.output_config), 'no structured-output format: the schema is in the prompt');
+  const schema = promptSchema(body);
   assert.equal(schema.type, 'object');
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.required, ['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams']);
@@ -3288,7 +3294,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   const hint = await chip.boundingBox();
   assert.ok(inViewport(hint), `question chip inside the viewport: ${JSON.stringify(hint)}`);
   assert.ok(hint.y + hint.height <= bar.y, 'question chip above the toolbar');
-  for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.export-btn']) {
+  for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.share-btn']) {
     const other = page.locator(sel).first();
     if (await other.isVisible()) assert.ok(apart(hint, await other.boundingBox()), `question chip clear of ${sel}`);
   }
@@ -3707,7 +3713,11 @@ test('PDF: Export with a page selected downloads the original pages with the ann
   const text = await toScreen(page, pages[0].x + 100 * k, pages[0].y + 400 * k);
   await page.mouse.click(text.x, text.y);
   assert.deepEqual(await selection(page), [pages[0].id], 'the page is selected');
-  const out = await download(page, () => page.locator('.export-btn').click());
+  // Share > Export: with a PDF page selected it downloads that PDF at once (no export bar).
+  const out = await download(page, async () => {
+    await page.locator('.share-btn').click();
+    await page.locator('.share-menu .menu-item', { hasText: 'Export PNG / PDF' }).click();
+  });
   assert.match(out.name, /\.pdf$/);
 
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -4127,7 +4137,7 @@ test('solve writes on the picture: an annotation card beside the part it belongs
   const region = await solveOver(page, [q.id], 40);
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
-  const schema = api.requests[0].body.output_config.format.schema;
+  const schema = promptSchema(api.requests[0].body);
   assert.ok(schema.properties.annotations && schema.properties.drawings, 'writing on the picture is offered');
   const added = (await els(page)).slice(1);
   // The mark: an ellipse inside the highlighted picture, in the answer's red.

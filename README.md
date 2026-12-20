@@ -39,7 +39,8 @@ your boards.
   parameters. Select a graph to edit it; Explore it to drag and zoom inside it
 - PDFs stay sharp, and scrolling over one moves down the document. With a PDF page selected, Export
   gives back the original PDF with your annotations on its pages
-- Export to PNG or PDF: pick an area with a crop frame or use auto crop, at 1x / 2x / 4x,
+- Export to PNG or PDF, from the **Share** button at the top right (or the main menu): pick an area
+  with a crop frame or use auto crop, at 1x / 2x / 4x,
   with or without the background. 1x is the zoom you were at; leaving export mode restores your view
 - Solve tool: draw, write or type a question (an equation, a maths or physics problem, a sketch with
   labels), pick Solve (S) and drag a highlight over it. The answer is drawn next to the question as
@@ -286,7 +287,7 @@ Accounts are optional and need the QuickWB server (`npm start`, or the dev / pre
 it there is no account UI. Signed out, the boards stay in this browser, autosaved to IndexedDB.
 
 The first visit asks you to sign in (you can continue without). Later, sign in or create an account
-from the main menu, or with the button beside Export on wide screens.
+from the main menu, or with the button beside Share on wide screens.
 Usernames are 3 to 32 letters, digits, `.`, `-` or `_`; passwords at least 8 characters. **A
 forgotten password cannot be recovered**, and there is no reset: your data is encrypted with it.
 On a server whose sign-up needs approval, a new account can sign in once an admin has approved it.
@@ -390,8 +391,8 @@ it owns.
 ## Sharing and live boards
 
 A board you own (or manage, see [Organizations](#organizations)) can be shared from its Share dialog.
-It opens from the **Share** button at the top right of an open board (beside Export; an icon on
-narrow screens), or from **Share…** in the menu of the board's card on the home page. Someone who
+It opens from the **Share** button at the top right of an open board (an icon on narrow screens;
+its **Export PNG / PDF…** button is how the board is exported), or from **Share…** in the menu of the board's card on the home page. Someone who
 does not manage the board sees in the same dialog who owns it and what they can do, and can leave it
 there if they were added to it.
 

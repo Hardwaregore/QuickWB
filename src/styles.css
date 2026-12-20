@@ -314,7 +314,7 @@ button {
   display: flex;
   align-items: center;
 }
-.export-btn {
+.share-btn {
   height: calc(var(--bar) - 4px);
   padding: 0 16px 0 13px;
   border-radius: var(--radius);
@@ -1180,11 +1180,11 @@ kbd {
     left: calc(var(--gap) + var(--safe-l));
   }
 
-  .export-btn {
+  .share-btn {
     width: calc(var(--bar) - 4px);
     padding: 0;
   }
-  .export-btn .btn-label {
+  .share-btn .btn-label {
     display: none;
   }
 
@@ -1251,11 +1251,11 @@ kbd {
 }
 
 @media (max-width: 879.98px) {
-  .export-btn {
+  .share-btn {
     width: calc(var(--bar) - 4px);
     padding: 0;
   }
-  .export-btn .btn-label {
+  .share-btn .btn-label {
     display: none;
   }
 }

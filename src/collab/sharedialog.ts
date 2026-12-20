@@ -7,7 +7,8 @@
  * board into or out of one, and per-member exceptions). Everyone else sees
  * who owns the board, what they can do with it and how they got access, and
  * can leave it when they were added to it directly. A link guest (no
- * account) never gets this dialog.
+ * account) never gets this dialog. On an open board the foot also has the
+ * board's Export button (onExport): Export is reached through Share.
  *
  * Every change shows in place at once (a refused role or exception is taken
  * back), says what happened in the status line at the foot, and calls
@@ -41,6 +42,12 @@ export interface ShareDialogOptions {
   onChanged?(): void;
   /** The user gave up their own access (Leave); the dialog has closed. */
   onLeft?(): void;
+  /**
+   * Present on an open board: the dialog gets an "Export PNG / PDF…" button, which
+   * closes it and calls this (the board's export mode). The Share button is where
+   * Export lives; the board list's dialog (no board on screen) has none.
+   */
+  onExport?(): void;
 }
 
 let open: Promise<void> | null = null;
@@ -67,7 +74,19 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
     const status = inlineStatus('share-status');
     const done = button({ label: 'Done', onClick: close });
     done.classList.add('share-done');
-    const foot = h('div', { class: 'share-foot' }, status.el, done);
+    // Export sits in the foot, so it is there whatever the body shows (loading, an error, a member's view).
+    const exportBtn = options.onExport
+      ? button({
+          label: 'Export PNG / PDF…',
+          icon: 'export',
+          onClick: () => {
+            close();
+            options.onExport?.();
+          },
+        })
+      : null;
+    exportBtn?.classList.add('share-export');
+    const foot = h('div', { class: 'share-foot' }, exportBtn, status.el, done);
 
     modal = openModal(document.getElementById('ui') ?? document.body, {
       title: titleText,

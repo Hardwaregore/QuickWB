@@ -23,6 +23,7 @@ import {
   layoutSolveResult,
   markUpPicture,
 } from '../src/solve/layout';
+import { REPLY_SCHEMA_HEADING } from '../src/solve/prompt';
 import { buildSolveSchema, sanitizeSolveResult } from '../src/solve/schema';
 import {
   DEFAULT_SOLVE_OPTIONS,
@@ -232,7 +233,7 @@ describe('what the request offers and keeps', () => {
   const capture: SolveCapture = { imageBase64: 'AAAA', mediaType: 'image/png', width: 800, height: 600, typedText: [] };
   const settings = { apiKey: 'sk-ant-test', model: 'claude-opus-5-5' };
   const props = (params: ReturnType<typeof buildSolveParams>) =>
-    Object.keys((params.output_config?.format as unknown as { schema: { properties: Json } }).schema.properties);
+    Object.keys((JSON.parse(String(params.system).split(`${REPLY_SCHEMA_HEADING}\n`)[1]) as { properties: Json }).properties);
 
   it('asks for annotations and the picture size only when annotating is on and there is a picture', () => {
     const on = buildSolveParams(capture, settings, { annotate: true, figures: false });

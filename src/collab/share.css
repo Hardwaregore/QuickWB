@@ -60,7 +60,12 @@
 }
 .share-foot > .share-status {
   flex: 1 1 auto;
+  min-width: 0;
   margin-right: auto;
+}
+/* Export of the open board: first in the foot, away from Done. */
+.share-foot > .share-export {
+  flex: none;
 }
 
 .share-sr {
@@ -504,6 +509,21 @@
   .share-body,
   .share-foot {
     padding-inline: 16px;
+  }
+  /* Beside Export and Done there is no room for the status on a phone: it gets its own line above them. */
+  .share-foot:has(> .share-export) {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .share-foot:has(> .share-export) > .share-status {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .share-foot:has(> .share-export) > .share-status:has(.acct-status-text:not(:empty)) {
+    margin-bottom: 10px;
+  }
+  .share-foot > .share-export {
+    margin-right: auto;
   }
   .share-invite {
     grid-template-columns: minmax(0, 1fr);
