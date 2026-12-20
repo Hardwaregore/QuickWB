@@ -179,6 +179,17 @@ export function isSecure(req: IncomingMessage): boolean {
   return header(req, 'x-forwarded-proto')?.split(',')[0]?.trim() === 'https';
 }
 
+/**
+ * Where the caller reached this server ("https://board.example.com"), or ''
+ * when the request names no usable host. The host is the caller's own claim:
+ * what is built from it only ever goes back to that caller.
+ */
+export function requestOrigin(req: IncomingMessage): string {
+  const host = (header(req, 'x-forwarded-host')?.split(',')[0]?.trim() || header(req, 'host') || header(req, ':authority') || '').toLowerCase();
+  if (!/^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/.test(host)) return '';
+  return `${isSecure(req) ? 'https' : 'http'}://${host}`;
+}
+
 const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
 
 /**

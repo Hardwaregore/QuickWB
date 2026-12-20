@@ -192,10 +192,12 @@ export async function register(ctx: Ctx, r: RouteRequest): Promise<void> {
   sendJson(res, 201, { user: { id, username: name, displayName: '', avatar: 0, role: created.role } satisfies User });
 }
 
-export async function login(ctx: Ctx, r: RouteRequest): Promise<void> {
-  const { req, res } = r;
-  const body = await readJson(req, CREDENTIALS_BYTES);
-  const { username, password } = body;
+/**
+ * Checks a username and a password exactly as signing in does: the same
+ * shapes, limits, derivation and timing. Starts nothing. The caller then calls
+ * mayStillSignIn inside the transaction that acts on it. For oauth.ts too.
+ */
+export async function checkPassword(ctx: Ctx, req: IncomingMessage, username: unknown, password: unknown): Promise<{ found: UserRow; dek: Buffer }> {
   if (typeof username !== 'string' || typeof password !== 'string') throw invalid();
   // Nothing outside these shapes can have been registered.
   if (!USERNAME_PATTERN.test(username) || password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
@@ -211,18 +213,34 @@ export async function login(ctx: Ctx, r: RouteRequest): Promise<void> {
   ctx.limiter.reset(attempt.userKey);
   if (attempt.nameKey !== null) ctx.limiter.refund(attempt.nameKey);
   remember(ctx, req, name);
+  return { found, dek };
+}
+
+/**
+ * Inside a transaction, after checkPassword: the account as it is now, when
+ * it may sign in (and its key pair, made if it has none).
+ */
+export function mayStillSignIn(ctx: Ctx, found: UserRow, dek: Buffer): UserRow {
+  const current = ctx.db.userById(found.id);
+  if (!current || !unchanged(ctx, found)) throw badCredentials(401); // password changed or account deleted meanwhile
+  if (current.status === 'pending') {
+    throw new HttpError(403, 'pending_approval', 'Your account is waiting for an admin to approve it.');
+  }
+  if (current.status === 'banned') {
+    const reason = current.ban_reason ? ` Reason: ${current.ban_reason}` : '';
+    throw new HttpError(403, 'banned', `This account has been banned.${reason}`);
+  }
+  if (current.public_key === null) ensureKeyPair(ctx.db, current.id, dek);
+  return current;
+}
+
+export async function login(ctx: Ctx, r: RouteRequest): Promise<void> {
+  const { req, res } = r;
+  const body = await readJson(req, CREDENTIALS_BYTES);
+  const { found, dek } = await checkPassword(ctx, req, body['username'], body['password']);
   let ended: Buffer[] = [];
   const user = ctx.db.transaction((): UserRow => {
-    const current = ctx.db.userById(found.id);
-    if (!current || !unchanged(ctx, found)) throw badCredentials(401); // password changed or account deleted meanwhile
-    if (current.status === 'pending') {
-      throw new HttpError(403, 'pending_approval', 'Your account is waiting for an admin to approve it.');
-    }
-    if (current.status === 'banned') {
-      const reason = current.ban_reason ? ` Reason: ${current.ban_reason}` : '';
-      throw new HttpError(403, 'banned', `This account has been banned.${reason}`);
-    }
-    if (current.public_key === null) ensureKeyPair(ctx.db, current.id, dek);
+    const current = mayStillSignIn(ctx, found, dek);
     ended = ctx.sessions.end(req);
     ctx.sessions.start(req, res, found.id, dek);
     return current;

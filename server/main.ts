@@ -1,6 +1,7 @@
 /**
- * The production server ("npm start"): the account API under /api/ and the
- * built app from dist/ for everything else, on one origin.
+ * The production server ("npm start"): the account API under /api/ (and
+ * OAuth's discovery documents under /.well-known/) and the built app from
+ * dist/ for everything else, on one origin.
  *
  *   PORT                                 default 4173 (the preview server's, so
  *                                        boards kept in the browser carry over)
@@ -10,7 +11,8 @@
  *   QUICKWB_SIGNUP, QUICKWB_ALLOW_SIGNUP,
  *   QUICKWB_MAX_ACCOUNTS, QUICKWB_ADMINS,
  *   QUICKWB_PDFLATEX, QUICKWB_LATEX_USER,
- *   QUICKWB_AI_UPSTREAM                  see config.ts
+ *   QUICKWB_AI_UPSTREAM, QUICKWB_PUBLIC_URL,
+ *   QUICKWB_OAUTH_REDIRECTS              see config.ts
  *
  * SIGINT and SIGTERM first close the API (live rooms are saved and their
  * streams ended, which would otherwise hold the server open), then stop

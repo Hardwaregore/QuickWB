@@ -241,7 +241,8 @@ describe('MCP transport', () => {
     const anonymous = new Client(server, { csrf: false });
     const none = await post(anonymous, { jsonrpc: '2.0', id: 1, method: 'ping' });
     expect(none.status).toBe(401);
-    expect(none.headers.get('www-authenticate')).toBe('Bearer realm="QuickWB"');
+    // Where an OAuth client finds out how to get a token (tests/server-oauth.test.ts).
+    expect(none.headers.get('www-authenticate')).toBe(`Bearer realm="QuickWB", resource_metadata="${server.base}/.well-known/oauth-protected-resource/api/mcp"`);
     expect(none.body.error.code).toBe(-32600);
     expect(none.body.id).toBeUndefined();
 

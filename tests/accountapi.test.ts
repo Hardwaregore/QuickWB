@@ -425,6 +425,20 @@ describe('pooled keys, tokens and LaTeX', () => {
     await expect(api.tokens.create('x', 'read')).rejects.toMatchObject({ code: 'bad_response' });
   });
 
+  it('lists and disconnects apps that signed in', async () => {
+    const grant = { id: 'a'.repeat(32), clientName: 'Claude', sentTo: 'claude.ai', scope: 'write', createdAt: 5, lastUsed: 0 };
+    const { api, seen } = raw((_url, init) => (init.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ grants: [{ ...grant, extra: 1 }] })));
+    await expect(api.connectedApps.list()).resolves.toEqual([grant]);
+    await api.connectedApps.remove(grant.id);
+    expect(seen.map((call) => [call.init.method, call.url])).toEqual([
+      ['GET', 'http://host/sub/api/oauth/grants'],
+      ['DELETE', `http://host/sub/api/oauth/grants/${grant.id}`],
+    ]);
+    // As with every list: an entry that is not what the contract says is left out.
+    await expect(raw(json({ grants: [{ ...grant, scope: 'admin' }, grant] })).api.connectedApps.list()).resolves.toEqual([grant]);
+    await expect(raw(json({})).api.connectedApps.list()).rejects.toMatchObject({ code: 'bad_response' });
+  });
+
   it('compiles LaTeX to a PDF blob and reports TeX errors', async () => {
     const server = new FakeServer();
     const pdf = await server.api.latex('\\begin{tikzpicture}\\end{tikzpicture}');

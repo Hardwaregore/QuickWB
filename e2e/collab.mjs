@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
   KEY,
@@ -944,6 +945,128 @@ test('connections: make an access token, an agent draws through MCP into an open
   await page.getByText('Revoked Claude Code').waitFor();
   const after = await mcp(env.server.url, token, 'tools/list', {});
   assert.equal(after.status, 401);
+});
+
+test('connections: an app signs in through OAuth (with the password, then in a signed-in browser), uses MCP as that user, and is disconnected', async (env) => {
+  env.allow(/status of 40[134]/);
+  const base = env.server.url;
+  const page = await signedIn(env, 'ada');
+
+  // What a client does first: the 401 names the metadata, the metadata names the endpoints, and it registers itself.
+  const refused = await fetch(new URL('api/mcp', base), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+  assert.equal(refused.status, 401);
+  const metadataUrl = /resource_metadata="([^"]+)"/.exec(refused.headers.get('www-authenticate'))[1];
+  const resource = await (await fetch(metadataUrl)).json();
+  assert.equal(resource.resource, new URL('api/mcp', base).href);
+  const as = await (await fetch(`${resource.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+  // A local address, as a command-line client would use: the code arrives at a page this test can read.
+  const redirect = new URL('api/session', base).href;
+  const registered = await fetch(as.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [redirect], client_name: 'Claude' }) });
+  assert.equal(registered.status, 201);
+  const client = await registered.json();
+
+  const ask = (state) => {
+    const verifier = randomBytes(32).toString('base64url');
+    const url = new URL(as.authorization_endpoint);
+    url.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: redirect,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+      code_challenge_method: 'S256',
+      state,
+      resource: resource.resource,
+    }).toString();
+    return { url: url.href, verifier };
+  };
+  /** After "Allow": the browser is back at the client with a code, which the client turns into tokens. */
+  const tokensFor = async (tab, { verifier }, state) => {
+    await tab.waitForURL((u) => u.pathname === '/api/session' && u.searchParams.has('code'));
+    const back = new URL(tab.url());
+    assert.equal(back.searchParams.get('state'), state);
+    assert.equal(back.searchParams.get('iss'), as.issuer);
+    const reply = await fetch(as.token_endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: back.searchParams.get('code'), client_id: client.client_id, code_verifier: verifier, redirect_uri: redirect, resource: resource.resource }),
+    });
+    assert.equal(reply.status, 200, await reply.clone().text());
+    return reply.json();
+  };
+
+  // A browser that is not signed in (as when arriving from the app's site): the page asks for the password.
+  const stranger = await env.device();
+  const first = ask('one');
+  await stranger.goto(first.url);
+  await stranger.getByRole('heading', { name: 'Connect Claude to your boards?' }).waitFor();
+  const signInAndAllow = stranger.getByRole('button', { name: 'Sign in and allow' });
+  await signInAndAllow.waitFor();
+  assert.equal(await stranger.getByRole('radio', { name: /^Read and write/ }).isChecked(), true);
+  await signInAndAllow.click();
+  await stranger.getByRole('alert').getByText('Enter your username and password.').waitFor();
+  await stranger.getByLabel('Username').fill('ada');
+  await stranger.getByLabel('Password').fill('not her password');
+  await signInAndAllow.click();
+  await stranger.getByRole('alert').getByText('Wrong username or password.').waitFor();
+  await stranger.getByLabel('Password').fill(PASSWORD);
+  await stranger.getByRole('radio', { name: /^Read only/ }).check();
+  await signInAndAllow.click();
+  const reading = await tokensFor(stranger, first, 'one');
+  assert.equal(reading.scope, 'read');
+  assert.match(reading.access_token, /^qwbat_/);
+  // Allowing with the password signed nobody in to that browser.
+  assert.equal((await (await stranger.context().request.get(new URL('api/session', base).href)).json()).user, null);
+
+  // A browser that is signed in: the page says as whom, and asks only to allow.
+  const second = ask('two');
+  await page.goto(second.url);
+  await page.getByText('Signed in as').waitFor();
+  assert.equal(await page.locator('#account').textContent(), 'ada');
+  assert.equal(await page.getByLabel('Password').isVisible(), false);
+  await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  const writing = await tokensFor(page, second, 'two');
+  assert.equal(writing.scope, 'read write');
+
+  // Both act as ada, each with what was chosen for it.
+  const made = await mcp(base, writing.access_token, 'tools/call', { name: 'create_board', arguments: { name: 'From the app' } });
+  assert.equal(made.body.result.isError ?? false, false, JSON.stringify(made.body));
+  assert.equal(made.body.result.structuredContent.owner, 'ada');
+  const seen = await mcp(base, reading.access_token, 'tools/call', { name: 'list_boards', arguments: {} });
+  assert.ok(seen.body.result.structuredContent.boards.some((b) => b.name === 'From the app'), JSON.stringify(seen.body));
+  const noWrite = await mcp(base, reading.access_token, 'tools/call', { name: 'create_board', arguments: { name: 'No' } });
+  assert.equal(noWrite.body.result.isError, true);
+  // An access token of this kind opens the MCP endpoint and nothing else.
+  assert.equal((await fetch(new URL('api/boards', base), { headers: { authorization: `Bearer ${writing.access_token}` } })).status, 401);
+
+  // The refresh token gets a new pair.
+  const renewed = await fetch(as.token_endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: writing.refresh_token, client_id: client.client_id }),
+  });
+  assert.equal(renewed.status, 200);
+  const renewedTokens = await renewed.json();
+  assert.equal((await mcp(base, renewedTokens.access_token, 'ping', {})).status, 200);
+
+  // The account page lists both connections; disconnecting one ends it at once and leaves the other.
+  await page.goto(`${base}#board`);
+  await appReady(page);
+  await openAccountPage(page, 'connections');
+  const apps = page.locator('.qwb-apps');
+  await apps.getByText('Read only').waitFor();
+  assert.equal(await apps.getByRole('button', { name: 'Disconnect Claude' }).count(), 2);
+  await apps.locator('li', { hasText: 'Read and write' }).getByRole('button', { name: 'Disconnect Claude' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Disconnect Claude?' });
+  await confirm.getByRole('button', { name: 'Disconnect' }).click();
+  await apps.getByText('Disconnected Claude').waitFor();
+  assert.equal(await apps.getByRole('button', { name: 'Disconnect Claude' }).count(), 1);
+  assert.equal((await mcp(base, renewedTokens.access_token, 'ping', {})).status, 401);
+  assert.equal((await mcp(base, reading.access_token, 'ping', {})).status, 200);
+
+  // Cancel sends the browser back to the app with the refusal.
+  await page.goto(ask('three').url);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.waitForURL((u) => u.searchParams.get('error') === 'access_denied' && u.searchParams.get('state') === 'three');
 });
 
 // ================================================================== LaTeX figures

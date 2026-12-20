@@ -7,7 +7,8 @@
  *    password verifier, the second half wraps the DEK;
  *  - a session is a random 32-byte token held only by the browser. The server
  *    stores SHA-256(token) and the DEK wrapped under HKDF(token); an access
- *    token (tokenKey) and a share link (linkKey) work the same way;
+ *    token (tokenKey), an OAuth authorization code, access token and refresh
+ *    token (oauthKey) and a share link (linkKey) work the same way;
  *  - every user has an X25519 key pair; the private half is sealed with the
  *    DEK. Keys meant for another user (a board key, an organization key) are
  *    sealed to their public key (sealTo), so sharing never needs their DEK.
@@ -121,6 +122,11 @@ export function linkKey(token: Uint8Array): Buffer {
 /** The key that wraps the DEK for one access token. */
 export function tokenKey(secret: Uint8Array): Buffer {
   return Buffer.from(hkdfSync('sha256', secret, new Uint8Array(0), 'quickwb access token dek v1', KEY_BYTES));
+}
+
+/** The key that wraps the DEK for one OAuth authorization code, access token or refresh token (oauth.ts). */
+export function oauthKey(kind: 'code' | 'access' | 'refresh', secret: Uint8Array): Buffer {
+  return Buffer.from(hkdfSync('sha256', secret, new Uint8Array(0), `quickwb oauth ${kind} dek v1`, KEY_BYTES));
 }
 
 // ---- X25519 (raw 32-byte keys; DER only to get them in and out of Node)

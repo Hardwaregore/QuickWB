@@ -309,7 +309,7 @@ describe('schema v2', () => {
     const dir = await makeTempDir();
     await mkdir(join(dir, 'data'), { recursive: true });
     const db = new sqlite.DatabaseSync(join(dir, 'data', DB_FILE));
-    db.exec('PRAGMA user_version = 3');
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
     db.close();
     await expect(start({ dataDir: join(dir, 'data') })).rejects.toThrow(/newer version/);
   });

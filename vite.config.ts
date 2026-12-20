@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
-import { createApi, type Api } from './server/api.ts';
+import { createApi, isApiUrl, type Api } from './server/api.ts';
 import { optionsFromEnv } from './server/config.ts';
 import { DB_FILE } from './server/db.ts';
 import { SECURITY_HEADERS } from './server/static.ts';
@@ -13,14 +13,15 @@ type Server = {
 
 /**
  * Mounts the account API (server/) on the dev and preview servers. The
- * database is opened by the first /api/ request, never by a build or a test
- * run, which also load this file.
+ * database is opened by the first request for it (/api/..., or one of OAuth's
+ * discovery documents), never by a build or a test run, which also load this
+ * file.
  */
 function accounts(): Plugin {
   const mount = (server: Server): void => {
     let api: Api | null = null;
     server.middlewares.use((req, res, next) => {
-      if (!req.url?.startsWith('/api/')) return next();
+      if (!isApiUrl(req.url ?? '')) return next();
       try {
         api ??= createApi(optionsFromEnv(process.env));
       } catch (err) {

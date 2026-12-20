@@ -3,14 +3,15 @@
  * production server (main.ts) and Vite's dev and preview servers
  * (vite.config.ts) all mount.
  *
- * `handle` returns false for paths outside /api/. For the rest it always
- * answers: a failing route gives an ApiError, an unexpected failure a bare 500
+ * `handle` returns false for paths outside /api/, except OAuth's discovery
+ * documents under /.well-known/ (oauth.ts), which must be at the root of the
+ * host. For the rest it always answers: a failing route gives an ApiError, an unexpected failure a bare 500
  * with one log line. Bodies, passwords, tokens and keys are never logged.
  *
  * Order for every request: the cross-site check (anything but GET / HEAD,
- * except a request with a Bearer access token and POST /api/mcp, whose
- * cookies are then not believed), then the route, then the caller, and only
- * then the body.
+ * except a request with a Bearer access token, POST /api/mcp and the OAuth
+ * endpoints that programs call, whose cookies are then not believed), then
+ * the route, then the caller, and only then the body.
  *
  * Routes: the core ones here (account, profile, boards and assets), then each
  * feature module's `routes()` in a fixed order; the first that knows the path
@@ -29,9 +30,11 @@ import { BODY_PACE, checkSameSite, HttpError, notFound, sendError, type BodyPace
 import * as latex from './latex.ts';
 import * as live from './live.ts';
 import * as mcp from './mcp.ts';
+import * as oauth from './oauth.ts';
 import * as orgs from './orgs.ts';
 import * as profile from './profile.ts';
 import { ID_PATTERN, MAX_ASSET_BYTES, MAX_BOARD_BYTES, type SignupMode } from './protocol.ts';
+import { OAUTH_REDIRECTS } from './protocol-oauth.ts';
 import { BusyError, ByteBudget, DEFAULT_LIMITS, Gate, KnownAddresses, RateLimiter, type Limits } from './ratelimit.ts';
 import { bearerSecret, requireSession, SESSION_TTL_MS, Sessions } from './sessions.ts';
 import { bootstrapAdmins, createSettings } from './settings.ts';
@@ -48,6 +51,14 @@ export interface ApiOptions {
   readonly signup?: SignupMode;
   /** Usernames that are always admins. */
   readonly admins?: readonly string[];
+  /**
+   * Where the server is reached from outside ("https://board.example.com"):
+   * OAuth names itself and its endpoints with it. Absent = each request's own
+   * Host header says.
+   */
+  readonly publicUrl?: string;
+  /** Redirect addresses an OAuth client may register, besides Claude's and ones on the user's own computer. */
+  readonly oauthRedirects?: readonly string[];
   readonly maxBoards?: number;
   /** Registration stops at this many accounts (default; an admin can change it). */
   readonly maxUsers?: number;
@@ -121,8 +132,19 @@ const FEATURES: readonly RouteModule[] = [
   aipool.routes,
   latex.routes,
   tokens.routes,
+  oauth.routes,
   mcp.routes,
 ];
+
+/** Does the API answer this request URL? Everything under /api/, and OAuth's discovery documents. */
+export function isApiUrl(url: string): boolean {
+  return url.startsWith('/api/') || oauth.isWellKnown(pathOf(url));
+}
+
+function pathOf(url: string): string {
+  const queryAt = url.indexOf('?');
+  return queryAt < 0 ? url : url.slice(0, queryAt);
+}
 
 /** Opens the database at once, so a bad data directory fails at start-up. */
 export function createApi(options: ApiOptions): Api {
@@ -145,6 +167,8 @@ export function createApi(options: ApiOptions): Api {
     latexUser: options.latexUser ?? DEFAULT_LATEX_USER,
     aiUpstream: options.aiUpstream ?? DEFAULT_AI_UPSTREAM,
     fetch: options.fetch ?? fetch,
+    publicOrigin: options.publicUrl === undefined ? null : new URL(options.publicUrl).origin,
+    oauthRedirects: [...OAUTH_REDIRECTS, ...(options.oauthRedirects ?? [])],
     admins: new Set((options.admins ?? []).map((name) => name.toLowerCase())),
     now,
     log,
@@ -169,6 +193,7 @@ export function createApi(options: ApiOptions): Api {
     latex.setup(ctx);
     bootstrapAdmins(ctx);
     db.purgeSessions(now());
+    oauth.purge(ctx);
   } catch (err) {
     db.close();
     throw err;
@@ -176,6 +201,7 @@ export function createApi(options: ApiOptions): Api {
   const purge = setInterval(() => {
     try {
       db.purgeSessions(now());
+      oauth.purge(ctx);
     } catch (err) {
       log(`[quickwb] purging sessions failed: ${describe(err)}`);
     }
@@ -240,13 +266,16 @@ export function createApi(options: ApiOptions): Api {
     res.on('error', () => {});
     req.on('error', () => {});
     const queryAt = url.indexOf('?');
-    const path = (queryAt < 0 ? url : url.slice(0, queryAt)).slice('/api/'.length);
+    const whole = pathOf(url);
+    // A discovery document keeps its whole path (with the leading slash, which no path under /api/ has).
+    const path = whole.startsWith('/api/') ? whole.slice('/api/'.length) : whole;
     try {
       if (closed) throw new HttpError(503, 'unavailable', 'The server is shutting down.');
       const method = req.method === 'HEAD' ? 'GET' : (req.method ?? 'GET');
       // A Bearer token cannot be added by another site without a preflight, and
       // /api/mcp takes only those: neither needs (or has) the browser's header.
-      const exempt = bearerSecret(req) !== null || path === 'mcp';
+      // Nor do the OAuth endpoints for programs, which act on a secret in the body alone.
+      const exempt = bearerSecret(req) !== null || path === 'mcp' || oauth.PROGRAM_PATHS.has(path);
       if (method !== 'GET' && !exempt) checkSameSite(req);
       const r: RouteRequest = {
         path,
@@ -268,7 +297,7 @@ export function createApi(options: ApiOptions): Api {
       else if (err instanceof BusyError) {
         error = new HttpError(429, 'rate_limited', 'The server is busy. Try again in a moment.', { retryAfterS: 5 });
       } else {
-        log(`[quickwb] ${req.method} /api/${path} failed: ${describe(err)}`);
+        log(`[quickwb] ${req.method} ${whole} failed: ${describe(err)}`);
         error = new HttpError(500, 'server_error', 'Something went wrong on the server.');
       }
       try {
@@ -288,7 +317,7 @@ export function createApi(options: ApiOptions): Api {
     ctx,
     handle(req, res) {
       const url = req.url ?? '';
-      if (!url.startsWith('/api/')) return false;
+      if (!isApiUrl(url)) return false;
       running++;
       return serve(url, req, res).then(() => {
         running--;
