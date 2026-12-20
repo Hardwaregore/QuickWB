@@ -1,13 +1,16 @@
 /**
  * The DOM-free part of the account page's Connections section
  * (src/account/sections/connections-model.ts): setup snippets, token names,
- * wording of scope and last use, the token limit, the list's state and the
- * plain-words list of what an agent can do.
+ * wording of scope and last use, the token limit, the list's state, the
+ * plain-words list of what an agent can do, and how a connected app is said.
  */
 import { describe, expect, it } from 'vitest';
 import { MAX_TOKENS_PER_USER, MCP_READ_TOOLS, MCP_TOOLS, TOKEN_NAME_MAX, type AccessToken } from '../server/protocol-mcp';
+import type { OAuthGrant } from '../server/protocol-oauth';
 import {
   SECRET_PLACEHOLDER,
+  appFacts,
+  appName,
   checkTokenName,
   claudeCommand,
   createdText,
@@ -18,6 +21,7 @@ import {
   scopeHint,
   scopeLabel,
   shellWord,
+  sortApps,
   sortTokens,
   suggestName,
   tokenList,
@@ -26,6 +30,28 @@ import {
 } from '../src/account/sections/connections-model';
 
 const tok = (id: string, name: string, createdAt = 1_000, scope: 'read' | 'write' = 'write', lastUsed = 0): AccessToken => ({ id, name, scope, createdAt, lastUsed });
+
+describe('connected apps', () => {
+  const app = (over: Partial<OAuthGrant> = {}): OAuthGrant => ({ id: 'g1', clientName: 'Claude', sentTo: 'claude.ai', scope: 'write', createdAt: Date.UTC(2026, 2, 12, 12), lastUsed: 0, ...over });
+
+  it('names an app by what it calls itself, and says so when it gave no name', () => {
+    expect(appName(app())).toBe('Claude');
+    expect(appName(app({ clientName: '   ' }))).toBe('Unnamed app');
+  });
+
+  it('says where it signs in from, when it was connected and when it was last used', () => {
+    const now = Date.UTC(2026, 2, 12, 12) + 5 * 60_000;
+    expect(appFacts(app(), now, 'en-GB')).toBe('Signs in through claude.ai · Connected 12 March 2026 · Never used');
+    expect(appFacts(app({ lastUsed: now - 60_000 }), now, 'en-GB')).toBe('Signs in through claude.ai · Connected 12 March 2026 · Used 1 minute ago');
+    expect(appFacts(app({ sentTo: 'this computer' }), now, 'en-GB')).toMatch(/^An app on a computer you used · Connected/);
+    expect(appFacts(app({ sentTo: '', createdAt: 0 }), now)).toBe('Never used');
+  });
+
+  it('lists the newest first', () => {
+    const sorted = sortApps([app({ id: 'a', createdAt: 1 }), app({ id: 'c', createdAt: 3 }), app({ id: 'b', createdAt: 3 })]);
+    expect(sorted.map((g) => g.id)).toEqual(['b', 'c', 'a']);
+  });
+});
 
 describe('mcpUrl', () => {
   it('is absolute and follows the base path', () => {

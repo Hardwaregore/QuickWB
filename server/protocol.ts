@@ -51,6 +51,7 @@
  *   protocol-live.ts     /api/boards/:id/live...
  *   protocol-ai.ts       /api/orgs/:id/keys..., /api/ai/..., /api/latex
  *   protocol-mcp.ts      /api/tokens, /api/mcp
+ *   protocol-oauth.ts    /api/oauth/..., /.well-known/oauth-... (signing a program in to /api/mcp)
  *
  * Changes to the routes above:
  *   GET    /api/session                      SessionInfo also carries `signup`, `features` and the full User

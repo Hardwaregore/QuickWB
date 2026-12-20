@@ -1,5 +1,5 @@
 /**
- * Who a request is. Three kinds of credential:
+ * Who a request is. Four kinds of credential:
  *
  *  - the session cookie: a random token held by the browser; the database
  *    holds only its SHA-256 and the user's data key wrapped under a key derived
@@ -11,6 +11,10 @@
  *    protocol-mcp.ts (tokenRouteAllowed), and a 'read' token only reads (plus
  *    POST /api/mcp). Such a request skips the cross-site check (api.ts), so
  *    its cookies are never believed;
+ *  - an OAuth access token (`Authorization: Bearer qwbat_...`,
+ *    protocol-oauth.ts): the same scheme again, issued by oauth.ts to a
+ *    program the user connected. It expires, and only POST /api/mcp opens it
+ *    (openGrant): on every other route it is no credential at all;
  *  - a share link (LINK_HEADER): opens one board, as a guest (access.ts).
  *
  * A session or token of a user who is not 'active' (pending, banned) is
@@ -21,11 +25,12 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Ctx, LinkPrincipal, RouteRequest, UserPrincipal } from './context.ts';
-import { generateKeyPair, linkKey, randomId, seal, sessionKey, sha256, TOKEN_BYTES, tokenKey, unseal } from './crypto.ts';
+import { generateKeyPair, linkKey, oauthKey, randomId, seal, sessionKey, sha256, TOKEN_BYTES, tokenKey, unseal } from './crypto.ts';
 import type { Database, UserRole, UserStatus } from './db.ts';
 import { cookieValues, header, HttpError, isSecure, notFound } from './http.ts';
 import { LINK_HEADER, SESSION_COOKIE } from './protocol.ts';
 import { TOKEN_PREFIX, type TokenScope } from './protocol-mcp.ts';
+import { OAUTH_ACCESS_PREFIX } from './protocol-oauth.ts';
 import type { ShareRole } from './protocol-sharing.ts';
 
 export type { Auth } from './context.ts';
@@ -129,9 +134,44 @@ export class Sessions {
     return principal(row, dek, 'token', scope, tokenHash);
   }
 
+  /**
+   * The user an OAuth access token acts as, or null (unknown, expired, or its
+   * user is not active). For POST /api/mcp only: that endpoint is what such a
+   * token was issued for.
+   */
+  openGrant(secret: string): UserPrincipal | null {
+    const raw = prefixedSecretBytes(OAUTH_ACCESS_PREFIX, secret);
+    if (!raw) return null;
+    const tokenHash = sha256(raw);
+    const row = this.db.oauthAccess(tokenHash);
+    if (!row) return null;
+    const now = this.now();
+    if (row.expires_at <= now) {
+      this.db.deleteOAuthToken(tokenHash);
+      return null;
+    }
+    if (row.status !== 'active') {
+      this.db.deleteOAuthGrant(row.grant_id);
+      return null;
+    }
+    let dek: Buffer;
+    try {
+      dek = unseal(oauthKey('access', raw), row.wrapped_dek, ['oauth-access', row.user_id, row.grant_id]);
+    } catch {
+      return null;
+    }
+    if (now - row.last_used >= LAST_SEEN_EVERY_MS) this.db.setOAuthGrantUsed(row.grant_id, now);
+    this.touch(row, dek);
+    const scope: TokenScope = row.scope === 'write' || row.scope === 'full' ? row.scope : 'read';
+    return { ...principal(row, dek, 'token', scope, tokenHash), grantId: row.grant_id };
+  }
+
   /** Call after waiting for a body: the session or token may have been ended meanwhile. */
   stillValid(auth: UserPrincipal): void {
-    const there = auth.via === 'token' ? this.db.tokenExists(auth.tokenHash) : this.db.session(auth.tokenHash) !== undefined;
+    let there: boolean;
+    if (auth.via === 'session') there = this.db.session(auth.tokenHash) !== undefined;
+    else if (auth.grantId !== undefined) there = this.db.oauthAccessAlive(auth.tokenHash, this.now());
+    else there = this.db.tokenExists(auth.tokenHash);
     if (!there) throw unauthenticated();
   }
 
@@ -185,8 +225,13 @@ function principal(row: Holder, dek: Buffer, via: 'session' | 'token', scope: To
 
 /** The 32 random bytes of a well-formed secret (TOKEN_PREFIX + base64url), else null. */
 export function tokenSecretBytes(secret: string): Buffer | null {
-  if (!secret.startsWith(TOKEN_PREFIX)) return null;
-  const encoded = secret.slice(TOKEN_PREFIX.length);
+  return prefixedSecretBytes(TOKEN_PREFIX, secret);
+}
+
+/** The 32 random bytes of a secret written as `prefix` + base64url, else null. */
+export function prefixedSecretBytes(prefix: string, secret: string): Buffer | null {
+  if (!secret.startsWith(prefix)) return null;
+  const encoded = secret.slice(prefix.length);
   if (!/^[A-Za-z0-9_-]{43}$/.test(encoded)) return null;
   const raw = Buffer.from(encoded, 'base64url');
   return raw.length === TOKEN_BYTES ? raw : null;

@@ -30,8 +30,12 @@
  *
  * TRANSPORT RULES. An Origin header that does not name this host is 403 (DNS
  * rebinding); a request without one (any non-browser client) is fine. A
- * request needs `Authorization: Bearer <access token>` (cookies are never
- * believed here): 401 with `WWW-Authenticate: Bearer` otherwise. Requests are
+ * request needs `Authorization: Bearer <token>` (cookies are never believed
+ * here): an access token the user made (`qwb_...`, tokens.ts), or an OAuth
+ * access token (`qwbat_...`, oauth.ts) of a program the user connected. Without
+ * a valid one the answer is 401 with `WWW-Authenticate: Bearer` naming the
+ * protected resource metadata (`resource_metadata`), from which an OAuth
+ * client finds the authorization server (protocol-oauth.ts). Requests are
  * rate limited per user, bodies are bounded and admitted through the upload
  * budget. Transport refusals carry a JSON-RPC error without an id. Tool
  * failures are isError results, never protocol errors.
@@ -42,8 +46,9 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Ctx, Methods, RouteRequest, UserPrincipal } from './context.ts';
-import { clientAddress, header, HttpError, isSecure, readBody } from './http.ts';
+import { clientAddress, header, HttpError, readBody, requestOrigin } from './http.ts';
 import { SERVER_INSTRUCTIONS, ToolError, TOOLS, type ToolDefinition } from './mcp-tools.ts';
+import { resourceMetadataUrl } from './oauth.ts';
 import { MCP_PROTOCOL_VERSIONS } from './protocol-mcp.ts';
 import { bearerSecret, findUser, stillValid } from './sessions.ts';
 
@@ -145,16 +150,24 @@ function originAllowed(req: IncomingMessage): boolean {
   });
 }
 
-function unauthorized(r: RouteRequest, tokenGiven: boolean): void {
+/**
+ * 401, with the challenge an OAuth client starts from (RFC 9728 section 5.1).
+ * No `scope`: the client then asks for every scope the metadata lists, and the
+ * user chooses on the consent page.
+ */
+function unauthorized(ctx: Ctx, r: RouteRequest, tokenGiven: boolean): void {
   drain(r.req);
-  const challenge = tokenGiven
-    ? 'Bearer realm="QuickWB", error="invalid_token", error_description="The access token is not valid any more."'
-    : 'Bearer realm="QuickWB"';
+  const metadata = resourceMetadataUrl(ctx, r.req);
+  const challenge = [
+    'realm="QuickWB"',
+    ...(tokenGiven ? ['error="invalid_token"', 'error_description="The access token is not valid any more."'] : []),
+    ...(metadata === null ? [] : [`resource_metadata="${metadata}"`]),
+  ];
   send(
     r.res,
     401,
     rpcError(undefined, INVALID_REQUEST, tokenGiven ? 'The access token is not valid any more.' : 'An access token is required: send Authorization: Bearer <token>.'),
-    { 'WWW-Authenticate': challenge },
+    { 'WWW-Authenticate': `Bearer ${challenge.join(', ')}` },
   );
 }
 
@@ -165,11 +178,15 @@ async function post(ctx: Ctx, r: RouteRequest): Promise<void> {
     send(res, 403, rpcError(undefined, INVALID_REQUEST, 'Cross-origin request refused.'));
     return;
   }
-  const given = bearerSecret(req) !== null;
-  const user = given ? findUser(ctx, r) : null;
-  if (!user || user.via !== 'token') return unauthorized(r, given);
-  const token = ctx.db.prepare('SELECT id FROM api_tokens WHERE token_hash = ?').get(user.tokenHash) as { id: string } | undefined;
-  if (!token) return unauthorized(r, true);
+  const secret = bearerSecret(req);
+  const given = secret !== null;
+  // An access token the user made, else an OAuth access token (which only this endpoint opens).
+  const user = given ? (findUser(ctx, r) ?? ctx.sessions.openGrant(secret)) : null;
+  if (!user || user.via !== 'token') return unauthorized(ctx, r, given);
+  // What the undo log and the live room know this caller by: the token, or the OAuth connection (its access tokens come and go).
+  const tokenId =
+    user.grantId ?? (ctx.db.prepare('SELECT id FROM api_tokens WHERE token_hash = ?').get(user.tokenHash) as { id: string } | undefined)?.id;
+  if (tokenId === undefined) return unauthorized(ctx, r, true);
   const wait = ctx.limiter.take(`mcp:${user.userId}`, MCP_RATE.max, MCP_RATE.windowMs);
   if (wait > 0) {
     drain(req);
@@ -203,7 +220,7 @@ async function post(ctx: Ctx, r: RouteRequest): Promise<void> {
     try {
       stillValid(ctx, user);
     } catch {
-      return unauthorized(r, true);
+      return unauthorized(ctx, r, true);
     }
     let message: unknown;
     try {
@@ -212,7 +229,7 @@ async function post(ctx: Ctx, r: RouteRequest): Promise<void> {
       send(res, 400, rpcError(undefined, PARSE_ERROR, 'Parse error: the body is not JSON.'));
       return;
     }
-    const session: Session = { ctx, req, user, tokenId: token.id, signal: gone.signal };
+    const session: Session = { ctx, req, user, tokenId, signal: gone.signal };
     const reply = Array.isArray(message) ? await batch(session, message) : await single(session, message, null);
     send(res, reply.body === null ? 202 : reply.status, reply.body);
   } catch (err) {
@@ -404,17 +421,6 @@ function toolEntry(tool: ToolDefinition, version: string): Json {
   };
 }
 
-/**
- * Where the caller reached this server ("https://board.example.com"), for the
- * links share_board hands out; '' when the request names no usable host. The
- * host is the caller's own claim: it only ever goes back to that caller.
- */
-function originOf(req: IncomingMessage): string {
-  const host = (header(req, 'x-forwarded-host')?.split(',')[0]?.trim() || header(req, 'host') || header(req, ':authority') || '').toLowerCase();
-  if (!/^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/.test(host)) return '';
-  return `${isSecure(req) ? 'https' : 'http'}://${host}`;
-}
-
 async function callTool(s: Session, p: Json, version: string): Promise<{ result: Json } | { error: { code: number; message: string } }> {
   const name = p['name'];
   if (typeof name !== 'string') return { error: { code: INVALID_PARAMS, message: 'Invalid params: name (the tool) is required.' } };
@@ -423,7 +429,7 @@ async function callTool(s: Session, p: Json, version: string): Promise<{ result:
   const args = p['arguments'] ?? {};
   if (!isRecord(args)) return { error: { code: INVALID_PARAMS, message: 'Invalid params: arguments must be an object.' } };
   try {
-    const out = await tool.run({ ctx: s.ctx, user: s.user, tokenId: s.tokenId, signal: s.signal, origin: originOf(s.req), address: clientAddress(s.req) }, args);
+    const out = await tool.run({ ctx: s.ctx, user: s.user, tokenId: s.tokenId, signal: s.signal, origin: requestOrigin(s.req), address: clientAddress(s.req) }, args);
     return {
       result: {
         content: [

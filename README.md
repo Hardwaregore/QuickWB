@@ -68,7 +68,8 @@ your boards.
 - [Organizations](#organizations): a group of people with common boards, access rules and
   [shared API keys](#shared-api-keys) with spending limits
 - [Coding agents](#connecting-a-coding-agent-mcp) such as Claude Code can read and draw on your boards
-  through an access token (Model Context Protocol)
+  through an access token (Model Context Protocol), and Claude's apps can be
+  [connected by signing in](#connecting-claude-as-a-custom-connector-oauth)
 - Works with mouse, pen and touch; adapts to phone screens
 
 ## Running
@@ -123,6 +124,8 @@ relative path) is refused with a message when the server starts, instead of bein
 | `QUICKWB_LATEX_USER` | `nobody` | Whom pdflatex runs as when the server runs as root. LaTeX figures are off when that user does not exist or is root |
 | `QUICKWB_LATEX_SANDBOX` | `auto` | `off` (or `false`, `0`, `no`, `none`) runs pdflatex without the operating-system sandbox (not recommended, see below); anything else means `auto` |
 | `QUICKWB_AI_UPSTREAM` | `https://api.anthropic.com` | Where requests paid for with [shared API keys](#shared-api-keys) are sent (for testing against a stand-in) |
+| `QUICKWB_PUBLIC_URL` | each request's own address | The address people reach the server at, such as `https://board.example.com` (scheme and host, no path). [Signing in from an app](#connecting-claude-as-a-custom-connector-oauth) names the server and its sign-in addresses with it. Set it behind a proxy or tunnel |
+| `QUICKWB_OAUTH_REDIRECTS` | unset | More addresses an app may be sent back to after signing in, comma separated `https://` URLs. Claude's own and addresses on the user's own computer are always allowed |
 
 `QUICKWB_SIGNUP`, `QUICKWB_MAX_ACCOUNTS` and `QUICKWB_QUOTA_MB` are only defaults: once an admin
 saves one of them in the app (Account > Admin > Settings), the saved value wins, also after restarts,
@@ -162,6 +165,10 @@ tokens, and its database layout (schema version 2) is new.
    on a large database.
 3. The oldest account becomes the admin (accounts made before had no roles). This happens only in
    this upgrade, once. Accounts listed in `QUICKWB_ADMINS` become admins as well.
+
+**From schema version 2 to 3** (signing in from an app, OAuth): back up the data directory, then
+start the new version. The upgrade only adds four empty tables; nothing that is stored is read or
+rewritten, and it takes no time. As before, the older version cannot open the upgraded database.
 
 Nothing else changes for anyone: sessions stay signed in, and every board stays private, encrypted
 with its owner's key as before. A board gets a key of its own the first time it is shared, moved into
@@ -685,6 +692,55 @@ through the board's live room, so they appear at once for everyone who has the b
 The endpoint speaks the current MCP revision (2026-07-28) and the earlier ones from 2024-11-05, over
 plain HTTP requests with a JSON reply each; it refuses requests from web pages of other sites.
 
+### Connecting Claude as a custom connector (OAuth)
+
+Claude's apps (web, desktop, phone) cannot send a fixed header. They connect the way the MCP
+authorization specification describes: the app sends you to QuickWB, you sign in there and say what
+it may do, and it gets tokens of its own. QuickWB is its own OAuth 2.1 authorization server for this;
+access tokens made by hand keep working as described above, side by side.
+
+1. The server must be reachable from the internet over **https**, at the root of its host name (not
+   below a path). Behind a proxy or tunnel, set `QUICKWB_PUBLIC_URL` to that address.
+2. In Claude, open the connector settings and add a custom connector. Enter the endpoint,
+   `https://board.example.com/api/mcp`, as its URL. Leave the client ID and client secret empty.
+3. Choose Connect. Claude opens QuickWB's own page: sign in with your QuickWB username and password
+   (or just confirm, in a browser that is already signed in) and choose **Read only**, **Read and
+   write** or **Full access**. You go back to Claude, and the tools above are there.
+
+The connection is listed in Account > Connections under **Connected apps**, with what it may do and
+when it was last used; **Disconnect** ends it at once. It acts as you, with the same limits as an
+access token of that kind.
+
+What happens underneath, for other clients and for debugging:
+
+| Step | Where |
+| --- | --- |
+| A request without a valid token is answered `401` with `WWW-Authenticate: Bearer ... resource_metadata="..."` | `POST /api/mcp` |
+| Protected resource metadata (RFC 9728) | `GET /.well-known/oauth-protected-resource/api/mcp` (also without `/api/mcp`) |
+| Authorization server metadata (RFC 8414) | `GET /.well-known/oauth-authorization-server` |
+| Dynamic client registration (RFC 7591) | `POST /api/oauth/register` |
+| Sign-in and consent page | `GET /api/oauth/authorize` |
+| Code and refresh tokens to access tokens | `POST /api/oauth/token` |
+| Revocation (RFC 7009) | `POST /api/oauth/revoke` |
+
+- **Clients are public:** no client secrets, PKCE with S256 is required, and the `resource`
+  parameter (RFC 8707), when sent, must name this server's endpoint. Client ID Metadata Documents
+  are not supported (the server never fetches an address a stranger names); clients register
+  themselves instead.
+- **Where a code may go:** only to Claude's callback (`https://claude.ai/api/mcp/auth_callback`, and
+  the same on `claude.com`), to addresses listed in `QUICKWB_OAUTH_REDIRECTS`, and to `http://`
+  addresses on the same computer (`localhost`, `127.0.0.1`, `[::1]`, any port), which is how command
+  line tools receive theirs. Anything else cannot register. The page always shows where you will be
+  sent, and always asks, also for an app you connected before.
+- **Lifetimes:** a code works once, for 5 minutes. An access token lasts 1 hour and opens
+  `/api/mcp` only, none of the other routes a hand-made token may use. A refresh token is replaced
+  every time it is used and lasts 90 days from then, so a connection that is used stays; one that
+  goes unused for 90 days ends. A code or a replaced refresh token that shows up a second time ends
+  the whole connection (it may have been copied).
+- **What ends connections:** Disconnect, the app revoking its own token, changing your password,
+  being banned, an admin signing you out everywhere, or deleting the account. Up to 20 per account;
+  the one unused longest makes room for a new one.
+
 ## Security model
 
 **Encrypted at rest** (AES-256-GCM), on the server: board names and contents, files (contents, names
@@ -692,7 +748,9 @@ and types), each person's own view of a shared board, your settings including yo
 organization names, shared API keys and their labels, and the names of access tokens. The keys:
 
 - every user has a random data key, wrapped by a key derived from their password (scrypt) and, for
-  each session and access token, by a key derived from that secret. The server stores no master key;
+  each session, access token and app that signed in (its authorization code, access token and
+  refresh token alike), by a key derived from that secret. The server stores no master key, and of
+  each such secret only a hash;
 - every board made or shared since this version has a board key of its own, wrapped for its owner
   with their data key, for each invited member to their personal public key (X25519), for each share
   link with a key derived from the link's secret, and for its organization with the organization's
@@ -701,12 +759,13 @@ organization names, shared API keys and their labels, and the names of access to
   key, as before.
 
 So a copy of the database alone opens nothing without a password, a live session cookie, an access
-token or a share link.
+token, a token of a connected app or a share link.
 
 **Stored in the clear:** usernames, display names, profile pictures, roles, account status and ban
 reasons, organization membership, roles and policies, who has access to which board and how, record
 ids, sizes, version numbers, timestamps, spending figures and limits, the last four characters of
-shared keys, and the audit log. Profile pictures can be fetched by anyone who knows the account's id,
+shared keys, the audit log, and, of apps that signed in, the name each gave itself, the addresses it
+registered and which account it is connected to. Profile pictures can be fetched by anyone who knows the account's id,
 without signing in.
 
 **What it does not protect against.** This is encryption at rest, not end-to-end: the server receives
@@ -733,6 +792,14 @@ it off.
 **An access token** can do whatever you can do with boards (read, and with a read and write token
 change, every board you can open: your own, the ones shared with you, your organizations'), until it
 is revoked; see [above](#connecting-a-coding-agent-mcp) for what it cannot do. Keep it like a password.
+
+**A connected app** (one that [signed in](#connecting-claude-as-a-custom-connector-oauth)) holds the
+same power as an access token of the kind you chose on the sign-in page, but only through the MCP
+tools, and its tokens expire and renew themselves. Anyone can register an app with the server
+without an account, under any name, so the name on the sign-in page proves nothing; what the server
+does guarantee is where the code goes, which the page shows. Only allow a connection you started
+yourself a moment ago. The sign-in page takes your password on QuickWB's own address and never passes
+it on.
 
 **Public keys are taken on trust.** When you invite someone, their board key copy is sealed to the
 public key the server has for them; you cannot check that key yourself. Someone who can change the
@@ -774,7 +841,8 @@ unknown or malformed data is dropped rather than trusted.
   `protocol-*.ts` are the contracts shared with the browser; `liveops.ts` applies live operations, in
   the server's rooms and in the browser alike. `access.ts` decides who may open a board and with which
   key; `sharing.ts`, `orgs.ts`, `live.ts`, `aipool.ts` (shared keys and the AI proxy), `latex.ts`,
-  `tokens.ts`, `mcp*.ts` and `admin.ts` are the features; `render/` is the drawing process of the MCP
+  `tokens.ts`, `mcp*.ts`, `oauth.ts` (signing an app in to the MCP endpoint; `oauth-page.ts` is its
+  sign-in page) and `admin.ts` are the features; `render/` is the drawing process of the MCP
   tools, which runs the browser's own layout and renderer from `src/` (so the modules it loads must
   stay free of syntax Node cannot strip, such as constructor parameter properties)
 - `tests/` unit tests (Vitest, Node environment)

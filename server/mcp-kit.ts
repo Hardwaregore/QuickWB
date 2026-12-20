@@ -64,7 +64,7 @@ export class ToolError extends Error {}
 export interface ToolContext {
   readonly ctx: Ctx;
   readonly user: UserPrincipal;
-  /** The access token's id (operations come from LIVE_MCP_PEER_PREFIX + this). */
+  /** The access token's id, or the OAuth connection's (operations come from LIVE_MCP_PEER_PREFIX + this). */
   readonly tokenId: string;
   /** Aborted when the client goes away. */
   readonly signal: AbortSignal;
@@ -282,14 +282,20 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 
 export function mayWrite(user: UserPrincipal): void {
   if (user.scope === 'read') {
-    throw new ToolError('This access token can only read. Make a token with write access in QuickWB (Account, Connections) to change boards.');
+    throw new ToolError(
+      user.grantId !== undefined
+        ? 'This connection was allowed to read only. To change boards, the person has to connect it to QuickWB again and choose "Read and write" when asked.'
+        : 'This access token can only read. Make a token with write access in QuickWB (Account, Connections) to change boards.',
+    );
   }
 }
 
 export function mayManage(user: UserPrincipal): void {
   if (user.scope !== 'full') {
     throw new ToolError(
-      'This access token cannot delete or share boards. Only a token made with full access in QuickWB (Account, Connections) can; ask the person whose boards these are.',
+      user.grantId !== undefined
+        ? 'This connection cannot delete or share boards. Only one that was allowed "Full access" can: the person whose boards these are chooses that when connecting it to QuickWB.'
+        : 'This access token cannot delete or share boards. Only a token made with full access in QuickWB (Account, Connections) can; ask the person whose boards these are.',
     );
   }
 }

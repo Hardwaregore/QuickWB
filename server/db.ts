@@ -6,11 +6,16 @@
  * Everything that is user content arrives here already sealed (crypto.ts):
  * settings, board names, board data, asset names, types and bytes, views,
  * organization names, pooled API keys, token names. This module never sees a
- * key. Large blobs are the last columns of their table, so listing, session
+ * key. OAuth (schema v3, oauth.ts) adds four tables: the clients that
+ * registered themselves (their names and redirect addresses are a stranger's
+ * own claims, in the clear), which user connected which client with what
+ * scope, and the hashes of authorization codes and tokens, each with the
+ * user's data key wrapped under a key derived from that secret. Large blobs are the last columns of their table, so listing, session
  * and quota queries do not read through them (SQLite walks a row's overflow
  * pages to reach a later column).
  *
- * Schema v2 is made directly on a fresh database. A v1 database is migrated
+ * The current schema is made directly on a fresh database. A v2 database gets
+ * the OAuth tables at open (v3 changes nothing else). A v1 database is migrated
  * at open in one transaction: the three tables that gain columns are rebuilt
  * (ADD COLUMN could only append them after the large blobs), the new tables
  * are created, every board gets a live epoch, and the oldest account becomes
@@ -41,7 +46,7 @@ import { join } from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 
 export const DB_FILE = 'quickwb.sqlite';
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** `%` is replaced by the table's name (the v1 migration builds `<name>_v2` first). */
 const TABLES: readonly (readonly [string, string])[] = [
@@ -239,7 +244,57 @@ const TABLES: readonly (readonly [string, string])[] = [
   name BLOB NOT NULL
 ) STRICT`,
   ],
+  [
+    'oauth_clients',
+    `CREATE TABLE % (
+  id TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL
+) STRICT`,
+  ],
+  [
+    'oauth_grants',
+    `CREATE TABLE % (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER NOT NULL DEFAULT 0
+) STRICT`,
+  ],
+  [
+    'oauth_codes',
+    `CREATE TABLE % (
+  code_hash BLOB PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  grant_id TEXT,
+  wrapped_dek BLOB NOT NULL
+) STRICT`,
+  ],
+  [
+    'oauth_tokens',
+    `CREATE TABLE % (
+  token_hash BLOB PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  rotated_at INTEGER NOT NULL DEFAULT 0,
+  wrapped_dek BLOB NOT NULL
+) STRICT`,
+  ],
 ];
+
+/** The tables schema v3 added to v2. */
+const V3_TABLES: readonly string[] = ['oauth_clients', 'oauth_grants', 'oauth_codes', 'oauth_tokens'];
 
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -254,6 +309,10 @@ CREATE INDEX IF NOT EXISTS org_keys_org ON org_keys(org_id);
 CREATE INDEX IF NOT EXISTS org_key_grants_user ON org_key_grants(user_id);
 CREATE INDEX IF NOT EXISTS ai_usage_key_user_at ON ai_usage(key_id, user_id, at);
 CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens(user_id);
+CREATE INDEX IF NOT EXISTS oauth_grants_user ON oauth_grants(user_id);
+CREATE INDEX IF NOT EXISTS oauth_grants_client ON oauth_grants(client_id);
+CREATE INDEX IF NOT EXISTS oauth_codes_user ON oauth_codes(user_id);
+CREATE INDEX IF NOT EXISTS oauth_tokens_grant ON oauth_tokens(grant_id);
 -- Only the files a board-key upgrade has not reached: owners' requests ask for them.
 CREATE INDEX IF NOT EXISTS assets_legacy ON assets(board_id) WHERE key_gen = 0;
 `;
@@ -326,6 +385,22 @@ export interface TokenRow {
   readonly needs_keys: number;
   readonly scope: string;
   readonly last_used: number;
+  readonly wrapped_dek: Uint8Array;
+}
+
+/** An OAuth access token with the grant it belongs to and that grant's user. */
+export interface OAuthAccessRow {
+  readonly grant_id: string;
+  readonly expires_at: number;
+  readonly scope: string;
+  /** The grant's. */
+  readonly last_used: number;
+  readonly user_id: string;
+  readonly username: string;
+  readonly role: UserRole;
+  readonly status: UserStatus;
+  readonly last_seen: number;
+  readonly needs_keys: number;
   readonly wrapped_dek: Uint8Array;
 }
 
@@ -441,10 +516,6 @@ export class Database {
     let found = (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     if (found > SCHEMA_VERSION) throw new Error(`${file} was written by a newer version of QuickWB.`);
     if (found === SCHEMA_VERSION) {
-      // A v2 database made before boards.live_acks existed (v2 had not shipped). ADD COLUMN can only append it:
-      // after data, unlike TABLES, which reads the same.
-      const columns = this.db.prepare('PRAGMA table_info(boards)').all() as { name: string }[];
-      if (!columns.some((c) => c.name === 'live_acks')) this.db.exec('ALTER TABLE boards ADD COLUMN live_acks TEXT');
       this.db.exec(INDEXES);
       return;
     }
@@ -453,7 +524,7 @@ export class Database {
     this.transaction(() => {
       if (found === 0) {
         for (const [name] of TABLES) this.db.exec(table(name));
-      } else {
+      } else if (found === 1) {
         for (const [name] of TABLES) {
           const columns = REBUILT[name];
           if (columns !== undefined) {
@@ -468,9 +539,17 @@ export class Database {
         // v1 files keep key_gen 0 (legacy), as the column's default says.
         this.db.exec(`UPDATE boards SET live_epoch = ${NEW_EPOCH}`);
         this.bootstrapOldest();
+      } else {
+        // v2 -> v3: only new tables, so nothing that is stored is read or rewritten.
+        // A v2 database made before boards.live_acks existed: ADD COLUMN can only append it,
+        // after data, unlike TABLES, which reads the same.
+        const columns = this.db.prepare('PRAGMA table_info(boards)').all() as { name: string }[];
+        if (!columns.some((c) => c.name === 'live_acks')) this.db.exec('ALTER TABLE boards ADD COLUMN live_acks TEXT');
+        for (const name of V3_TABLES) this.db.exec(table(name));
       }
       this.db.exec(INDEXES);
-      if (this.db.prepare('PRAGMA foreign_key_check').all().length > 0) {
+      // Only where tables were rebuilt: new, empty tables point nowhere.
+      if (found === 1 && this.db.prepare('PRAGMA foreign_key_check').all().length > 0) {
         throw new Error(`${file} has records that point nowhere; it was not changed.`);
       }
       this.db
@@ -690,13 +769,54 @@ export class Database {
     this.prepare('DELETE FROM api_tokens WHERE token_hash = ?').run(tokenHash);
   }
 
+  /** Every access token of the user, and every program they connected through OAuth. */
   deleteUserTokens(userId: string): void {
     this.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(userId);
+    this.prepare('DELETE FROM oauth_codes WHERE user_id = ?').run(userId);
+    // Its tokens go with a grant (ON DELETE CASCADE).
+    this.prepare('DELETE FROM oauth_grants WHERE user_id = ?').run(userId);
   }
 
-  /** Does the user hold a token that may change boards? (Then their boards count as shared: edits arrive live.) */
+  /**
+   * Does the user hold a token, or an OAuth connection, that may change boards?
+   * (Then their boards count as shared: edits arrive live.)
+   */
   hasWriteToken(userId: string): boolean {
-    return this.prepare("SELECT 1 FROM api_tokens WHERE user_id = ? AND scope IN ('write', 'full')").get(userId) !== undefined;
+    return (
+      this.prepare("SELECT 1 FROM api_tokens WHERE user_id = ? AND scope IN ('write', 'full')").get(userId) !== undefined ||
+      this.prepare("SELECT 1 FROM oauth_grants WHERE user_id = ? AND scope IN ('write', 'full')").get(userId) !== undefined
+    );
+  }
+
+  // ---- OAuth access tokens (issuing, refreshing and revoking: oauth.ts)
+
+  /** The OAuth access token with this hash, with its grant and user; expired ones included. */
+  oauthAccess(tokenHash: Uint8Array): OAuthAccessRow | undefined {
+    return this.prepare(
+      `SELECT t.grant_id, t.expires_at, g.scope, g.last_used, g.user_id, u.username, u.role, u.status, u.last_seen,
+              u.public_key IS NULL AS needs_keys, t.wrapped_dek
+       FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN users u ON u.id = g.user_id
+       WHERE t.token_hash = ? AND t.kind = 'access'`,
+    ).get(tokenHash) as OAuthAccessRow | undefined;
+  }
+
+  oauthAccessAlive(tokenHash: Uint8Array, now: number): boolean {
+    return (
+      this.prepare("SELECT 1 FROM oauth_tokens WHERE token_hash = ? AND kind = 'access' AND expires_at > ?").get(tokenHash, now) !== undefined
+    );
+  }
+
+  deleteOAuthToken(tokenHash: Uint8Array): void {
+    this.prepare('DELETE FROM oauth_tokens WHERE token_hash = ?').run(tokenHash);
+  }
+
+  /** Ends a connection: its tokens go with it (ON DELETE CASCADE). */
+  deleteOAuthGrant(grantId: string): void {
+    this.prepare('DELETE FROM oauth_grants WHERE id = ?').run(grantId);
+  }
+
+  setOAuthGrantUsed(grantId: string, now: number): void {
+    this.prepare('UPDATE oauth_grants SET last_used = ? WHERE id = ?').run(now, grantId);
   }
 
   // ---- boards (callers check access: access.ts)

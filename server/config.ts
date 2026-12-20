@@ -15,6 +15,10 @@
  *   QUICKWB_LATEX_USER    whom pdflatex runs as when the server runs as root
  *                         (default nobody); LaTeX is off when it does not exist
  *   QUICKWB_AI_UPSTREAM   where pooled-key AI requests go (default https://api.anthropic.com)
+ *   QUICKWB_PUBLIC_URL    where the server is reached from outside, for OAuth
+ *                         (https://board.example.com); unset = each request's Host header says
+ *   QUICKWB_OAUTH_REDIRECTS  more redirect addresses an OAuth client may register,
+ *                         comma separated (Claude's and localhost are always allowed)
  */
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +70,35 @@ export function optionsFromEnv(env: Readonly<Record<string, string | undefined>>
   if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.search || parsed.hash) {
     throw new Error(`QUICKWB_AI_UPSTREAM must be an http(s) address, not "${upstream}".`);
   }
+  const publicUrl = env['QUICKWB_PUBLIC_URL']?.trim();
+  let origin: URL | null = null;
+  try {
+    origin = publicUrl ? new URL(publicUrl) : null;
+  } catch {
+    // Reported below.
+  }
+  const bare = origin !== null && origin.pathname === '/' && !origin.search && !origin.hash && !origin.username && !origin.password;
+  if (publicUrl && (!origin || !bare || (origin.protocol !== 'https:' && origin.protocol !== 'http:'))) {
+    throw new Error(`QUICKWB_PUBLIC_URL must be the server's address without a path, such as https://board.example.com, not "${publicUrl}".`);
+  }
+  const oauthRedirects = (env['QUICKWB_OAUTH_REDIRECTS'] ?? '')
+    .split(',')
+    .map((uri) => uri.trim())
+    .filter((uri) => uri !== '');
+  for (const uri of oauthRedirects) {
+    let redirect: URL | null = null;
+    try {
+      redirect = new URL(uri);
+    } catch {
+      // Reported below.
+    }
+    if (!redirect || redirect.protocol !== 'https:' || redirect.hash || uri.includes('#') || redirect.username || redirect.password) {
+      throw new Error(`QUICKWB_OAUTH_REDIRECTS lists "${uri}", which is not an https address (without a fragment).`);
+    }
+  }
   return {
+    ...(origin ? { publicUrl: origin.origin } : {}),
+    ...(oauthRedirects.length > 0 ? { oauthRedirects } : {}),
     dataDir: env['QUICKWB_DATA_DIR'] ? resolve(env['QUICKWB_DATA_DIR']) : resolve(REPO_ROOT, 'data'),
     quotaBytes,
     allowSignup: signup !== 'closed',

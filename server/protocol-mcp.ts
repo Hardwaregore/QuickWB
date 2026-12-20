@@ -32,8 +32,11 @@
  *
  * MCP. POST /api/mcp speaks the Model Context Protocol over Streamable HTTP
  * (JSON-RPC 2.0, one JSON reply per request, no server-initiated stream:
- * GET /api/mcp is 405). It needs a Bearer access token; without one the reply
- * is 401 with `WWW-Authenticate: Bearer`. Tool names are in MCP_TOOLS.
+ * GET /api/mcp is 405). It needs a Bearer token: an access token made as above,
+ * or one a program got by sending the user through OAuth (protocol-oauth.ts;
+ * such a token opens this endpoint only). Without a valid one the reply is 401
+ * with `WWW-Authenticate: Bearer realm="QuickWB", resource_metadata="..."`,
+ * which is where an OAuth client starts. Tool names are in MCP_TOOLS.
  * Coordinates are board (world) units, y down. Reads and changes go through
  * the board's live room (protocol-live.ts), so people watching see them appear
  * and a tool never works from stale data: add_elements becomes 'put',

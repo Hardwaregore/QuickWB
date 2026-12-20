@@ -2,11 +2,14 @@
  * The DOM-free part of the Connections section (connections.ts): the MCP
  * server's address and the setup snippets that carry it, checking a new
  * token's name, how a token's scope and last use are said, what an agent can
- * do (from MCP_TOOLS) in plain words, and the token list's state.
+ * do (from MCP_TOOLS) in plain words, the token list's state, and how an app
+ * that connected by signing in (OAuth) is named and described.
  *
- * Contract: server/protocol-mcp.ts. Tested in tests/connectionsui.test.ts.
+ * Contract: server/protocol-mcp.ts, server/protocol-oauth.ts. Tested in
+ * tests/connectionsui.test.ts.
  */
 import { MAX_TOKENS_PER_USER, MCP_FULL_TOOLS, MCP_READ_TOOLS, MCP_TOKEN_PLACEHOLDER, MCP_TOOLS, TOKEN_NAME_MAX, type AccessToken, type TokenScope } from '../../../server/protocol-mcp';
+import type { OAuthGrant } from '../../../server/protocol-oauth';
 import { calendarDays, formatDay } from '../page/format';
 
 /** What the snippets say where the secret goes when it is not known (after it was shown once): the server's own how-to uses the same. */
@@ -107,6 +110,26 @@ export function lastUsedText(lastUsed: number, now: number, locale?: string): st
 export function createdText(createdAt: number, locale?: string): string {
   const day = formatDay(createdAt, locale);
   return day === '' ? '' : `Made ${day}`;
+}
+
+/** What a connected app is called in its row: its own name for itself, which nobody checked. */
+export function appName(grant: OAuthGrant): string {
+  return grant.clientName.trim() || 'Unnamed app';
+}
+
+/**
+ * The facts under a connected app's name: where it signs in from (the part
+ * the server does know), when it was connected and when it last did anything.
+ */
+export function appFacts(grant: OAuthGrant, now: number, locale?: string): string {
+  const day = formatDay(grant.createdAt, locale);
+  const where = grant.sentTo === 'this computer' ? 'An app on a computer you used' : grant.sentTo === '' ? '' : `Signs in through ${grant.sentTo}`;
+  return [where, day === '' ? '' : `Connected ${day}`, lastUsedText(grant.lastUsed, now, locale)].filter(Boolean).join(' · ');
+}
+
+/** Connected apps in the order the page lists them: newest first. */
+export function sortApps(grants: readonly OAuthGrant[]): OAuthGrant[] {
+  return [...grants].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export type NameCheck = { readonly ok: true; readonly name: string } | { readonly ok: false; readonly reason: string };

@@ -37,6 +37,11 @@ export interface UserPrincipal {
   readonly scope: TokenScope;
   /** SHA-256 of the session cookie's or the access token's secret. */
   readonly tokenHash: Buffer;
+  /**
+   * Set when the token is an OAuth access token (oauth.ts): the connection it
+   * belongs to. Such a principal exists only inside POST /api/mcp.
+   */
+  readonly grantId?: string;
 }
 
 /** Someone with a share link and no account (or whose account cannot open the board). */
@@ -102,6 +107,14 @@ export interface Ctx {
   /** Where the AI proxy sends requests (default https://api.anthropic.com), and how. */
   readonly aiUpstream: string;
   readonly fetch: typeof fetch;
+  /**
+   * Where this server is reached from outside ("https://board.example.com",
+   * QUICKWB_PUBLIC_URL), or null: then each request's own Host says (http.ts
+   * requestOrigin). OAuth names its endpoints and its issuer with it.
+   */
+  readonly publicOrigin: string | null;
+  /** Redirect addresses an OAuth client may register, besides ones on the user's own computer. */
+  readonly oauthRedirects: readonly string[];
   /** Usernames that are always admins (QUICKWB_ADMINS), lower-case. */
   readonly admins: ReadonlySet<string>;
   readonly now: () => number;

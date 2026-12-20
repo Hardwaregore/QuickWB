@@ -1,12 +1,16 @@
 /**
- * Connections: letting a coding agent (Claude Code and the like) make and edit
- * the user's boards through this server's MCP endpoint, signed in with an
- * access token instead of the password (contract: server/protocol-mcp.ts).
+ * Connections: letting an AI app or a coding agent (Claude, Claude Code and
+ * the like) make and edit the user's boards through this server's MCP
+ * endpoint. There are two ways in, and the page shows both: an access token
+ * the user makes here and pastes into the agent (contract:
+ * server/protocol-mcp.ts), and signing in from the app itself, which is what
+ * Claude's custom connectors do (OAuth, contract: server/protocol-oauth.ts).
  *
  * The cards, top to bottom: the access tokens (list, revoke, and "New token",
- * which opens a small form above the list), how to connect (the server's
+ * which opens a small form above the list), the connected apps (those that
+ * signed in: list and disconnect), how to connect each kind (the server's
  * address and ready-to-paste setup with a placeholder for the secret), and
- * what a token allows and does not.
+ * what a connection allows and does not.
  *
  * A new token's secret is shown once, in the card that replaces the form,
  * with the Claude Code command filled in with it (that keeps it in the user's
@@ -19,6 +23,7 @@
  */
 import './connections.css';
 import { TOKEN_NAME_MAX, type AccessToken, type AccessTokenCreated, type TokenScope } from '../../../server/protocol-mcp';
+import type { OAuthGrant } from '../../../server/protocol-oauth';
 import { h } from '../../ui/dom';
 import { icon, type IconName } from '../../ui/icons';
 import { ApiFailure, errorText } from '../api';
@@ -46,6 +51,8 @@ import {
 import {
   SECRET_PLACEHOLDER,
   TOKEN_ENV,
+  appFacts,
+  appName,
   checkTokenName,
   claudeCommand,
   createdText,
@@ -54,6 +61,7 @@ import {
   mcpUrl,
   scopeHint,
   scopeLabel,
+  sortApps,
   suggestName,
   tokenList,
   tokenRoom,
@@ -63,7 +71,7 @@ import {
 } from './connections-model';
 import type { AccountSection } from './index';
 
-/** What a token can never do, whatever its scope (the allow-list in protocol-mcp.ts, in plain words). */
+/** What a token or a connected app can never do, whatever its scope (the allow-list in protocol-mcp.ts, in plain words). */
 const NEVER: readonly string[] = [
   'Change your organizations or who is in them',
   'Change your account, profile or password',
@@ -80,16 +88,16 @@ function group(title: string, iconName: IconName, items: readonly string[], clas
   );
 }
 
-/** What an agent can do with a token, and what it cannot. */
+/** What an agent can do with a token or as a connected app, and what it cannot. */
 function abilitiesCard(): HTMLElement {
   const tools = toolTexts();
   return card(
-    { title: 'What a token allows', description: 'A token reaches your boards and the files on them, nothing else.' },
+    { title: 'What a connection allows', description: 'A token or a connected app reaches your boards and the files on them, nothing else.' },
     h(
       'div',
       { class: 'acct-conn-groups' },
       group(
-        'With any token',
+        'With read only',
         'eye',
         tools.filter((t) => !t.changes).map((t) => t.text),
       ),
@@ -105,8 +113,8 @@ function abilitiesCard(): HTMLElement {
       ),
       group('Never', 'close', NEVER, 'never'),
     ),
-    note('Boards an agent changes are edited live: what it does appears at once in every tab where the board is open, and is saved as it happens. While you have a token that can change boards, all your boards work this way.'),
-    note('Anyone who has one of your tokens can read your boards, change them if it is read and write, and delete or share them if it has full access, until you revoke it. Changing your password revokes every token.'),
+    note('Boards an agent changes are edited live: what it does appears at once in every tab where the board is open, and is saved as it happens. While you have a token or a connected app that can change boards, all your boards work this way.'),
+    note('Anyone who has one of your tokens can read your boards, change them if it is read and write, and delete or share them if it has full access, until you revoke it. Changing your password revokes every token and disconnects every app.'),
   );
 }
 
@@ -150,7 +158,7 @@ function step(text: Node | string, ...children: HTMLElement[]): HTMLLIElement {
 function connectCard(url: string): HTMLElement {
   const blocks = setupBlocks(url, null);
   return card(
-    { title: 'How to connect', description: 'Connect a coding agent to your boards.' },
+    { title: 'Connect a coding agent', description: 'Claude Code and other agents that take a token.' },
     h(
       'ol',
       { class: 'acct-conn-steps' },
@@ -167,6 +175,21 @@ function connectCard(url: string): HTMLElement {
       ),
     ),
     note('Then start a new session of the agent and ask it to draw on a board. A token works until you revoke it.'),
+  );
+}
+
+/** Apps that sign in instead: nothing to copy but the address. */
+function signInCard(url: string): HTMLElement {
+  return card(
+    { title: 'Connect Claude', description: 'Claude’s apps (web, desktop and phone) sign in to QuickWB instead of taking a token.' },
+    h(
+      'ol',
+      { class: 'acct-conn-steps' },
+      step('In Claude, open Settings, then Connectors, and add a custom connector.'),
+      step('Paste this address as the server’s URL. Leave the client ID and secret empty.', copyField({ label: 'Server address', value: url }).el),
+      step('Choose Connect. Claude sends you to QuickWB: sign in and choose what it may do with your boards.'),
+    ),
+    note('It then appears under Connected apps, where you can disconnect it at any time. Other apps that connect to MCP servers through OAuth work the same way.'),
   );
 }
 
@@ -419,13 +442,93 @@ export const connections: AccountSection = {
       secretField.input.focus({ preventScroll: false });
     }
 
+    // ---- apps that signed in (OAuth)
+    let apps: OAuthGrant[] = [];
+    const appsStatus = inlineStatus();
+
+    const appRow = (g: OAuthGrant): HTMLLIElement => {
+      const name = appName(g);
+      const disconnect = button({ label: 'Disconnect', kind: 'quiet-danger', small: true });
+      disconnect.setAttribute('aria-label', `Disconnect ${name}`);
+      disconnect.dataset.app = g.id;
+      disconnect.addEventListener('click', () => void disconnectApp(g, disconnect));
+      return row({
+        leading: icon('plug', 20),
+        title: name,
+        subtitle: appFacts(g, Date.now()),
+        meta: [badge(scopeLabel(g.scope), g.scope === 'full' ? 'danger' : g.scope === 'write' ? 'accent' : 'neutral')],
+        trailing: disconnect,
+      });
+    };
+
+    const renderApps = (): Node[] => {
+      if (apps.length === 0) {
+        return [
+          emptyState({
+            icon: 'plug',
+            title: 'No connected apps',
+            text: 'An app that signs in to QuickWB, such as Claude with a custom connector, appears here once you allow it.',
+          }),
+        ];
+      }
+      return [list({ label: 'Connected apps' }, ...apps.map(appRow))];
+    };
+
+    const appsBody = loader({
+      load: () => ctx.api.connectedApps.list(),
+      failed: ctx.failed,
+      problem: 'Could not load your connected apps.',
+      skeleton: () => skeleton({ rows: 1 }),
+      render: (grants) => {
+        apps = sortApps(grants);
+        return renderApps();
+      },
+    });
+
+    const appsCard = card({ title: 'Connected apps', description: 'Apps you signed in to QuickWB from. The name is what the app calls itself.', actions: [appsStatus.el], flush: true }, appsBody.el);
+    appsCard.classList.add('qwb-apps');
+
+    async function disconnectApp(g: OAuthGrant, btn: HTMLButtonElement): Promise<void> {
+      const name = appName(g);
+      const ok = await ctx.confirm({
+        title: `Disconnect ${name}?`,
+        message: 'It loses access to your boards at once. To use it again, connect it from the app and sign in here.',
+        confirmLabel: 'Disconnect',
+        danger: true,
+      });
+      if (!ok || gone) return;
+      appsStatus.say('');
+      const buttons = Array.from(appsBody.el.querySelectorAll<HTMLButtonElement>('button[data-app]'));
+      const at = buttons.indexOf(btn);
+      const nextId = (buttons[at + 1] ?? buttons[at - 1])?.dataset.app;
+      try {
+        await whileBusy(btn, () => ctx.api.connectedApps.remove(g.id), 'Disconnecting…');
+      } catch (err) {
+        if (ctx.failed(err) || gone) return;
+        if (!(err instanceof ApiFailure && err.status === 404)) {
+          appsStatus.say(`Could not disconnect ${name}. ${errorText(err)}`, 'problem');
+          return;
+        }
+        // Already gone (ended in another tab, by the app itself, or by a password change): the list catches up.
+      }
+      if (gone) return;
+      apps = apps.filter((other) => other.id !== g.id);
+      appsBody.el.replaceChildren(...renderApps());
+      appsStatus.say(`Disconnected ${name}`, 'ok');
+      const next = nextId ? appsBody.el.querySelector<HTMLButtonElement>(`button[data-app="${CSS.escape(nextId)}"]`) : null;
+      next?.focus({ preventScroll: true });
+    }
+
     container.append(
       sectionHeader({
         title: 'Connections',
-        description: 'Let a coding agent such as Claude Code make and edit your boards: diagrams, designs and notes. It signs in with an access token instead of your password.',
+        description:
+          'Let Claude or a coding agent such as Claude Code make and edit your boards: diagrams, designs and notes. It never gets your password: an app signs in here and you choose what it may do, or you give an agent an access token.',
       }),
       slot,
       tokensCard,
+      appsCard,
+      signInCard(url),
       connectCard(url),
       abilitiesCard(),
     );

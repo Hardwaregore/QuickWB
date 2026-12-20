@@ -12,7 +12,8 @@
  *
  * The core routes are here; the feature routes are in api-admin.ts,
  * api-sharing.ts (sharing and organizations), api-ai.ts (pooled keys and
- * LaTeX), api-tokens.ts and api-live.ts, merged into the one object below.
+ * LaTeX), api-tokens.ts, api-oauth.ts (apps connected by signing in) and
+ * api-live.ts, merged into the one object below.
  */
 import {
   AI_TOOLS,
@@ -40,6 +41,7 @@ import { MAX_BOARD_LINKS, MAX_BOARD_MEMBERS, MAX_ORG_MEMBERS, MAX_ORGS_PER_USER 
 import { adminClient, type AdminClient } from './api-admin';
 import { keysClient, latexClient, type KeysClient } from './api-ai';
 import { liveClient, type LiveClient } from './api-live';
+import { connectedAppsClient, type ConnectedAppsClient } from './api-oauth';
 import { orgsClient, sharingClient, type OrgsClient, type SharingClient } from './api-sharing';
 import { tokensClient, type TokensClient } from './api-tokens';
 import {
@@ -66,6 +68,7 @@ export { ApiFailure, type FetchLike } from './api-wire';
 export type { AdminClient } from './api-admin';
 export type { KeysClient } from './api-ai';
 export type { LiveClient, LiveCloseReason, LiveConnection, LiveConnectOptions } from './api-live';
+export type { ConnectedAppsClient } from './api-oauth';
 export type { OrgsClient, SharingClient } from './api-sharing';
 export type { TokensClient } from './api-tokens';
 
@@ -268,6 +271,8 @@ export interface Api {
   readonly orgs: OrgsClient;
   readonly keys: KeysClient;
   readonly tokens: TokensClient;
+  /** Apps connected by signing in (OAuth), as opposed to with a token. */
+  readonly connectedApps: ConnectedAppsClient;
   /** Compiles a TikZ / pgfplots figure (or a whole document): the PDF. */
   latex(source: string): Promise<Blob>;
   readonly live: LiveClient;
@@ -447,6 +452,7 @@ export function createApi(options: { fetch: FetchLike; base: string; linkToken?:
     orgs: orgsClient(wire),
     keys: keysClient(wire),
     tokens: tokensClient(wire),
+    connectedApps: connectedAppsClient(wire),
     latex: latexClient(wire),
     live: liveClient(wire),
     linkToken: options.linkToken || null,
