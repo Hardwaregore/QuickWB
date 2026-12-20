@@ -373,6 +373,7 @@ export function applyOptions(result: SolveResult, options: SolveOptions, offer: 
   const shown: SolveResult = {
     ...result,
     annotations: offer.annotate ? result.annotations : [],
+    edits: offer.annotate ? result.edits : [],
     drawings: result.drawings.filter(keep),
     graphs: options.visuals ? result.graphs : [],
     diagrams: options.visuals ? result.diagrams : [],
@@ -382,6 +383,7 @@ export function applyOptions(result: SolveResult, options: SolveOptions, offer: 
   const replied =
     shown.answer !== '' ||
     shown.annotations.length > 0 ||
+    shown.edits.length > 0 ||
     shown.drawings.length > 0 ||
     shown.graphs.length > 0 ||
     shown.diagrams.length > 0 ||
@@ -397,12 +399,18 @@ export function applyOptions(result: SolveResult, options: SolveOptions, offer: 
 export function toCapturePixels(result: SolveResult, capture: SolveCapture, model: string): SolveResult {
   const sent = { width: capture.width, height: capture.height };
   if (!(sent.width > 0 && sent.height > 0) || capture.imageBase64 === '') {
-    return { ...result, annotations: [], drawings: result.drawings.filter((d) => d.frame !== 'picture') };
+    return { ...result, annotations: [], edits: [], drawings: result.drawings.filter((d) => d.frame !== 'picture') };
   }
   const seen = modelImageSize(sent.width, sent.height, model);
   const map = (x: number, y: number) => toSentPixels({ x, y }, seen, sent);
   return {
     ...result,
+    edits: result.edits.map((e) => {
+      const p = map(e.left, e.top);
+      const q = map(e.right, e.bottom);
+      // A move is a distance, not a position: scaled, never clamped into the picture.
+      return { ...e, left: p.x, top: p.y, right: q.x, bottom: q.y, dx: (e.dx * sent.width) / seen.width, dy: (e.dy * sent.height) / seen.height };
+    }),
     annotations: result.annotations.map((a) => {
       const p = map(a.left, a.top);
       const q = map(a.right, a.bottom);

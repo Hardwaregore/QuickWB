@@ -52,6 +52,14 @@ export const ANNOTATE_PROMPT = `Writing on the picture. The board can write your
 - "drawings" with frame "picture" mark up the picture: an ellipse around a mistake, a line under the key quantity, an arrow from a remark to what it is about, a highlighter stroke over a line that matters. Mark only what helps the reader, a few marks at most, never over the whole picture. Use red for mistakes and blue or green otherwise; for the highlighter "ink" is the usual yellow.`;
 
 /** Offered when the answer column may hold a freehand sketch (visuals on). */
+/** Added with ANNOTATE_PROMPT: how to change what is already on the board. */
+export const EDIT_PROMPT = `Changing the board. You can also change and remove what is already on the board, with "edits". Use them only when the user asks for something on the board to be changed, moved, recoloured, fixed in place, replaced, tidied or removed; for every other request "edits" is []. Change only what the request covers, and never remove the question to make room for your answer.
+- The user turn lists the typed and drawn elements in the picture, each with a handle ("e1", "e2", …), what it is, its box on the picture and its text. To change one of them, give its handle in "element" and 0 for the box.
+- Handwriting (pen strokes) is not listed. Reach it with "element": "" and a box (left, top, right, bottom) drawn closely around exactly the strokes you mean: everything whose middle lies in the box is affected, so keep the box clear of neighbouring writing, and use one edit per word, line or mark rather than one large box.
+- "delete" removes the target. "update" changes it: "text" is the complete new text (typed elements only; "" keeps the text), "color" a new colour ("keep" keeps it), and "dx" / "dy" move it by that many pixels of the picture (0, 0 keeps it in place).
+- To replace handwriting, delete it by its box and write the new content in the same place with a drawing of kind "text" on the picture.
+- A reply that only changes the board has "steps": [] and "answer": "": the change itself is the answer. Do not describe it in an annotation.`;
+
 export const SKETCH_PROMPT = `"drawings" with frame "figure" are a quick sketch shown with the answer, in a box ${FIGURE_BOX.width} wide and ${FIGURE_BOX.height} high (x to the right, y down). Prefer "diagrams" for neat labelled diagrams and "graphs" for plots; use a sketch only for something they cannot draw, such as a curved freehand outline.`;
 
 /** How the points of a drawing are given (whenever drawings are offered). */
@@ -83,7 +91,7 @@ export function replyFormatPrompt(schema: unknown): string {
  */
 export function buildSystemPrompt(options: SolveOptions = DEFAULT_SOLVE_OPTIONS, offer: SolveOffer = { annotate: false, figures: false }): string {
   const extra: string[] = [];
-  if (offer.annotate) extra.push(ANNOTATE_PROMPT);
+  if (offer.annotate) extra.push(ANNOTATE_PROMPT, EDIT_PROMPT);
   if (options.visuals) extra.push(SKETCH_PROMPT);
   if (offer.annotate || options.visuals) extra.push(DRAWING_POINTS_PROMPT);
   if (offer.figures && options.visuals) extra.push(FIGURES_PROMPT);
@@ -123,6 +131,24 @@ const QUESTION_ALONE = 'I have not highlighted anything on the board; there is n
 const TYPED_TEXT_HEADING = 'Typed text in the area, exactly as entered:';
 const TYPED_TEXT_OMITTED = '(more typed text omitted)';
 
+const EDITABLE_HEADING = 'Elements in the picture that "edits" can name (handle, what it is, its box as left, top, right, bottom, then its text):';
+
+/**
+ * One line per element the model may name in an edit, e.g. `e2 text [40, 112, 310, 150] "x^2 = 9"`,
+ * with its box in pixels of the picture as the model sees it. A text is put on
+ * one line and cut at 120 characters.
+ */
+function editableLines(capture: SolveCapture, seen: { width: number; height: number }): string[] {
+  const kx = seen.width / capture.width;
+  const ky = seen.height / capture.height;
+  return (capture.editable ?? []).map((e) => {
+    const box = [e.left * kx, e.top * ky, e.right * kx, e.bottom * ky].map((v) => Math.round(v)).join(', ');
+    const flat = e.text.replace(/\s+/g, ' ').trim();
+    const shown = flat.length > 120 ? `${flat.slice(0, 120).replace(/\p{Cs}$/u, '')}…` : flat;
+    return shown === '' ? `${e.ref} ${e.kind} [${box}]` : `${e.ref} ${e.kind} [${box}] ${JSON.stringify(shown)}`;
+  });
+}
+
 /**
  * The user turn: the image first, then one text block.
  * With typed text it reads
@@ -136,7 +162,8 @@ const TYPED_TEXT_OMITTED = '(more typed text omitted)';
  * A typed question replaces "Solve it." with "My question about it:" and the
  * question; without a picture (imageBase64 '') the turn is that question alone.
  * When the picture may be written on (`picture.annotate`), a last paragraph gives
- * its size as `picture.model` sees it ("The picture is W × H pixels. …").
+ * its size as `picture.model` sees it ("The picture is W × H pixels. …"), followed
+ * by the list of the elements an edit can name (`capture.editable`), when there are any.
  */
 export function buildUserContent(capture: SolveCapture, picture: PictureNote = { annotate: false, model: '' }): SolveContentBlock[] {
   const question = (capture.question ?? '').trim().slice(0, QUESTION_MAX_CHARS).replace(/\p{Cs}$/u, '');
@@ -167,6 +194,8 @@ export function buildUserContent(capture: SolveCapture, picture: PictureNote = {
     // The size the model sees it at (vision.ts): its positions are pixels of that image.
     const seen = modelImageSize(capture.width, capture.height, picture.model);
     text += `\n\nThe picture is ${seen.width} × ${seen.height} pixels. Give positions on it in those pixels, from its top-left corner.`;
+    const listed = editableLines(capture, seen);
+    if (listed.length > 0) text += `\n\n${EDITABLE_HEADING}\n${listed.join('\n')}`;
   }
   return [
     // A stray "data:image/png;base64," prefix would make the API reject the whole request.

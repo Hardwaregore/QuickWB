@@ -4,7 +4,9 @@
  *
  * On open: if the pointer is over an (unlocked) element that is not
  * selected, select it (hitTestAll with 6 px / z tolerance); over empty board,
- * clear the selection. Over a LOCKED element (and no unlocked one), nothing
+ * clear the selection -- unless the pointer is inside the frame drawn around
+ * the selection (between the strokes of selected handwriting, say), where the
+ * click is about the selection and keeps it. Over a LOCKED element (and no unlocked one), nothing
  * is selected and the menu offers "Unlock" first, then Paste / Select all.
  * Items with a selection: Cut, Copy, Paste, Duplicate, Lock, Bring to front,
  * Bring forward, Send backward, Send to back, Select all, Delete. Always:
@@ -32,6 +34,9 @@
 import type { App } from '../app';
 import { screenToWorld } from '../core/camera';
 import { hitTestAll } from '../core/elements';
+import { rotatePoint } from '../core/geometry';
+import { selectionFrame } from '../core/handles';
+import type { Point } from '../core/types';
 import { exportAnnotatedPdf, pdfPageAt, selectedPdfAsset } from '../pdf/export';
 import { HANDWRITING_LABEL, isPenStroke } from '../solve/handwriting';
 import { openMenu, type MenuEntry, type MenuHandle } from './widgets';
@@ -51,6 +56,14 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     app.tools.cancelGesture();
   };
 
+  /** Whether a world point lies in the frame drawn around the selection (its own box turned with it for one element, the box around them for several). */
+  const inSelectionFrame = (world: Point, pad: number): boolean => {
+    const frame = selectionFrame(store.selectedElements());
+    if (!frame) return false;
+    const p = rotatePoint(world, { x: frame.cx, y: frame.cy }, -frame.rotation);
+    return Math.abs(p.x - frame.cx) <= frame.w / 2 + pad && Math.abs(p.y - frame.cy) <= frame.h / 2 + pad;
+  };
+
   const open = (clientX: number, clientY: number): void => {
     handle?.close(false);
     if (store.mode === 'export' || store.editingId !== null) return;
@@ -64,6 +77,8 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     const lockedHit = !hit && finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z, { includeLocked: true }) : null;
     // Pages are often locked to draw on them, or covered in drawings: look past both.
     const pageUnder = finite ? pdfPageAt(store.elements, world, HIT_TOLERANCE_PX / z) : null;
+    // Inside the selection's frame but on none of its elements (between pen strokes): still about the selection.
+    const kept = !hit && finite && inSelectionFrame(world, HIT_TOLERANCE_PX / z);
     const exportEntry = (assetId: string): MenuEntry => ({
       label: 'Export annotated PDF',
       icon: 'export',
@@ -71,7 +86,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     });
     if (store.readOnly) {
       if (hit && !store.selection.has(hit.id)) store.setSelection([hit.id]);
-      else if (!hit && store.selection.size > 0) store.setSelection([]);
+      else if (!hit && !kept && store.selection.size > 0) store.setSelection([]);
       const pdf = pageUnder?.assetId ?? selectedPdfAsset(store);
       const viewing: MenuEntry[] = [];
       if (store.selection.size > 0) viewing.push({ label: 'Copy', icon: 'copy', keys: 'Mod+C', onSelect: actions.copy });
@@ -81,7 +96,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
       show(clientX, clientY, viewing);
       return;
     }
-    if (lockedHit?.locked) {
+    if (lockedHit?.locked && !kept) {
       if (store.selection.size > 0) store.setSelection([]);
       const id = lockedHit.id;
       show(clientX, clientY, [
@@ -98,7 +113,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
         if (store.tool !== 'select') actions.setTool('select');
         store.setSelection([hit.id]);
       }
-    } else if (store.selection.size > 0) {
+    } else if (!kept && store.selection.size > 0) {
       store.setSelection([]);
     }
 

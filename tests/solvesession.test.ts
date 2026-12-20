@@ -22,6 +22,7 @@ const RESULT: SolveResult = {
   steps: [{ title: '', text: '', math: '2x = 8 \\\\ x = 4' }],
   answer: 'x = 4',
   annotations: [],
+  edits: [],
   drawings: [],
   graphs: [],
   diagrams: [],

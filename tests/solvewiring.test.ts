@@ -70,7 +70,7 @@ const CAPTURE: SolveCapture = {
   worldRect: { x: -4, y: -4, w: 208, h: 108 },
 };
 const REGION: Rect = { x: 0, y: 0, w: 200, h: 100 };
-const ANSWER_JSON = JSON.stringify({ problem: '2 + 2', steps: [], answer: '4', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [] });
+const ANSWER_JSON = JSON.stringify({ problem: '2 + 2', steps: [], answer: '4', annotations: [], edits: [], drawings: [], graphs: [], diagrams: [], figures: [] });
 
 function pool(patch: Partial<PoolStatus> = {}): PoolStatus {
   return {

@@ -2858,7 +2858,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   const schema = promptSchema(body);
   assert.equal(schema.type, 'object');
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams']);
+  assert.deepEqual(schema.required, ['problem', 'steps', 'answer', 'annotations', 'edits', 'drawings', 'graphs', 'diagrams']);
   assert.deepEqual(Object.keys(schema.properties), schema.required);
   assert.deepEqual(body.thinking, { type: 'adaptive', display: 'summarized' }, 'adaptive thinking, summarized for the side panel');
   for (const absent of ['temperature', 'top_p', 'top_k', 'tools', 'tool_choice']) {
@@ -4349,6 +4349,99 @@ test('solve grades like a marked paper: a green check or a red cross right after
   // One undo step takes all of it away.
   await key(page, 'ControlOrMeta+z');
   await waitCount(page, items.length);
+});
+
+test('a right-click between the strokes of selected handwriting keeps the selection; outside its frame it clears it', async ({ page }) => {
+  await useTool(page, 'p', 'pen');
+  await drag(page, 420, 340, 480, 400);
+  await drag(page, 620, 340, 680, 400);
+  await waitCount(page, 2);
+  await useTool(page, 'v', 'select');
+  await drag(page, 380, 300, 720, 440);
+  assert.equal((await selection(page)).length, 2);
+  // Between the two strokes: on neither of them, but inside the frame drawn around both.
+  await page.mouse.click(550, 370, { button: 'right' });
+  const cm = page.getByRole('menu');
+  await cm.waitFor();
+  assert.equal((await selection(page)).length, 2, 'the selection is kept');
+  assert.equal(await cm.getByRole('menuitem', { name: /Copy/ }).count(), 1, 'the menu is about the selection');
+  assert.equal(await cm.getByRole('menuitem', { name: /Turn handwriting into LaTeX/ }).count(), 1);
+  await key(page, 'Escape');
+  await cm.waitFor({ state: 'detached' });
+  assert.equal((await selection(page)).length, 2, 'closing the menu leaves it alone');
+  // Outside the frame, on empty board: the selection goes.
+  await page.mouse.click(900, 600, { button: 'right' });
+  await page.getByRole('menu').waitFor();
+  assert.equal((await selection(page)).length, 0);
+  assert.equal(await page.getByRole('menu').getByRole('menuitem', { name: /Copy/ }).count(), 0);
+});
+
+test('solve changes and removes what is on the board when asked: a typed line by its handle, handwriting by its box; one undo step', async ({ page }) => {
+  let ink = null;
+  let area = null;
+  const api = await mockClaude(page, (body) => {
+    const content = body.messages[0].content;
+    const { width: W, height: H } = pngSize(Buffer.from(content.find((c) => c.type === 'image').source.data, 'base64'));
+    const told = content.find((c) => c.type === 'text').text;
+    const handleOf = (text) => told.split('\n').find((line) => line.endsWith(JSON.stringify(text))).split(' ')[0];
+    return {
+      result: {
+        problem: '',
+        steps: [],
+        answer: '',
+        annotations: [],
+        edits: [
+          { action: 'update', element: handleOf('2 + 2 = 5'), left: 0, top: 0, right: 0, bottom: 0, text: '2 + 2 = 4', color: 'green', dx: 0, dy: 0 },
+          { action: 'delete', element: handleOf('scratch'), left: 0, top: 0, right: 0, bottom: 0, text: '', color: 'keep', dx: 0, dy: 0 },
+          // Handwriting has no handle: a box around it, in pixels of the picture.
+          {
+            action: 'delete',
+            element: '',
+            left: ((ink.x - area.x) / area.w) * W - 6,
+            top: ((ink.y - area.y) / area.h) * H - 6,
+            right: ((ink.x + ink.w - area.x) / area.w) * W + 6,
+            bottom: ((ink.y + ink.h - area.y) / area.h) * H + 6,
+            text: '',
+            color: 'keep',
+            dx: 0,
+            dy: 0,
+          },
+        ],
+        drawings: [],
+        graphs: [],
+        diagrams: [],
+      },
+    };
+  });
+  await giveKey(page);
+  const sum = await typeText(page, 420, 260, '2 + 2 = 5');
+  const scratch = await typeText(page, 420, 330, 'scratch');
+  await useTool(page, 'p', 'pen');
+  await drag(page, 640, 280, 700, 320);
+  await waitCount(page, 3);
+  const pen = (await els(page)).at(-1);
+  ink = await boundsOf(page, [pen.id]);
+  area = await solveOver(page, [sum.id, scratch.id, pen.id], 40);
+  await toast(page, 'Changed 1 element and removed 2 elements.');
+  await waitSolveIdle(page);
+
+  const { system, messages } = api.requests[0].body;
+  assert.match(JSON.stringify(system), /Changing the board/, 'the model is told it may change the board');
+  const told = messages[0].content.find((c) => c.type === 'text').text;
+  assert.match(told, /Elements in the picture that "edits" can name/);
+  assert.match(told, /e\d+ text \[\d+, \d+, \d+, \d+\] "scratch"/, told);
+  assert.ok(!/pen stroke/.test(told), 'handwriting is not listed');
+
+  const after = await els(page);
+  assert.deepEqual(after.map((e) => e.id), [sum.id], 'the scratch line and the stroke are gone, and nothing was added');
+  assert.equal(after[0].text, '2 + 2 = 4');
+  assert.equal(after[0].style.stroke, '#2f9e44');
+  // All of it is one undo step.
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 3);
+  const back = await els(page);
+  assert.equal(back.find((e) => e.id === sum.id).text, '2 + 2 = 5');
+  assert.equal(back.find((e) => e.id === sum.id).style.stroke, sum.style.stroke);
 });
 
 test('handwriting to LaTeX: pen strokes are read by the (mocked) model and replaced by one formula; undo brings the strokes back', async ({ page }) => {

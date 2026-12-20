@@ -42,6 +42,7 @@ const ANSWER = {
   steps: [{ title: 'Subtract 3', text: '', math: '2x = 8' }, { title: 'Halve', text: '', math: 'x = 4' }],
   answer: 'x = 4',
   annotations: [],
+  edits: [],
   drawings: [],
   graphs: [],
   diagrams: [],

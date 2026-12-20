@@ -562,11 +562,17 @@ explanation and its maths aligned), and the answer in a box, plus where they hel
 - **grading marks**: asked to grade or check work, Solve marks it like a paper: a green check mark or a
   red cross right after each item, all the same size and on the same side, in one line per column.
   A cross's correction is written after it in red; the answer box says how it went overall.
+- **changing the board**: asked to change, move, recolour, fix or remove something ("delete the wrong
+  lines", "make the title red", "correct the sum in place"), Solve edits what is already there instead
+  of only adding to it. Typed text, shapes, notes, lines and images are named to the model one by one;
+  handwriting is reached by the area it covers. Locked elements are never touched, and nothing is
+  changed unless you ask. It needs "Write and draw on the board".
 
 When you ask Solve to make something rather than to work something out ("draw a pie chart of these
 shares"), the reply is the drawing alone, without steps or an answer box.
 
-All of it is ordinary board elements, and one undo removes the whole answer.
+All of it is ordinary board elements, and one undo removes the whole answer, and puts back anything
+Solve changed or removed.
 
 **Setup.** Solve uses the Claude API, with your own key or an organization's
 [shared key](#shared-api-keys). For your own, create one in the

@@ -244,6 +244,51 @@ export interface SolveResult {
   readonly diagrams: readonly SolveDiagram[];
   /** LaTeX figures (only when the figures feature is on). */
   readonly figures: readonly SolveFigure[];
+  /** Changes to what is already on the board (only when writing on the board is on, and only when asked for). */
+  readonly edits: readonly SolveEdit[];
+}
+
+/** What an edit does to elements that are already on the board. */
+export type SolveEditAction = 'delete' | 'update';
+export const EDIT_ACTIONS: readonly SolveEditAction[] = ['delete', 'update'];
+/** What the model may answer for an update's colour: a colour, or "keep". */
+export const EDIT_COLORS: readonly string[] = [...SOLVE_COLORS, 'keep'];
+
+/**
+ * One change to what is on the board. Its target is one listed element (by its
+ * handle, "e3": SolveEditable.ref) or, with `element` '', everything whose
+ * middle lies in the box (how handwriting is reached: pen strokes are not
+ * listed). 'delete' removes the target; 'update' gives it a new text, a new
+ * colour and / or moves it. Positions are pixels of the picture, as for annotations.
+ */
+export interface SolveEdit {
+  readonly action: SolveEditAction;
+  readonly element: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** update: the new text ('' keeps it). */
+  readonly text: string;
+  /** update: the new colour ('keep' leaves it as it is). */
+  readonly color: SolveColor | 'keep';
+  /** update: moved right / down by this many pixels of the picture (negative: left / up). */
+  readonly dx: number;
+  readonly dy: number;
+}
+
+/** An element of the question the model may name in an edit: what it is, where it is on the picture (pixels of the image as sent), and its text. */
+export interface SolveEditable {
+  /** "e1", "e2", … in reading order. */
+  readonly ref: string;
+  /** In words: "text", "sticky note", "rectangle", "arrow", "image", … */
+  readonly kind: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** Its text or label as entered; '' for none. */
+  readonly text: string;
 }
 
 /** Hard caps applied by schema.ts (the model is told about them in the prompt). */
@@ -262,6 +307,11 @@ export const SOLVE_LIMITS = {
   stepMathChars: 1500,
   annotations: 24,
   annotationChars: 400,
+  edits: 40,
+  editTextChars: 2000,
+  /** Elements listed for editing in one request (session.ts). */
+  editables: 60,
+  editableTextChars: 300,
   drawings: 60,
   pointsPerDrawing: 256,
   drawingTextChars: 300,
@@ -296,6 +346,13 @@ export interface SolveCapture {
    * rounded pixel size really covers. Absent without a picture.
    */
   readonly worldRect?: Rect;
+  /**
+   * The elements in the area that the model may change or delete by name
+   * (edits.ts editablesOf): typed text, shapes, notes, lines, images. Pen
+   * strokes are not listed (they are reached by their box). Absent or [] when
+   * nothing may be changed.
+   */
+  readonly editable?: readonly SolveEditable[];
 }
 
 export interface SolveModel {

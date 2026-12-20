@@ -49,7 +49,7 @@ const ZOOMS = [1, 1e-9, 1e9];
 const ORIGIN: Point = { x: 0, y: 0 };
 
 function result(extra: Partial<SolveResult> = {}): SolveResult {
-  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], ...extra };
+  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], edits: [], ...extra };
 }
 function curve(kind: CurveKind, expr: string, extra: Partial<SolveCurve> = {}): SolveCurve {
   return { kind, expr, expr2: '', tMin: 0, tMax: 0, label: '', color: 'blue', dashed: false, ...extra };

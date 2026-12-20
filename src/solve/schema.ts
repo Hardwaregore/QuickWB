@@ -32,6 +32,8 @@ import {
   DRAWING_FRAMES,
   DRAWING_KINDS,
   DRAWING_SIZES,
+  EDIT_ACTIONS,
+  EDIT_COLORS,
   FIGURE_BOX,
   SOLVE_COLORS,
   SOLVE_LIMITS,
@@ -43,6 +45,7 @@ import {
   type SolveCurve,
   type SolveDiagram,
   type SolveDrawing,
+  type SolveEdit,
   type SolveFigure,
   type SolveGraph,
   type SolveOffer,
@@ -144,6 +147,23 @@ const step = object('One numbered step of the worked solution (numbers are added
   ),
 });
 
+const edit = object('One change to something that is already on the board. Only when the user asks for it.', {
+  action: {
+    type: 'string',
+    enum: [...EDIT_ACTIONS],
+    description: '"delete": remove the target from the board. "update": give it the new text and / or colour below, and / or move it.',
+  },
+  element: str('The handle of one listed element, e.g. "e3". "" to target by the box instead: everything whose middle lies in it (the way to reach handwriting, which is not listed).'),
+  left: num('With element "": left edge of the box, in pixels of the picture. Otherwise 0.'),
+  top: num('With element "": top edge of the box. Otherwise 0.'),
+  right: num('With element "": right edge of the box. Otherwise 0.'),
+  bottom: num('With element "": bottom edge of the box. Otherwise 0.'),
+  text: str('For "update": the complete new text of the element, in the form its current text has (inline maths between $…$); "" to keep its text. Always "" for "delete".'),
+  color: { type: 'string', enum: [...EDIT_COLORS], description: 'For "update": the new colour; "keep" to leave it as it is.' },
+  dx: num('For "update": move the target right by this many pixels of the picture (negative: left); 0 to leave it in place.'),
+  dy: num('For "update": move it down by this many pixels (negative: up); 0 to leave it in place.'),
+});
+
 const annotation = object('A short text written on the board beside the part of the picture it belongs to.', {
   kind: {
     type: 'string',
@@ -226,6 +246,9 @@ export function buildSolveSchema(offer: SolveOffer, visuals = true) {
     answer: str('The final answer, short, e.g. "$x = 4$" or "$v \\approx 14.0$ m/s"; "" when there is no single answer (for example a pure "graph this").'),
     ...(offer.annotate
       ? { annotations: { type: 'array', description: `Texts written beside parts of the picture (at most ${SOLVE_LIMITS.annotations}); [] for none.`, items: annotation } }
+      : {}),
+    ...(offer.annotate
+      ? { edits: { type: 'array', description: `Changes to what is already on the board (at most ${SOLVE_LIMITS.edits}); [] unless the user asks for something on the board to be changed, moved or removed.`, items: edit } }
       : {}),
     ...(frames.length > 0
       ? { drawings: { type: 'array', description: `Marks drawn with the board's tools (at most ${SOLVE_LIMITS.drawings}); [] for none.`, items: drawingSchema(frames) } }
@@ -609,8 +632,40 @@ function sanitizeFigure(o: Json): SolveFigure | null {
   return tikz === '' ? null : { title: text(own(o, 'title'), SOLVE_LIMITS.figureTitleChars), tikz };
 }
 
+/** A distance in picture pixels that may point either way. */
+function offset(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : 0;
+  return Number.isFinite(n) ? Math.max(-MAX_PIXEL, Math.min(MAX_PIXEL, n)) : 0;
+}
+
+/**
+ * One edit: an unknown action drops it; a handle is kept as written (edits.ts
+ * decides whether it names anything); the box is put in order; "keep" (or
+ * anything that is not a colour) keeps the colour. An update that changes
+ * nothing, and an edit with neither a handle nor a box, is dropped.
+ */
+function sanitizeEdit(o: Json): SolveEdit | null {
+  const action = oneOf(own(o, 'action'), EDIT_ACTIONS);
+  if (!action) return null;
+  const named = own(o, 'element');
+  const element = typeof named === 'string' && /^[A-Za-z]\w{0,15}$/.test(named.trim()) ? named.trim() : '';
+  const x1 = pixel(own(o, 'left'));
+  const x2 = pixel(own(o, 'right'));
+  const y1 = pixel(own(o, 'top'));
+  const y2 = pixel(own(o, 'bottom'));
+  const box = { left: Math.min(x1, x2), top: Math.min(y1, y2), right: Math.max(x1, x2), bottom: Math.max(y1, y2) };
+  if (element === '' && !(box.right > box.left && box.bottom > box.top)) return null;
+  if (action === 'delete') return { action, element, ...box, text: '', color: 'keep', dx: 0, dy: 0 };
+  const text = mathText(own(o, 'text'), SOLVE_LIMITS.editTextChars, true);
+  const color = oneOf(own(o, 'color'), SOLVE_COLORS) ?? 'keep';
+  const dx = offset(own(o, 'dx'));
+  const dy = offset(own(o, 'dy'));
+  if (text === '' && color === 'keep' && dx === 0 && dy === 0) return null;
+  return { action, element, ...box, text, color, dx, dy };
+}
+
 function emptyResult(): SolveResult {
-  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [] };
+  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], edits: [] };
 }
 
 /**
@@ -683,6 +738,7 @@ export function sanitizeSolveResult(value: unknown): SolveResult {
       graphs: list(own(value, 'graphs'), SOLVE_LIMITS.graphs, sanitizeGraph),
       diagrams: list(own(value, 'diagrams'), SOLVE_LIMITS.diagrams, sanitizeDiagram),
       figures: list(own(value, 'figures'), SOLVE_LIMITS.figures, sanitizeFigure),
+      edits: list(own(value, 'edits'), SOLVE_LIMITS.edits, sanitizeEdit),
     };
   } catch {
     // Only reachable with exotic input (a throwing getter or proxy), never with JSON.parse output.
@@ -692,12 +748,13 @@ export function sanitizeSolveResult(value: unknown): SolveResult {
 
 export const EMPTY_SOLVE_RESULT: SolveResult = emptyResult();
 
-/** True when there is nothing to put on the board (whatever the restated problem says). */
+/** True when there is nothing to put on the board and nothing to change on it (whatever the restated problem says). */
 export function isEmptyResult(result: SolveResult): boolean {
   return (
     result.answer === '' &&
     result.steps.length === 0 &&
     result.annotations.length === 0 &&
+    result.edits.length === 0 &&
     result.drawings.length === 0 &&
     result.graphs.length === 0 &&
     result.diagrams.length === 0 &&

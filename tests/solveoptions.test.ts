@@ -33,6 +33,7 @@ const RESULT: SolveResult = {
   steps: [{ title: '', text: 'because', math: '' }],
   answer: 'x = 4',
   annotations: [],
+  edits: [],
   drawings: [],
   graphs: [],
   diagrams: [],

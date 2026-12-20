@@ -45,6 +45,7 @@ function result(extra: Partial<SolveResult> = {}): SolveResult {
     steps: [{ title: 'Subtract 3', text: '', math: '2x = 8' }],
     answer: 'x = 4',
     annotations: [],
+    edits: [],
     drawings: [],
     graphs: [],
     diagrams: [],

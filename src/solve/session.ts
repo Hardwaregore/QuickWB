@@ -117,6 +117,7 @@ import { registerAsker, settleQuestion, takeArmedQuestion } from './question';
 import { keySourceOf, keySourceProblem } from './keysource';
 import { loadSolveSettings } from './settings';
 import { thinkingLog, type ThinkingLog } from './thinking';
+import { afterEdits, applyEdits, editablesOf, NO_EDITS, type EditOutcome } from './edits';
 import type { SolveCapture, SolveFigure, SolveOffer, SolveResult, SolveSettings, SolveStage } from './types';
 import { SOLVE_LIMITS, SolveError, solveOptions } from './types';
 import { solvePicture } from './vision';
@@ -188,6 +189,16 @@ const MSG = {
   offline: 'Could not load the solver. Check your connection and try again.',
   solveOff: SOLVE_OFF_NOTE,
 } as const;
+
+/** What a reply that only changed the board did, for the toast. */
+function changedNote(changes: EditOutcome): string {
+  const parts: string[] = [];
+  const count = (n: number) => `${n} element${n === 1 ? '' : 's'}`;
+  if (changes.updated.length > 0) parts.push(`changed ${count(changes.updated.length)}`);
+  if (changes.removed.length > 0) parts.push(`removed ${count(changes.removed.length)}`);
+  const text = parts.join(' and ');
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
 
 const PROGRESS = {
   reading: 'Reading the board…',
@@ -492,12 +503,18 @@ export class SolveSession {
         ? { imageBase64: '', mediaType: 'image/png', width: 0, height: 0, typedText: [] }
         : await untilAborted(signal, deps.capture(app, seeing));
       if (this.run !== run) return;
-      const capture = question === '' ? seen : { ...seen, question };
       const options = solveOptions(settings);
       const offer: SolveOffer = {
-        annotate: options.annotate && !disabled.includes('annotate') && capture.imageBase64 !== '',
+        annotate: options.annotate && !disabled.includes('annotate') && seen.imageBase64 !== '',
         figures: options.visuals && !disabled.includes('figures') && typeof deps.renderLatex === 'function',
       };
+      // What the model may change or remove by name (edits.ts); only when it may write on the board at all.
+      const picture = offer.annotate ? solvePicture(seen.width, seen.height, seen.worldRect) : null;
+      const targets = editablesOf(store.elements, picture);
+      const capture: SolveCapture =
+        question === '' && targets.listed.length === 0
+          ? seen
+          : { ...seen, ...(question === '' ? {} : { question }), ...(targets.listed.length > 0 ? { editable: targets.listed } : {}) };
 
       let streaming = true;
       const result = await untilAborted(
@@ -538,22 +555,28 @@ export class SolveSession {
       }
 
       const context: SolveLayoutContext = {
-        picture: offer.annotate ? solvePicture(capture.width, capture.height, capture.worldRect) : null,
+        picture,
         figures: figures.compiled.map((f) => f.image),
       };
+      // The changes to the board come first: the answer is laid out around what is left.
+      const changes = applyEdits(result.edits, store.elements, picture, targets);
+      const board = afterEdits(store.elements, changes);
       const block = region
-        ? deps.layout(result, rect, store.elements, zoom, context)
-        : deps.layoutInView(result, visibleArea(store), store.camera.z, store.elements, context);
-      const reveal = this.insert(block, figures.compiled);
-      const answered = block.elements.length > 0;
-      const around = !answered ? rect : region ? unionRects(rect, block.bounds) : block.bounds;
+        ? deps.layout(result, rect, board, zoom, context)
+        : deps.layoutInView(result, visibleArea(store), store.camera.z, board, context);
+      const reveal = this.insert(block, figures.compiled, changes);
+      const edited = changes.updated.length + changes.removed.length;
+      const answered = block.elements.length > 0 || edited > 0;
+      const drawn = block.elements.length > 0;
+      const around = !drawn ? rect : region ? unionRects(rect, block.bounds) : block.bounds;
       if (showThinking) this.thinking.finish(around);
       if (answered) settleQuestion(question);
       // The highlight goes in the same tick as the answer appears.
       this.release(run);
       const notes = block.skipped;
       if (notes.length > 0) app.toast(notes[0] + (notes.length > 1 ? ` (+${notes.length - 1} more)` : ''), 'error');
-      else if (block.elements.length === 0) app.toast(MSG.empty, 'error');
+      else if (!answered) app.toast(MSG.empty, 'error');
+      else if (block.elements.length === 0) app.toast(changedNote(changes));
       else app.toast(figures.dropped > 0 ? `${MSG.solved} ${figureNote(figures.dropped)}` : MSG.solved);
       if (reveal) {
         // The style panel re-renders for the new selection in a microtask; let it
@@ -580,11 +603,22 @@ export class SolveSession {
   /**
    * Step 9. Returns true when the user is waiting for this answer, so it should be brought into view.
    * The figures' PDFs the block shows are stored first (assets are not part of the
-   * history); the elements, picture marks and all, are ONE undo step.
+   * history); the elements, picture marks and all, are ONE undo step, together with
+   * what the model changed or removed on the board (`changes`).
    */
-  private insert(block: SolveBlock, figures: readonly CompiledFigure[] = []): boolean {
+  private insert(block: SolveBlock, figures: readonly CompiledFigure[] = [], changes: EditOutcome = NO_EDITS): boolean {
     const { store } = this.app;
-    if (block.elements.length === 0) return false;
+    const edited = changes.updated.length + changes.removed.length > 0;
+    if (block.elements.length === 0 && !edited) return false;
+    if (edited) {
+      // Transient until the commit below: the changes and the answer undo together.
+      store.updateElements(changes.updated);
+      store.removeElements(changes.removed);
+    }
+    if (block.elements.length === 0) {
+      store.commit();
+      return false;
+    }
     const shown = new Set(block.elements.flatMap((el) => (el.type === 'image' ? [el.assetId] : [])));
     for (const { asset } of figures) if (shown.has(asset.id)) store.assets.put(asset);
     const onBoard = store.mode === 'board';

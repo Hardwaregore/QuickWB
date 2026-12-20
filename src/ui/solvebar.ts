@@ -325,7 +325,7 @@ export function openSolveSettingsDialog(root: HTMLElement, openAccount: () => vo
           { class: 'solve-field', role: 'group', 'aria-label': 'What to show' },
           checkbox('Show work', 'Off: only the answer, graphs and diagrams.', options.showWork, (on) => set({ showWork: on })),
           checkbox('Include graphs and diagrams', 'Off: answers are text only.', options.visuals, (on) => set({ visuals: on })),
-          checkbox('Write and draw on the board', 'Off: answers go beside the question, never onto it.', options.annotate, (on) => set({ annotate: on })),
+          checkbox('Write and draw on the board', 'Solve may write answers onto the question, and change or remove what is there when you ask it to. Off: answers go beside the question, and nothing on the board is touched.', options.annotate, (on) => set({ annotate: on })),
           checkbox('Show thinking', 'A summary of the model’s reasoning, in a side panel.', options.showThinking, (on) => set({ showThinking: on })),
         ),
         h(

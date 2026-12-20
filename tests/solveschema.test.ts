@@ -65,6 +65,10 @@ const full = (over: Json = {}): Json => ({
   graphs: [graph()],
   diagrams: [diagram()],
   figures: [{ title: 'Parabola', tikz: '\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}' }],
+  edits: [
+    { action: 'delete', element: 'e2', left: 0, top: 0, right: 0, bottom: 0, text: '', color: 'keep', dx: 0, dy: 0 },
+    { action: 'update', element: '', left: 10, top: 20, right: 110, bottom: 60, text: '$x = 2$', color: 'green', dx: -8, dy: 4 },
+  ],
   ...over,
 });
 
@@ -597,7 +601,7 @@ describe('sanitizeSolveResult', () => {
       const result = sanitizeSolveResult(parsed);
       expect(({} as Json).polluted).toBeUndefined();
       expect(result.answer).toBe('x = 4');
-      expect(Object.keys(result)).toEqual(['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams', 'figures']);
+      expect(Object.keys(result)).toEqual(['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams', 'figures', 'edits']);
       expect(Object.keys(result.graphs[0])).toEqual(['title', 'xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax', 'xLabel', 'yLabel', 'curves', 'points', 'params']);
       expect(Object.keys(result.graphs[0].curves[0])).toEqual(['kind', 'expr', 'expr2', 'tMin', 'tMax', 'label', 'color', 'dashed']);
       expect(result.graphs[0].points[0]).toEqual({ x: 1, y: 2, label: '', color: 'ink' });

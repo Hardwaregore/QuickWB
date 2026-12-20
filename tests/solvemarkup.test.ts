@@ -58,7 +58,7 @@ import { rect } from './helpers';
 type Json = Record<string, unknown>;
 
 function result(extra: Partial<SolveResult> = {}): SolveResult {
-  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], ...extra };
+  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], edits: [], ...extra };
 }
 function note(text: string, box: [number, number, number, number], extra: Partial<SolveAnnotation> = {}): SolveAnnotation {
   return { kind: 'note', text, color: 'blue', left: box[0], top: box[1], right: box[2], bottom: box[3], side: 'right', ...extra };
@@ -117,7 +117,7 @@ describe('buildSolveSchema', () => {
     const frames = (offer: SolveOffer, visuals = true) =>
       (buildSolveSchema(offer, visuals).properties as unknown as { drawings?: { items: { properties: { frame: { enum: string[] } } } } }).drawings?.items
         .properties.frame.enum;
-    expect(keys({ annotate: true, figures: true })).toEqual(['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams', 'figures']);
+    expect(keys({ annotate: true, figures: true })).toEqual(['problem', 'steps', 'answer', 'annotations', 'edits', 'drawings', 'graphs', 'diagrams', 'figures']);
     expect(keys({ annotate: false, figures: false })).toEqual(['problem', 'steps', 'answer', 'drawings', 'graphs', 'diagrams']);
     expect(keys({ annotate: false, figures: false }, false)).toEqual(['problem', 'steps', 'answer', 'graphs', 'diagrams']);
     expect(frames({ annotate: true, figures: false })).toEqual(['picture', 'figure']);
