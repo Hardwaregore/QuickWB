@@ -300,7 +300,19 @@ describe('MCP 2026-07-28 (stateless requests)', () => {
     expect(result.resultType).toBe('complete');
     expect(result.supportedVersions).toEqual(MCP_PROTOCOL_VERSIONS);
     expect(result.capabilities).toEqual({ tools: {} });
-    expect(result._meta['io.modelcontextprotocol/serverInfo']).toMatchObject({ name: 'quickwb' });
+    // With the app's website and icons, at this server's own address.
+    expect(result._meta['io.modelcontextprotocol/serverInfo']).toEqual({
+      name: 'quickwb',
+      title: 'QuickWB',
+      version: expect.any(String),
+      websiteUrl: `${agent.server.base}/`,
+      icons: [
+        { src: `${agent.server.base}/icon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] },
+        { src: `${agent.server.base}/icon-48.png`, mimeType: 'image/png', sizes: ['48x48'] },
+        { src: `${agent.server.base}/icon-192.png`, mimeType: 'image/png', sizes: ['192x192'] },
+        { src: `${agent.server.base}/icon-512.png`, mimeType: 'image/png', sizes: ['512x512'] },
+      ],
+    });
     expect(result.instructions).toMatch(/y grows DOWNWARDS/);
     expect(result.ttlMs).toBeGreaterThan(0);
     expect(result.cacheScope).toBe('private');
@@ -407,6 +419,10 @@ describe('MCP handshake revisions (2025-11-25 and earlier)', () => {
       instructions: expect.stringContaining('get_board'),
     });
     expect(init.headers.get('mcp-session-id')).toBeNull();
+    // Icons belong to 2025-11-25: a client of that revision gets them, an older one does not.
+    const newer = await legacy(agent, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'new', version: '1' } });
+    expect(newer.body.result.serverInfo.icons).toHaveLength(4);
+    expect(newer.body.result.serverInfo.websiteUrl).toBe(`${agent.server.base}/`);
     expect((await post(agent, { jsonrpc: '2.0', method: 'notifications/initialized' }, { 'mcp-protocol-version': '2025-06-18' })).status).toBe(202);
     const ping = await legacy(agent, 'ping', {}, '2025-06-18');
     expect(ping.body.result).toEqual({});

@@ -22,6 +22,7 @@ beforeAll(async () => {
   await writeFile(join(dist, 'assets', 'index-abc12345.js'), SCRIPT);
   await writeFile(join(dist, 'assets', 'pdf.worker.min-abc12345.mjs'), SCRIPT);
   await writeFile(join(dist, '.hidden'), 'hidden');
+  await writeFile(join(dist, 'icon-192.png'), 'png');
   await writeFile(join(dir, 'secret.txt'), 'secret');
   await symlink(join(dir, 'secret.txt'), join(dist, 'link.txt'));
   const files = createStaticHandler(dist);
@@ -56,6 +57,18 @@ function get(path: string, method = 'GET', headers: Record<string, string> = {})
 }
 
 describe('static files', () => {
+  it('lets other sites show the icons (an MCP client does), and nothing else', async () => {
+    const icon = await get('/icon-192.png');
+    expect(icon.status).toBe(200);
+    expect(icon.headers['content-type']).toBe('image/png');
+    expect(icon.headers['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(icon.headers['access-control-allow-origin']).toBe('*');
+    expect(icon.headers['cache-control']).toBe('public, max-age=86400');
+    const index = await get('/');
+    expect(index.headers['cross-origin-resource-policy']).toBe('same-origin');
+    expect(index.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
   it('serves the app with its types, caching and security headers', async () => {
     const index = await get('/?x=1');
     expect(index.status).toBe(200);

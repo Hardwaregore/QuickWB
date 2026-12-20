@@ -61,6 +61,25 @@ const BATCH_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
 
 const SERVER_INFO = { name: 'quickwb', version: '3.0.0' };
 const SERVER_TITLE = 'QuickWB';
+/** The app's mark, served with the build (public/): what a client shows beside the server's name. */
+const SERVER_ICONS: readonly (readonly [string, string, string])[] = [
+  ['icon.svg', 'image/svg+xml', 'any'],
+  ['icon-48.png', 'image/png', '48x48'],
+  ['icon-192.png', 'image/png', '192x192'],
+  ['icon-512.png', 'image/png', '512x512'],
+];
+
+/** SERVER_INFO with its title, and, when this server's address is known, its website and icons (MCP 2025-11-25). */
+function fullServerInfo(s: Session): Json {
+  const origin = s.ctx.publicOrigin ?? requestOrigin(s.req);
+  if (origin === '') return { ...SERVER_INFO, title: SERVER_TITLE };
+  return {
+    ...SERVER_INFO,
+    title: SERVER_TITLE,
+    websiteUrl: `${origin}/`,
+    icons: SERVER_ICONS.map(([file, mimeType, size]) => ({ src: `${origin}/${file}`, mimeType, sizes: [size] })),
+  };
+}
 const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
 const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
 const META_SERVER = 'io.modelcontextprotocol/serverInfo';
@@ -351,7 +370,7 @@ async function modern(s: Session, id: Id, method: string, p: Json, meta: Json, v
     if (name === null) return mismatch('the Mcp-Name header is not valid.');
     if (name !== p['name']) return mismatch(`Mcp-Name header value '${name.slice(0, 64)}' does not match body value '${String(p['name']).slice(0, 64)}'.`);
   }
-  const done = (result: Json): Reply => ({ status: 200, body: { jsonrpc: '2.0', id, result: { resultType: 'complete', ...result, _meta: { [META_SERVER]: SERVER_INFO } } } });
+  const done = (result: Json): Reply => ({ status: 200, body: { jsonrpc: '2.0', id, result: { resultType: 'complete', ...result, _meta: { [META_SERVER]: fullServerInfo(s) } } } });
   switch (method) {
     case 'server/discover':
       return done({
@@ -385,7 +404,7 @@ async function legacy(s: Session, id: Id, method: string, p: Json, version: stri
       return done({
         protocolVersion: chosen,
         capabilities: { tools: {} },
-        serverInfo: chosen >= '2025-06-18' ? { ...SERVER_INFO, title: SERVER_TITLE } : SERVER_INFO,
+        serverInfo: chosen >= '2025-11-25' ? fullServerInfo(s) : chosen >= '2025-06-18' ? { ...SERVER_INFO, title: SERVER_TITLE } : SERVER_INFO,
         instructions: SERVER_INSTRUCTIONS,
       });
     }
