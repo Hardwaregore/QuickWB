@@ -26,6 +26,8 @@ import {
   layoutSolveResult,
   markUpPicture,
   RESULT_FONT_MAX_PX,
+  VERDICT_MAX_PX,
+  VERDICT_MIN_PX,
 } from '../src/solve/layout';
 import { buildSystemPrompt, REPLY_SCHEMA_HEADING, SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
 import { buildSolveSchema, sanitizeSolveResult } from '../src/solve/schema';
@@ -631,7 +633,7 @@ describe('the result after an equal sign', () => {
   it('is offered with the annotations, and explained', () => {
     const offered = buildSolveSchema({ annotate: true, figures: false }) as unknown as Json;
     const kind = (((offered.properties as Json).annotations as Json).items as Json).properties as Json;
-    expect((kind.kind as Json).enum).toEqual(['note', 'result']);
+    expect((kind.kind as Json).enum).toEqual(['note', 'result', 'correct', 'incorrect']);
     expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: true, figures: false })).toContain('kind "result"');
     expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: false, figures: false })).not.toContain('kind "result"');
   });
@@ -733,5 +735,152 @@ describe('a request to make something', () => {
   it('is told to reply with the thing alone: no steps, no answer', () => {
     expect(SOLVE_SYSTEM_PROMPT).toContain('the thing you make is the whole reply');
     expect(SOLVE_SYSTEM_PROMPT).toContain('return "steps": [] and "answer": ""');
+  });
+});
+
+describe('grading: a check mark or a cross beside every graded item', () => {
+  const style = { ...styleForTool(defaultPrefs(), 1, 'text'), fontSize: 28 };
+  const typed = (text: string, x: number, y: number): TextElement => createText({ x, y }, text, style);
+  /** The pixel box (picture pixels are half a world unit) of a world rectangle. */
+  const pixels = (b: Rect): [number, number, number, number] => [(b.x - 100) * 2, (b.y - 50) * 2, (b.x + b.w - 100) * 2, (b.y + b.h - 50) * 2];
+  const verdict = (kind: 'correct' | 'incorrect', el: WBElement, text = ''): SolveAnnotation => note(text, pixels(boxOf(el)), { kind, color: 'ink' });
+  /** The marks of a mark-up: each the bounds and colour of one group of two strokes. */
+  const marksOf = (els: readonly WBElement[]): { box: Rect; color: string }[] => {
+    const groups = new Map<string, WBElement[]>();
+    for (const el of els) if (el.type === 'line' && el.group) groups.set(el.group, [...(groups.get(el.group) ?? []), el]);
+    return [...groups.values()].map((g) => {
+      expect(g).toHaveLength(2);
+      const x0 = Math.min(...g.map((e) => e.x));
+      const y0 = Math.min(...g.map((e) => e.y));
+      return { box: { x: x0, y: y0, w: Math.max(...g.map((e) => e.x + e.w)) - x0, h: Math.max(...g.map((e) => e.y + e.h)) - y0 }, color: g[0].style.stroke };
+    });
+  };
+  /** Six statements in two columns, as on a worksheet. */
+  const sheet = (): TextElement[] => [
+    typed('$2x = 2$', 130, 90),
+    typed('$x^2 = 2x$', 130, 190),
+    typed('$e^x = e^x$', 130, 290),
+    typed('$2e = 0$', 380, 90),
+    typed('$x^3 = 3x^2$', 380, 190),
+    typed('$5 = 0$', 380, 290),
+  ];
+
+  it('reads the verdicts: no words on a correct one, only the correction on an incorrect one', () => {
+    const box = { color: 'ink', left: 0, top: 0, right: 10, bottom: 10, side: 'right' };
+    const r = sanitizeSolveResult({
+      annotations: [
+        { kind: 'correct', text: 'correct', ...box },
+        { kind: 'incorrect', text: 'Incorrect: should be $0$', ...box },
+        { kind: 'incorrect', text: '', ...box },
+        // A reply that says the verdict in a note still gets the mark.
+        { kind: 'note', text: 'Correct', ...box },
+        { kind: 'note', text: 'wrong.', ...box },
+        { kind: 'note', text: 'correct to 3 places', ...box },
+      ],
+    });
+    expect(r.annotations.map((a) => [a.kind, a.text])).toEqual([
+      ['correct', ''],
+      ['incorrect', 'should be $0$'],
+      ['incorrect', ''],
+      ['correct', ''],
+      ['incorrect', ''],
+      ['note', 'correct to 3 places'],
+    ]);
+  });
+
+  it('is explained with the annotations', () => {
+    expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: true, figures: false })).toContain('exactly one annotation of kind "correct" or "incorrect"');
+    expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: false, figures: false })).not.toContain('kind "correct"');
+  });
+
+  it('draws one green check mark after each correct item: all one size, level with their items, in one line per column, and no cards', () => {
+    const items = sheet();
+    const marks = markUpPicture(result({ annotations: items.map((el) => verdict('correct', el)) }), PICTURE, 1, items);
+    expect(marks.unplaced).toEqual([]);
+    expect(marks.elements.every((el) => el.type === 'line')).toBe(true);
+    const drawn = marksOf(marks.elements);
+    expect(drawn).toHaveLength(6);
+    for (const [i, m] of drawn.entries()) {
+      const item = renderBounds(items[i]);
+      expect(m.color).toBe('#2f9e44');
+      // Straight after its item, and level with it.
+      expect(m.box.x).toBeGreaterThan(item.x + item.w);
+      expect(m.box.x - (item.x + item.w)).toBeLessThan(3 * VERDICT_MAX_PX);
+      expect(Math.abs(m.box.y + m.box.h / 2 - (item.y + item.h / 2))).toBeLessThan(m.box.h / 2);
+      for (const other of items) expect(overlap(m.box, renderBounds(other))).toBe(false);
+      expect(m.box.h).toBeGreaterThanOrEqual(VERDICT_MIN_PX * 0.7);
+      expect(m.box.h).toBeLessThanOrEqual(VERDICT_MAX_PX);
+    }
+    // One size for every mark.
+    for (const m of drawn) expect(m.box.h).toBeCloseTo(drawn[0].box.h, 5);
+    // The marks of a column stand in one line.
+    for (const col of [drawn.slice(0, 3), drawn.slice(3)]) for (const m of col) expect(m.box.x).toBeCloseTo(col[0].box.x, 5);
+    expect(drawn[3].box.x).toBeGreaterThan(drawn[0].box.x + 100);
+  });
+
+  it('keeps the mark of a much longer line at that line\'s own end', () => {
+    const items = [typed('$1 = 1$', 130, 90), typed('$1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 8$', 130, 190)];
+    const drawn = marksOf(markUpPicture(result({ annotations: items.map((el) => verdict('correct', el)) }), PICTURE, 1, items).elements);
+    expect(drawn).toHaveLength(2);
+    for (const [i, m] of drawn.entries()) {
+      const item = renderBounds(items[i]);
+      expect(m.box.x).toBeGreaterThan(item.x + item.w);
+      expect(m.box.x - (item.x + item.w)).toBeLessThan(VERDICT_MAX_PX);
+    }
+  });
+
+  it('draws a red cross on a wrong item and writes its correction after it in red, clear of everything', () => {
+    const items = sheet();
+    const annotations = items.map((el, i) => (i === 3 ? verdict('incorrect', el, 'should be $0$… it is') : verdict('correct', el)));
+    const marks = markUpPicture(result({ annotations }), PICTURE, 1, items);
+    const drawn = marksOf(marks.elements);
+    expect(drawn.map((m) => m.color)).toEqual(['#2f9e44', '#2f9e44', '#2f9e44', '#e03131', '#2f9e44', '#2f9e44']);
+    const written = texts(marks.elements);
+    expect(written).toHaveLength(1);
+    expect(written[0].text).toBe('should be $0$… it is');
+    expect(written[0].style.stroke).toBe('#e03131');
+    const b = renderBounds(written[0]);
+    expect(b.x).toBeGreaterThan(drawn[3].box.x + drawn[3].box.w);
+    for (const el of items) expect(overlap(b, renderBounds(el))).toBe(false);
+    for (const m of drawn) expect(overlap(b, m.box)).toBe(false);
+    // No card: the correction is plain text.
+    expect(marks.elements.some((el) => el.type === 'rect')).toBe(false);
+    expect(marks.unplaced).toEqual([]);
+  });
+
+  it('puts the marks on the left when writing stands right after the items', () => {
+    const items = [typed('$2 + 2 = 4$', 300, 100), typed('$3 + 3 = 6$', 300, 200)];
+    const beside = items.map((el) => {
+      const b = renderBounds(el);
+      return typed('next problem', b.x + b.w + 6, el.y);
+    });
+    const marks = markUpPicture(result({ annotations: items.map((el) => verdict('correct', el)) }), PICTURE, 1, [...items, ...beside]);
+    const drawn = marksOf(marks.elements);
+    expect(drawn).toHaveLength(2);
+    for (const [i, m] of drawn.entries()) expect(m.box.x + m.box.w).toBeLessThan(renderBounds(items[i]).x);
+  });
+
+  it('marks a photo by the boxes alone, and keeps a note clear of the marks', () => {
+    const annotations = [
+      note('', [100, 100, 400, 160], { kind: 'correct' }),
+      note('', [100, 300, 420, 360], { kind: 'incorrect' }),
+      note('units missing', [100, 300, 420, 360], { color: 'red' }),
+    ];
+    const marks = markUpPicture(result({ annotations }), PICTURE, 1, []);
+    const drawn = marksOf(marks.elements);
+    expect(drawn.map((m) => m.color)).toEqual(['#2f9e44', '#e03131']);
+    // After the boxes (pixels are half a world unit: the boxes end at x = 300 and 310).
+    expect(drawn[0].box.x).toBeGreaterThan(300);
+    expect(drawn[1].box.x).toBeGreaterThan(310);
+    const card = marks.elements.find((el) => el.type === 'rect');
+    expect(card).toBeDefined();
+    for (const m of drawn) expect(overlap(boxOf(card as WBElement), m.box)).toBe(false);
+  });
+
+  it('without a picture says only the corrections, as notes in the column', () => {
+    const annotations = [note('', [0, 0, 10, 10], { kind: 'correct' }), note('should be $0$', [0, 0, 10, 10], { kind: 'incorrect' })];
+    const block = buildSolveBlock(result({ answer: '1 of 2 correct', annotations }), { x: 0, y: 0 }, 1);
+    expect(block.elements.some((el) => el.type === 'line')).toBe(false);
+    expect(texts(block.elements).filter((t) => t.text.includes('should be $0$'))).toHaveLength(1);
   });
 });

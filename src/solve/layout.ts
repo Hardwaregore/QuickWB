@@ -839,13 +839,178 @@ function resultText(a: SolveAnnotation, box: Rect, picture: Rect, existing: read
   return covered > RESULT_COVER_SHARE * b.w * b.h ? null : el;
 }
 
-/** The annotations that are written in the answer column when they have no place on a picture: a 'result' only belongs after its equal sign. */
+// ------------------------------------------------------------- grading marks
+
+/** A verdict's mark is this share of the height of the graded writing on screen, within these limits (px). */
+const VERDICT_SHARE = 0.5;
+export const VERDICT_MIN_PX = 16;
+export const VERDICT_MAX_PX = 34;
+/** The room between a graded item and its mark, and between a cross and its correction, in marks. */
+const VERDICT_GAP_MARKS = 0.5;
+/** The marks of one column of items stand in one line when the items end within this many marks of each other. */
+const VERDICT_ALIGN_MARKS = 4;
+/** A mark is in the way of other writing when this share of it is covered. */
+const VERDICT_COVER_SHARE = 0.15;
+/** A correction's font size, as a share of the mark it follows. */
+const VERDICT_TEXT_SHARE = 0.75;
+const RED: Color = STROKES.red;
+
+function isVerdict(a: SolveAnnotation): boolean {
+  return a.kind === 'correct' || a.kind === 'incorrect';
+}
+
+/**
+ * The graded item on the board: its box drawn in to the writing that is in it
+ * (the model's boxes are estimates; what is written there is exact). Writing
+ * much larger than the box (one text holding every line) is not "in" it.
+ */
+function gradedItem(box: Rect, content: readonly Rect[]): Rect {
+  let out: Rect | null = null;
+  for (const c of content) {
+    const cx = c.x + c.w / 2;
+    const cy = c.y + c.h / 2;
+    if (cx < box.x || cx > box.x + box.w || cy < box.y || cy > box.y + box.h) continue;
+    if (c.w > 1.5 * box.w || c.h > 1.5 * box.h) continue;
+    out = out ? unionRects(out, c) : c;
+  }
+  return out ?? box;
+}
+
+/** Which column of the page each item stands in: items whose widths overlap by half the narrower one share a column. */
+function columnsOf(items: readonly Rect[]): number[] {
+  const order = items.map((_, i) => i).sort((a, b) => items[a].x - items[b].x);
+  const cols: { x0: number; x1: number }[] = [];
+  const out = new Array<number>(items.length).fill(0);
+  for (const i of order) {
+    const r = items[i];
+    let col = cols.findIndex((c) => Math.min(c.x1, r.x + r.w) - Math.max(c.x0, r.x) >= 0.5 * Math.min(c.x1 - c.x0, r.w));
+    if (col < 0) col = cols.push({ x0: r.x, x1: r.x + r.w }) - 1;
+    else cols[col] = { x0: Math.min(cols[col].x0, r.x), x1: Math.max(cols[col].x1, r.x + r.w) };
+    out[i] = col;
+  }
+  return out;
+}
+
+/** Where each item's mark stands on one side of the items: beside its item, in line with the marks of its column. */
+function verdictSpots(items: readonly Rect[], side: 'left' | 'right', size: number): Rect[] {
+  const cols = columnsOf(items);
+  const gap = VERDICT_GAP_MARKS * size;
+  return items.map((r, i) => {
+    const edge = side === 'right' ? r.x + r.w : r.x;
+    let line = edge;
+    for (let j = 0; j < items.length; j++) {
+      if (cols[j] !== cols[i]) continue;
+      line = side === 'right' ? Math.max(line, items[j].x + items[j].w) : Math.min(line, items[j].x);
+    }
+    const at = Math.abs(line - edge) <= VERDICT_ALIGN_MARKS * size ? line : edge;
+    return { x: side === 'right' ? at + gap : at - gap - size, y: r.y + r.h / 2 - size / 2, w: size, h: size };
+  });
+}
+
+function covered(spot: Rect, content: readonly Rect[], share: number): boolean {
+  let area = 0;
+  for (const c of content) area += overlapArea(c, spot);
+  return area > share * spot.w * spot.h;
+}
+
+/** A check mark (green) or a cross (red) in `spot`, as two grouped straight strokes. */
+function verdictMark(kind: 'correct' | 'incorrect', spot: Rect, strokeWidth: number): WBElement[] {
+  const at = (u: number, v: number): Point => ({ x: spot.x + u * spot.w, y: spot.y + v * spot.h });
+  const group = newId();
+  const strokes: [Point, Point][] =
+    kind === 'correct'
+      ? [
+          [at(0.06, 0.56), at(0.36, 0.88)],
+          [at(0.36, 0.88), at(0.96, 0.12)],
+        ]
+      : [
+          [at(0.14, 0.14), at(0.86, 0.86)],
+          [at(0.86, 0.14), at(0.14, 0.86)],
+        ];
+  const style = strokeStyle(kind === 'correct' ? GREEN : RED, strokeWidth, false);
+  return strokes.map(([p, q]) => ({ ...createLine(p, q, style), group }));
+}
+
+interface Verdicts {
+  /** The marks, then the corrections written beside a cross. */
+  readonly elements: WBElement[];
+  /** What they paint: later writing keeps clear of it. */
+  readonly bounds: Rect[];
+  /** Corrections that found no room beside their item: they go on a card, as a note. */
+  readonly notes: SolveAnnotation[];
+}
+
+/**
+ * The verdicts of a grading as a marked paper: one check mark or cross beside
+ * every graded item, all the same size (from the height of the writing) and on
+ * the same side (the right, unless more of them are free on the left), in one
+ * line per column of items. A cross's correction is written after it in red.
+ */
+function verdictMarks(verdicts: readonly SolveAnnotation[], picture: SolvePicture, content: readonly Rect[], zoom: number, fontPx: number, wrapPx: number): Verdicts {
+  const out: Verdicts = { elements: [], bounds: [], notes: [] };
+  if (verdicts.length === 0) return out;
+  const k = 1 / zoomOf(zoom);
+  const items = verdicts.map((a) => gradedItem(annotationSource(picture, a), content));
+  const heights = items.map((r) => r.h).sort((a, b) => a - b);
+  const px = (heights[Math.floor(heights.length / 2)] / k) * VERDICT_SHARE;
+  const size = clamp(Number.isFinite(px) ? px : VERDICT_MIN_PX, VERDICT_MIN_PX, VERDICT_MAX_PX) * k;
+  const right = verdictSpots(items, 'right', size);
+  const left = verdictSpots(items, 'left', size);
+  const blocked = (spot: Rect): boolean => covered(spot, content, VERDICT_COVER_SHARE);
+  // One side for the whole page; a mark that is in the way there may stand on the other side.
+  const main = left.filter(blocked).length < right.filter(blocked).length ? left : right;
+  const other = main === right ? left : right;
+  const taken: Rect[] = [];
+  const corrections: WBElement[] = [];
+  verdicts.forEach((a, i) => {
+    const spot = blocked(main[i]) && !blocked(other[i]) ? other[i] : main[i];
+    const kind = a.kind === 'correct' ? 'correct' : 'incorrect';
+    out.elements.push(...verdictMark(kind, spot, clamp(size / k / 8, 2, 4) * k));
+    out.bounds.push(spot);
+    taken.push(spot);
+  });
+  verdicts.forEach((a, i) => {
+    if (a.kind !== 'incorrect' || cleanText(a.text) === '') return;
+    const spot = out.bounds[i];
+    const item = items[i];
+    // In proportion to the marks, and never smaller than the notes.
+    const font = Math.max(fontPx, clamp((size / k) * VERDICT_TEXT_SHARE, ANNOTATION_FONT_MIN_PX, ANNOTATION_FONT_MAX_PX));
+    const label = wrappedText(0, 0, cleanText(a.text), textStyle(font, RED), wrapPx);
+    const w = label.w * k;
+    const h = label.h * k;
+    const gap = VERDICT_GAP_MARKS * size;
+    const end = Math.max(spot.x + spot.w, item.x + item.w);
+    // After the cross (or after the item, when the cross is in front of it), else under the item.
+    const tries: Point[] = [
+      { x: end + gap, y: item.y + item.h / 2 - h / 2 },
+      { x: item.x, y: item.y + item.h + gap / 2 },
+    ];
+    const free = tries.map((p) => ({ x: p.x, y: p.y, w, h })).find((r) => !covered(r, [...content, ...taken], RESULT_COVER_SHARE));
+    if (!free) {
+      out.notes.push({ ...a, kind: 'note', color: 'red' });
+      return;
+    }
+    taken.push(free);
+    out.bounds.push(free);
+    corrections.push(toBoard(label, k, free.x, free.y));
+  });
+  out.elements.push(...corrections);
+  return out;
+}
+
+/**
+ * The annotations that are written in the answer column when they have no
+ * place on a picture: a 'result' only belongs after its equal sign, and a
+ * verdict beside its item (its correction, when it has one, is still said).
+ */
 function looseNotes(result: SolveResult): SolveAnnotation[] {
-  return listOf(result.annotations).filter((a) => a.kind !== 'result');
+  return listOf(result.annotations)
+    .filter((a) => a.kind !== 'result' && cleanText(a.text) !== '')
+    .map((a) => (isVerdict(a) ? { ...a, kind: 'note' as const, color: 'red' as const } : a));
 }
 
 export interface PictureMarks {
-  /** Drawings on the picture, the results written after an equal sign, then the notes (each a grouped card + text), in world units. */
+  /** Drawings on the picture, the grading marks, the results written after an equal sign, then the notes (each a grouped card + text), in world units. */
   readonly elements: WBElement[];
   /** Annotations for which no place was found: they go in the answer column. */
   readonly unplaced: SolveAnnotation[];
@@ -853,8 +1018,9 @@ export interface PictureMarks {
 
 /**
  * What the result writes and draws on the picture: 'picture' drawings mapped
- * from pixels to the board (pictureToWorld), each 'result' straight after the
- * equal sign of its line (resultText), then each note as a small card next to
+ * from pixels to the board (pictureToWorld), a check mark or a cross beside
+ * each graded item (verdictMarks), each 'result' straight after the equal sign
+ * of its line (resultText), then each note as a small card next to
  * its content or the mark drawn around it (findSpot: no two cards overlap; they
  * keep clear of the content of every annotation, of the drawings, of the
  * results and of what is on the board there when they can). Sizes follow the
@@ -868,16 +1034,18 @@ export function markUpPicture(result: SolveResult, picture: SolvePicture, zoom: 
     .filter((d) => d.frame === 'picture')
     .flatMap((d) => drawingElements(d, at, zoom, fontPx * PICTURE_FONT_SHARE[sizeOf(d.size)]));
 
-  const annotations = listOf(result.annotations).filter((a) => cleanText(a.text) !== '');
+  const all = listOf(result.annotations);
+  const annotations = all.filter((a) => !isVerdict(a) && cleanText(a.text) !== '');
   const content = contentOn(picture.rect, existing);
   const marks = drawn.map(renderBounds);
-  const avoid = [...content, ...marks, ...annotations.map((a) => annotationSource(picture, a))];
   const wrapPx = clamp(picture.rect.w * zoomOf(zoom) * 0.4, 140, 320);
+  const graded = verdictMarks(all.filter(isVerdict), picture, content, zoom, fontPx, wrapPx);
+  const avoid = [...content, ...marks, ...graded.bounds, ...all.map((a) => annotationSource(picture, a))];
   const gap = ANNOTATION_GAP_PX * k;
-  const taken: Rect[] = [];
+  const taken: Rect[] = [...graded.bounds];
 
   const written: WBElement[] = [];
-  const notes: SolveAnnotation[] = [];
+  const notes: SolveAnnotation[] = [...graded.notes];
   for (const a of annotations) {
     const el = a.kind === 'result' ? resultText(a, annotationSource(picture, a), picture.rect, existing, k) : null;
     if (!el) {
@@ -906,7 +1074,7 @@ export function markUpPicture(result: SolveResult, picture: SolvePicture, zoom: 
     taken.push(spot);
     cards.push(...card.map((el) => toBoard(el, k, spot.x - b.x * k, spot.y - b.y * k)));
   }
-  return { elements: [...drawn, ...written, ...cards], unplaced };
+  return { elements: [...drawn, ...graded.elements, ...written, ...cards], unplaced };
 }
 
 // ------------------------------------------------------------------- figures

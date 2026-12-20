@@ -190,8 +190,7 @@ button {
   cursor: default;
   opacity: 0.6;
 }
-.icon-btn[aria-disabled='true'],
-.icon-btn.unavailable:not(.active) {
+.icon-btn[aria-disabled='true'] {
   color: var(--ink-3);
   opacity: 0.6;
 }
@@ -383,16 +382,6 @@ button {
   background: var(--ink);
   color: var(--surface);
 }
-/* The AI tools flyout: labelled rows, as in the menus; a disabled row's reason sits under its label. */
-.flyout.ai-flyout {
-  flex-direction: column;
-  gap: 0;
-  width: min(272px, calc(100vw - 16px));
-  padding: 4px;
-}
-.ai-flyout .menu-note {
-  padding: 0 8px 6px 36px;
-}
 
 @keyframes pop-in {
   from {
@@ -421,6 +410,12 @@ button {
   box-shadow: var(--shadow);
   outline: none;
   animation: pop-in 0.12s var(--ease);
+}
+/* The board's context menu has the longest labels ("Turn handwriting into LaTeX" beside its shortcut): it grows to show them whole. */
+.menu.context-menu {
+  width: max-content;
+  min-width: 236px;
+  max-width: min(360px, calc(100vw - 16px));
 }
 .menu-item {
   display: flex;
@@ -466,14 +461,12 @@ button {
 .menu-item.danger .icon {
   color: var(--danger);
 }
-.menu-item:disabled,
-.menu-item[aria-disabled='true'] {
+.menu-item:disabled {
   color: var(--ink-3);
   cursor: default;
   background: transparent;
 }
-.menu-item:disabled .icon,
-.menu-item[aria-disabled='true'] .icon {
+.menu-item:disabled .icon {
   color: var(--ink-3);
 }
 .menu-heading,

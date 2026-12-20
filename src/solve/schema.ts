@@ -150,9 +150,13 @@ const annotation = object('A short text written on the board beside the part of 
     enum: [...ANNOTATION_KINDS],
     description:
       '"note": a text on a small card beside the box. "result": the value of an expression that was left open, written straight after its equal sign; ' +
-      'the box is then that expression as written, from its first symbol to its final equal sign.',
+      'the box is then that expression as written, from its first symbol to its final equal sign. ' +
+      '"correct" / "incorrect": the verdict on one item of work being graded, drawn as a green check mark or a red cross beside it; the box is then that item as written.',
   },
-  text: str('A result or a few words, e.g. "$x = 4$" or "units missing"; inline maths between $…$. For kind "result" the value alone, e.g. "$7$" or "$\\frac{x^3}{3} + C$": no words and no equal sign.'),
+  text: str(
+    'A result or a few words, e.g. "$x = 4$" or "units missing"; inline maths between $…$. For kind "result" the value alone, e.g. "$7$" or "$\\frac{x^3}{3} + C$": no words and no equal sign. ' +
+      'For kind "correct" always "". For kind "incorrect" the correction in a few words, e.g. "should be $0$", or "".',
+  ),
   color,
   left: num('Left edge, in pixels of the picture, of the box around the content this text belongs to.'),
   top: num('Top edge of that box, in pixels from the top of the picture.'),
@@ -499,10 +503,15 @@ function resultValue(s: string): string {
 }
 
 function sanitizeAnnotation(o: Json): SolveAnnotation | null {
-  const kind = oneOf(own(o, 'kind'), ANNOTATION_KINDS) ?? 'note';
+  let kind = oneOf(own(o, 'kind'), ANNOTATION_KINDS) ?? 'note';
   const written = noMarkdown(mathText(own(o, 'text'), SOLVE_LIMITS.annotationChars, true));
-  const body = kind === 'result' ? resultValue(written) : written;
-  if (body === '' || body === '$$') return null;
+  // A note that only says "correct" is the verdict in words: it is drawn as the mark.
+  if (kind === 'note' && /^(?:correct|right|✓|✔)[.!]?$/i.test(written)) kind = 'correct';
+  else if (kind === 'note' && /^(?:incorrect|wrong|✗|✘)[.!]?$/i.test(written)) kind = 'incorrect';
+  // A verdict is drawn as a mark: a 'correct' needs no words, and an 'incorrect' keeps only its correction.
+  const said = kind === 'result' ? resultValue(written) : kind === 'correct' ? '' : kind === 'incorrect' ? written.replace(/^(?:incorrect|wrong)\b[\s:;,.–—-]*/i, '') : written;
+  const body = said === '$$' ? '' : said;
+  if ((kind === 'note' || kind === 'result') && body === '') return null;
   const x1 = pixel(own(o, 'left'));
   const x2 = pixel(own(o, 'right'));
   const y1 = pixel(own(o, 'top'));
@@ -626,7 +635,9 @@ function emptyResult(): SolveResult {
  *    `solution` string (the old schema) becomes one step.
  *  - annotations: an empty text drops it; the box is put in order (left <= right,
  *    top <= bottom) and clamped to [0, 1e5] px; an unknown side is 'right', an
- *    unknown kind 'note'; a 'result' loses a leading equal sign.
+ *    unknown kind 'note'; a 'result' loses a leading equal sign. The verdicts
+ *    need no text: a 'correct' never has any, an 'incorrect' keeps its
+ *    correction without a leading "incorrect:".
  *  - a word written right against an inline formula ("be$0$") gets its space
  *    (latex.ts spaceBeforeMath).
  *  - drawings: an unknown kind drops it, an unknown frame is 'picture', an unknown

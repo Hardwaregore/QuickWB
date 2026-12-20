@@ -146,10 +146,12 @@ export const ANNOTATION_SIDES: readonly AnnotationSide[] = ['right', 'below', 'l
 /**
  * What an annotation is. 'note': a short text on a card beside its content.
  * 'result': the value the question was left open for ("3 + 4 ="), written
- * straight after its equal sign in the size of the writing.
+ * straight after its equal sign in the size of the writing. 'correct' /
+ * 'incorrect': the verdict on one graded item, drawn as a green check mark or
+ * a red cross beside it (an 'incorrect' may carry the correction as its text).
  */
-export type AnnotationKind = 'note' | 'result';
-export const ANNOTATION_KINDS: readonly AnnotationKind[] = ['note', 'result'];
+export type AnnotationKind = 'note' | 'result' | 'correct' | 'incorrect';
+export const ANNOTATION_KINDS: readonly AnnotationKind[] = ['note', 'result', 'correct', 'incorrect'];
 
 /**
  * A short text written onto the board next to the content it belongs to (the
@@ -160,9 +162,15 @@ export const ANNOTATION_KINDS: readonly AnnotationKind[] = ['note', 'result'];
  * else sees it.
  */
 export interface SolveAnnotation {
-  /** A 'result' is written after the equal sign its box ends in (its `side` and `color` are not used). */
+  /**
+   * A 'result' is written after the equal sign its box ends in; 'correct' and 'incorrect' are drawn
+   * as a check mark or a cross beside the item in their box. Their `side` and `color` are not used.
+   */
   readonly kind: AnnotationKind;
-  /** A result or a few words; inline maths as $…$. A 'result' is the value alone. */
+  /**
+   * A result or a few words; inline maths as $…$. A 'result' is the value alone; a 'correct' has
+   * none (''); an 'incorrect' has the correction, or ''.
+   */
   readonly text: string;
   readonly color: SolveColor;
   /** Box around the content the text belongs to; left <= right, top <= bottom. */

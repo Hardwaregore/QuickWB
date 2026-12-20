@@ -2346,8 +2346,6 @@ test('import frames the group clear of the toolbar and the style panel', async (
 const CLAUDE_API = 'https://api.anthropic.com/';
 const SOLVE_KEY = 'sk-ant-api03-quickwb-e2e-0123456789abcdefghijklmnopqrstuvwxyz-AA';
 const SOLVE_NEEDS_ACCOUNT = 'Solve needs an account: sign in to use it.';
-/** The toolbar's AI tools button: a click arms Solve; its flyout holds every AI tool. */
-const AI_TOOLS_BUTTON = '.toolbar button[aria-label^="AI tools"]';
 /** The Solve bar and its chip (the handwriting-to-LaTeX bar uses the same classes). */
 const SOLVE_BAR = '.solve-bar:not(.handwriting-bar)';
 const SOLVE_CHIP = `${SOLVE_BAR} .solve-chip`;
@@ -2624,31 +2622,14 @@ function expectHttpErrors(errors, statuses) {
 
 test('solve needs an account: signed out the button is disabled, S and the menu say so, and the tool stays', async ({ page }) => {
   const api = await mockClaude(page);
-  const button = page.locator(AI_TOOLS_BUTTON);
-  assert.ok(await button.evaluate((b) => b.classList.contains('unavailable')), 'the toolbar button looks unavailable');
-  assert.equal(await button.getAttribute('aria-description'), SOLVE_NEEDS_ACCOUNT, 'and says why');
-  assert.equal(await button.getAttribute('data-tip'), `AI tools — ${SOLVE_NEEDS_ACCOUNT}`);
-  // Pressing it opens the AI tools flyout, which says why instead of arming Solve: every entry needs an account.
-  await button.click();
-  const fly = page.locator('.flyout.ai-flyout');
-  await fly.waitFor();
+  const button = page.locator('.toolbar button[aria-label="Solve"]');
+  assert.equal(await button.getAttribute('aria-disabled'), 'true', 'the toolbar button is disabled');
+  // Playwright does not click what is aria-disabled: force it, as a finger would.
+  await button.click({ force: true });
+  await toast(page, SOLVE_NEEDS_ACCOUNT);
+  assert.equal(await page.locator('.toast.error', { hasText: SOLVE_NEEDS_ACCOUNT }).count(), 1, 'an error toast');
   assert.equal(await tool(page), 'select');
-  const solveItem = fly.getByRole('menuitemradio', { name: 'Solve' });
-  const settingsItem = fly.getByRole('menuitem', { name: 'Solve settings…' });
-  for (const item of [solveItem, fly.getByRole('menuitem', { name: 'Turn handwriting into LaTeX' }), settingsItem]) {
-    assert.equal(await item.getAttribute('aria-disabled'), 'true', `${await item.textContent()} is disabled`);
-  }
-  const why = await solveItem.getAttribute('aria-describedby');
-  assert.equal(await page.locator(`#${why}`).textContent(), SOLVE_NEEDS_ACCOUNT);
-  // The settings need an account for the same reason: said once, under Solve.
-  assert.equal(await settingsItem.getAttribute('aria-describedby'), why);
-  assert.equal(await fly.locator('.menu-note', { hasText: SOLVE_NEEDS_ACCOUNT }).count(), 1);
-  // Playwright does not click what is aria-disabled: force it, as a finger would. Nothing happens.
-  await solveItem.click({ force: true });
-  assert.equal(await tool(page), 'select');
-  assert.equal(await page.locator('.toast').count(), 0, 'no toast: the flyout already says why');
-  await button.click();
-  await fly.waitFor({ state: 'detached' });
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
   await key(page, 's');
   await toast(page, SOLVE_NEEDS_ACCOUNT);
   assert.equal(await tool(page), 'select');
@@ -2661,8 +2642,7 @@ test('solve needs an account: signed out the button is disabled, S and the menu 
 
   // With an account's settings the same button is live.
   await giveKey(page);
-  await page.waitForFunction(() => !document.querySelector('.toolbar .ai-btn').classList.contains('unavailable'));
-  assert.equal(await button.getAttribute('aria-description'), null);
+  await page.waitForFunction(() => !document.querySelector('.toolbar button[aria-label="Solve"]').hasAttribute('aria-disabled'));
   await key(page, 's');
   await page.waitForFunction(() => window.__quickwb.store.tool === 'solve');
   assert.equal(api.requests.length, 0);
@@ -2675,11 +2655,10 @@ test('solve tool: the toolbar button and S activate it, the question chip shows,
   const chip = page.locator(SOLVE_CHIP);
   assert.equal(await bar.isVisible(), false, 'no chip with the select tool');
 
-  await page.locator(AI_TOOLS_BUTTON).click();
+  await clickToolbar(page, 'Solve');
   assert.equal(await tool(page), 'solve');
-  assert.equal(await page.locator(AI_TOOLS_BUTTON).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.toolbar button[aria-label="Solve"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('.toolbar [aria-pressed="true"]:not(.lock-btn)').count(), 1, 'one active button');
-  assert.equal(await page.locator('.flyout').count(), 0, 'arming Solve does not open the AI tools flyout as well');
   await chip.waitFor({ state: 'visible' });
   // No hint text: the field, the selection button, the quick settings and Send.
   assert.equal(await chip.locator('.solve-text').isVisible(), false, 'the progress text is for working only');
@@ -2746,98 +2725,6 @@ test('solve tool: the toolbar button and S activate it, the question chip shows,
   await key(page, 'Escape');
   await page.waitForFunction(() => window.__quickwb.store.tool === 'select');
   assert.equal(api.requests.length, 0);
-});
-
-test('AI tools flyout: a click arms Solve, the next opens the flyout; keyboard; handwriting from the flyout; fits a phone', async ({ page }) => {
-  const api = await mockClaude(page, { result: { latex: 'x^2 + 1', confident: true } });
-  await giveKey(page);
-  const button = page.locator(AI_TOOLS_BUTTON);
-  const fly = page.locator('.flyout.ai-flyout[role="menu"]');
-  assert.equal(await button.getAttribute('aria-haspopup'), 'menu');
-  assert.equal(await button.locator('.flyout-caret').count(), 1, 'the caret of the shapes and lines buttons');
-  assert.equal(await button.getAttribute('aria-label'), 'AI tools — Solve');
-
-  // The first click arms Solve (the fastest way, as before); the next one opens the flyout.
-  await button.click();
-  assert.equal(await tool(page), 'solve');
-  assert.equal(await fly.count(), 0);
-  await button.click();
-  await fly.waitFor();
-  assert.equal(await button.getAttribute('aria-expanded'), 'true');
-  assert.equal(await fly.getAttribute('aria-label'), 'AI tools');
-  const items = fly.locator('.menu-item');
-  assert.deepEqual(await items.locator('.menu-label').allTextContents(), ['Solve', 'Turn handwriting into LaTeX', 'Solve settings…']);
-  assert.equal(await fly.locator('.menu-item > svg.icon').count(), 3, 'every entry has an icon');
-  const solveItem = fly.getByRole('menuitemradio', { name: 'Solve' });
-  assert.equal(await solveItem.getAttribute('aria-checked'), 'true', 'Solve is the active tool');
-  const hw = fly.getByRole('menuitem', { name: 'Turn handwriting into LaTeX' });
-  assert.equal(await hw.getAttribute('aria-disabled'), 'true', 'nothing is selected');
-  assert.equal(await page.locator(`#${await hw.getAttribute('aria-describedby')}`).textContent(), 'Select some handwriting first.');
-  assert.equal(await fly.getByRole('menuitem', { name: 'Solve settings…' }).getAttribute('aria-disabled'), null);
-  await hw.click({ force: true });
-  assert.equal(await fly.count(), 1, 'a disabled entry does nothing');
-  // Another click closes it.
-  await button.click();
-  await fly.waitFor({ state: 'detached' });
-  assert.equal(await button.getAttribute('aria-expanded'), 'false');
-
-  // Keyboard: ArrowDown opens it on the active entry; the disabled one is reachable (its reason is read); Escape returns.
-  await button.focus();
-  await key(page, 'ArrowDown');
-  await fly.waitFor();
-  const focused = () => page.evaluate(() => document.activeElement?.querySelector('.menu-label')?.textContent ?? document.activeElement?.getAttribute('aria-label'));
-  assert.equal(await focused(), 'Solve');
-  await key(page, 'ArrowDown');
-  assert.equal(await focused(), 'Turn handwriting into LaTeX');
-  await key(page, 'End');
-  assert.equal(await focused(), 'Solve settings…');
-  await key(page, 'Home');
-  assert.equal(await focused(), 'Solve');
-  await key(page, 'Escape');
-  await fly.waitFor({ state: 'detached' });
-  assert.equal(await focused(), 'AI tools — Solve');
-  assert.equal(await tool(page), 'solve', 'Escape in the flyout only closes it');
-  // A tool change closes it.
-  await button.click();
-  await fly.waitFor();
-  await key(page, 'v');
-  await fly.waitFor({ state: 'detached' });
-
-  // With pen strokes selected a click keeps the selection and opens the flyout, where they can become LaTeX.
-  await useTool(page, 'p', 'pen');
-  await drag(page, 500, 400, 560, 340);
-  await drag(page, 500, 340, 560, 400);
-  await waitCount(page, 2);
-  await useTool(page, 'v', 'select');
-  await drag(page, 460, 300, 700, 440);
-  assert.equal((await selection(page)).length, 2);
-  await button.click();
-  await fly.waitFor();
-  assert.equal(await tool(page), 'select', 'Solve is not armed');
-  assert.equal((await selection(page)).length, 2, 'the selection is kept');
-  assert.equal(await hw.getAttribute('aria-disabled'), null);
-  await hw.click();
-  await fly.waitFor({ state: 'detached' });
-  await toast(page, 'Turned into LaTeX.');
-  await waitCount(page, 1);
-  assert.equal(api.requests.length, 1);
-  assert.equal((await els(page))[0].type, 'text');
-
-  // On a 375 px phone the toolbar is at the bottom: the flyout opens above it, inside the screen, labels whole.
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.waitForFunction(() => window.matchMedia('(max-width: 639.98px)').matches);
-  await key(page, 'Escape');
-  await button.click();
-  await page.waitForFunction(() => window.__quickwb.store.tool === 'solve');
-  await button.click();
-  await fly.waitFor();
-  const fb = await fly.boundingBox();
-  const tb = await page.locator('.toolbar').boundingBox();
-  assert.ok(fb.x >= 0 && fb.x + fb.width <= 375 && fb.y >= 0, `flyout inside the screen: ${JSON.stringify(fb)}`);
-  assert.ok(fb.y + fb.height <= tb.y, 'flyout above the toolbar');
-  for (const label of await fly.locator('.menu-label').all()) {
-    assert.ok(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `"${await label.textContent()}" is not cut off`);
-  }
 });
 
 test('solve selection: dragging over the board with an empty question keeps the area for Enter; Escape and the x drop it', async ({ page }) => {
@@ -3042,7 +2929,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   // A page that is not in an account has no key, and no Solve: nothing outlives the reload.
   await reload(page);
   assert.equal(await page.evaluate(() => localStorage.getItem('quickwb.solve')), null);
-  assert.equal(await page.locator(AI_TOOLS_BUTTON).getAttribute('aria-description'), SOLVE_NEEDS_ACCOUNT);
+  assert.equal(await page.locator('.toolbar button[aria-label="Solve"]').getAttribute('aria-disabled'), 'true');
   assert.deepEqual(await els(page), after);
   // With the account's settings again the next solve goes straight out.
   await giveKey(page);
@@ -3475,7 +3362,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
 
   // Chrome swallows a tap that follows a fast touch stroke too closely (it only stops the fling), so tap until it takes.
   await until(async () => {
-    await page.locator(AI_TOOLS_BUTTON).tap();
+    await page.locator('.toolbar button[aria-label="Solve"]').tap();
     return (await tool(page)) === 'solve';
   });
   const chip = page.locator(SOLVE_CHIP);
@@ -4374,7 +4261,7 @@ test('solve finishes a line that ends in an equal sign: the value is written rig
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
   const kind = promptSchema(api.requests[0].body).properties.annotations.items.properties.kind;
-  assert.deepEqual(kind.enum, ['note', 'result'], 'the reply format offers a result after an equal sign');
+  assert.deepEqual(kind.enum, ['note', 'result', 'correct', 'incorrect'], 'the reply format offers a result after an equal sign');
   const added = (await els(page)).slice(1);
   const written = added.find((e) => e.type === 'text' && e.text === '$7$' && !e.group);
   assert.ok(written, `the value alone, as text of its own: ${JSON.stringify(added.filter((e) => e.type === 'text').map((e) => e.text))}`);
@@ -4392,6 +4279,76 @@ test('solve finishes a line that ends in an equal sign: the value is written rig
   assert.deepEqual((await els(page))[0], q);
 });
 
+test('solve grades like a marked paper: a green check or a red cross right after each item, all one size, and the correction beside the cross', async ({ page }) => {
+  /** The typed statements, set once they are on the board. */
+  let items = [];
+  let area = null;
+  const api = await mockClaude(page, (body) => {
+    const { width: W, height: H } = pngSize(Buffer.from(body.messages[0].content.find((c) => c.type === 'image').source.data, 'base64'));
+    // Each item's box in picture pixels, a little loose (as a model's estimate is).
+    const box = (e) => ({
+      left: ((e.x - area.x) / area.w) * W - 6,
+      top: ((e.y - area.y) / area.h) * H - 4,
+      right: ((e.x + e.w - area.x) / area.w) * W + 6,
+      bottom: ((e.y + e.h - area.y) / area.h) * H + 4,
+    });
+    return {
+      result: {
+        problem: 'Grade the four statements.',
+        steps: [{ title: 'The mistake', text: 'A constant has derivative$0$.', math: '' }],
+        answer: '3 of 4 correct',
+        annotations: [
+          { kind: 'correct', text: '', color: 'green', side: 'left', ...box(items[0]) },
+          // A verdict said in words, as older replies did: it is still drawn as the mark.
+          { kind: 'note', text: 'correct', color: 'green', side: 'bottom', ...box(items[1]) },
+          { kind: 'incorrect', text: 'Incorrect: should be $0$', color: 'red', side: 'top', ...box(items[2]) },
+          { kind: 'correct', text: 'correct', color: 'green', side: 'right', ...box(items[3]) },
+        ],
+        drawings: [],
+        graphs: [],
+        diagrams: [],
+      },
+    };
+  });
+  await giveKey(page);
+  items = [await typeText(page, 420, 260, '2 + 2 = 4'), await typeText(page, 420, 330, '3 + 3 = 6'), await typeText(page, 660, 260, '5 - 5 = 5'), await typeText(page, 660, 330, '4 + 1 = 5')];
+  area = await solveOver(page, items.map((e) => e.id), 40);
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  assert.match(JSON.stringify(api.requests[0].body.system), /give every graded item exactly one annotation of kind/, 'the model is told how to grade');
+  const added = (await els(page)).slice(items.length);
+  const strokes = added.filter((e) => e.type === 'line' && e.group);
+  const groups = [...new Set(strokes.map((e) => e.group))].map((g) => strokes.filter((e) => e.group === g));
+  assert.equal(groups.length, 4, `one mark per item: ${JSON.stringify(added.map((e) => e.type))}`);
+  const marks = groups.map((g) => {
+    assert.equal(g.length, 2, 'a mark is two strokes');
+    const x = Math.min(...g.map((e) => e.x));
+    const y = Math.min(...g.map((e) => e.y));
+    return { x, y, w: Math.max(...g.map((e) => e.x + e.w)) - x, h: Math.max(...g.map((e) => e.y + e.h)) - y, color: g[0].style.stroke };
+  });
+  assert.deepEqual(marks.map((m) => m.color), ['#2f9e44', '#2f9e44', '#e03131', '#2f9e44'], 'green checks, one red cross');
+  for (const [i, m] of marks.entries()) {
+    const it = items[i];
+    assert.ok(m.x > it.x + it.w && m.x - (it.x + it.w) < 60, `mark ${i} stands right after its item: ${m.x - (it.x + it.w)}`);
+    assert.ok(Math.abs(m.y + m.h / 2 - (it.y + it.h / 2)) < it.h / 2, `mark ${i} is level with its item`);
+    assert.ok(Math.abs(m.h - marks[0].h) < 6, 'one size for every mark');
+    for (const other of items) assert.ok(m.x >= other.x + other.w || m.x + m.w <= other.x || m.y >= other.y + other.h || m.y + m.h <= other.y, `mark ${i} is clear of the writing`);
+  }
+  // The marks of a column stand in one line.
+  const mid = marks.map((m) => m.x + m.w / 2);
+  assert.ok(Math.abs(mid[0] - mid[1]) < 1.5 && Math.abs(mid[2] - mid[3]) < 1.5, `columns: ${mid.map(Math.round)}`);
+  // The correction is plain red text after the cross: no card, and no "Incorrect:" in front.
+  const fix = added.find((e) => e.type === 'text' && e.text === 'should be $0$');
+  assert.ok(fix, `the correction: ${JSON.stringify(added.filter((e) => e.type === 'text').map((e) => e.text))}`);
+  assert.equal(fix.style.stroke, '#e03131');
+  assert.ok(!fix.group && fix.x > marks[2].x + marks[2].w, 'after the cross, not on a card');
+  assert.ok(!added.some((e) => e.type === 'text' && /^(in)?correct$/i.test(e.text)), 'no verdict is written in words');
+  assert.ok(added.some((e) => e.type === 'text' && e.text === 'Answer: 3 of 4 correct'));
+  // One undo step takes all of it away.
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, items.length);
+});
+
 test('handwriting to LaTeX: pen strokes are read by the (mocked) model and replaced by one formula; undo brings the strokes back', async ({ page }) => {
   const api = await mockClaude(page, { result: { latex: 'x^2 + 1', confident: true } });
   await giveKey(page);
@@ -4406,9 +4363,18 @@ test('handwriting to LaTeX: pen strokes are read by the (mocked) model and repla
   await useTool(page, 'v', 'select');
   await drag(page, 460, 300, 700, 440);
   assert.equal((await selection(page)).length, 3);
+  // The user gave the entry a key of their own (it has none by default).
+  await page.evaluate(() => {
+    localStorage.setItem('quickwb.keymap', JSON.stringify({ bindings: { handwritingToLatex: ['Alt+Shift+1'] } }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'quickwb.keymap' }));
+  });
   await page.mouse.click(530, 370, { button: 'right' });
   const cm = page.getByRole('menu');
   await cm.waitFor();
+  // Every label of the context menu is shown whole, the longest one beside a shortcut of the user's own too.
+  assert.ok((await cm.getByRole('menuitem', { name: 'Turn handwriting into LaTeX' }).locator('.menu-kbd').count()) === 1, 'the entry shows its shortcut');
+  const cut = await cm.locator('.menu-label').evaluateAll((labels) => labels.filter((l) => l.scrollWidth > l.clientWidth + 1).map((l) => l.textContent));
+  assert.deepEqual(cut, [], 'no label of the context menu is cut off');
   await cm.getByRole('menuitem', { name: 'Turn handwriting into LaTeX' }).click();
   await toast(page, 'Turned into LaTeX.');
   await waitCount(page, 1);

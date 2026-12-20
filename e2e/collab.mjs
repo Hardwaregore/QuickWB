@@ -655,11 +655,10 @@ test('organizations: create, invite, accept on the home page, move a board in, a
   await owen.locator('.qwb-org-ai-status', { hasText: 'Saved' }).waitFor();
   assert.equal(await solve.getAttribute('aria-checked'), 'false');
   await reloads(mia, () => mia.reload());
-  // The toolbar's AI tools button (whose click arms Solve) looks unavailable before it is pressed, and its tooltip says why.
+  // The toolbar's Solve button looks unavailable before it is pressed, and its tooltip says why.
   const solveBtn = mia.locator('.toolbar [data-command="tool.solve"]');
-  await mia.waitForFunction(() => document.querySelector('.toolbar [data-command="tool.solve"]')?.classList.contains('unavailable'));
-  assert.equal(await solveBtn.getAttribute('data-tip'), 'AI tools — Solve is turned off for this board.');
-  assert.equal(await solveBtn.getAttribute('aria-description'), 'Solve is turned off for this board.');
+  await mia.waitForFunction(() => document.querySelector('.toolbar [data-command="tool.solve"]')?.getAttribute('aria-disabled') === 'true');
+  assert.equal(await solveBtn.getAttribute('data-tip'), 'Solve is turned off for this board.');
   await mia.keyboard.press('s');
   await mia.locator('.toast', { hasText: 'Solve is turned off for this board.' }).waitFor();
   assert.notEqual(await mia.evaluate(() => window.__quickwb.store.tool), 'solve');
