@@ -46,7 +46,8 @@ const settled = (promise: Promise<unknown>, ms: number): Promise<boolean> =>
   Promise.race([promise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms))]);
 
 describe('render_latex and the quota', () => {
-  it('counts what the owner’s open rooms accepted and have not saved yet', async () => {
+  // As root pdflatex runs as another user, who cannot reach the fake one in root's temporary directory.
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('counts what the owner’s open rooms accepted and have not saved yet', async () => {
     const dir = await realpath(await makeTempDir());
     await mkdir(join(dir, 'bin'));
     await mkdir(join(dir, 'tmp'));

@@ -547,7 +547,8 @@ describe('live rooms: reconnecting and epochs', () => {
     const current = await joined(alice, id, 'pa', { epoch, seq: 2 });
     expect(current.hello.resync).toBe(false);
     await wait(50);
-    expect(current.sse.events).toHaveLength(1);
+    // The room may say "saved" in that time (its own timer); no op or ack is replayed.
+    expect(current.sse.events.filter((e: { type: string }) => e.type !== 'saved')).toHaveLength(1);
   });
 
   it('asks for a resync outside the replay window or in another epoch', async () => {

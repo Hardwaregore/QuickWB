@@ -33,6 +33,12 @@ import { LATEX_ERROR_MAX, LATEX_FORBIDDEN, LATEX_MAX_SOURCE_BYTES, LATEX_TIKZ_LI
 import { Client, code, makeTempDir, signedIn, start, tokenClient, type Harness } from './serverhelpers.ts';
 
 const PDFLATEX = findPdflatex();
+/**
+ * As root the server runs pdflatex as another user (QUICKWB_LATEX_USER), who
+ * cannot reach the fake pdflatex these tests write into root's own temporary
+ * directory: the route tests need an ordinary user.
+ */
+const ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 /** The operating-system sandbox this machine offers and that works here (sandbox-exec on macOS, bwrap on Linux), if any. */
 const JAIL = (() => {
   const resolved = resolveLatexConfig(defaultLatexConfig({}), PDFLATEX ?? '/bin/echo');
@@ -234,7 +240,7 @@ describe('resolveRunAs', () => {
 });
 
 describe('the operating-system sandbox', () => {
-  it('is sandbox-exec on macOS and bwrap on Linux; without one (or with another system) LaTeX is off unless turned off on purpose', () => {
+  it('is sandbox-exec on macOS and bwrap on Linux; without one (or with another system) LaTeX is off unless turned off on purpose', async () => {
     const none = () => false;
     const all = () => true;
     expect(findJail('auto', '/bin/sh', 'darwin', all).jail?.kind).toBe('sandbox-exec');
@@ -245,7 +251,9 @@ describe('the operating-system sandbox', () => {
     expect(defaultLatexConfig({ QUICKWB_LATEX_SANDBOX: 'off' }).sandbox).toBe('off');
     expect(defaultLatexConfig({}).sandbox).toBe('auto');
     // A pdflatex outside any TeX tree only shows its own directory.
-    expect(texRootOf('/bin/sh')).toBe('/bin');
+    const lone = await realpath(await makeTempDir());
+    await writeFile(join(lone, 'pdflatex'), '');
+    expect(texRootOf(join(lone, 'pdflatex'))).toBe(lone);
   });
 
   it.skipIf(JAIL === null || PDFLATEX === null)('finds the TeX installation pdflatex belongs to', () => {
@@ -267,7 +275,7 @@ describe('the operating-system sandbox', () => {
 
 // ---------------------------------------------------------------- the route, with a fake pdflatex
 
-describe('POST /api/latex (fake pdflatex)', { timeout: 15_000 }, () => {
+describe.skipIf(ROOT)('POST /api/latex (fake pdflatex)', { timeout: 15_000 }, () => {
   it('needs a session or an access token; a read token is refused', async () => {
     const { server, spawns } = await setup();
     expect(code(await new Client(server).send('POST', '/api/latex', { source: 'x' }))).toEqual([401, 'unauthenticated']);
