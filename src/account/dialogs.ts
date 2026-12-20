@@ -9,7 +9,7 @@
 import { PASSWORD_MAX, PASSWORD_MIN, USERNAME_PATTERN, type User } from '../../server/protocol';
 import { openModal, type ModalHandle } from '../ui/dialogs';
 import { h } from '../ui/dom';
-import { errorText, type Api } from './api';
+import { errorText, isPending, type Api } from './api';
 
 let idSeq = 0;
 export const uid = (prefix: string): string => `${prefix}-${++idSeq}`;
@@ -86,6 +86,30 @@ export function choiceDialog<T extends string>(
     });
     (buttons.find((b) => b.classList.contains('primary')) ?? buttons[0])?.focus({ preventScroll: true });
   });
+}
+
+/**
+ * An editor was made a viewer while the board held changes the server never
+ * stored (collab/liveboard.ts onLostEdits): offer them as a file before the
+ * board goes back to what everyone else sees. Resolves once the download has
+ * started, or at once for Discard. Escape saves: nothing is lost by accident.
+ */
+export async function lostEditsDialog(root: HTMLElement, message: string, saveToFile: () => void): Promise<void> {
+  const answer = await choiceDialog(root, {
+    title: 'Your latest changes were not saved',
+    message: `${message} Discarding them shows the board as everyone else sees it.`,
+    choices: [
+      { value: 'discard', label: 'Discard' },
+      { value: 'file', label: 'Save to a file', kind: 'primary' },
+    ],
+    dismiss: 'file',
+    className: 'qwb-lost-dialog',
+  });
+  if (answer === 'file') {
+    saveToFile();
+    // The download takes what is on screen now; give it a moment before the board changes.
+    await new Promise((r) => setTimeout(r, 1500));
+  }
 }
 
 /** A modal that cannot be dismissed, for work the user has to wait for. */
@@ -187,7 +211,13 @@ export function authDialog(
         submit.disabled = true;
         const credentials = { username: user, password: password.value };
         (register ? api.register(credentials) : api.login(credentials)).then(
-          (signedIn) => finish(signedIn),
+          (signedIn) => {
+            if (!isPending(signedIn)) return finish(signedIn);
+            // Created, but an admin has to approve it first: there is no session yet.
+            busy = false;
+            submit.disabled = false;
+            error.set('Your account was created. An admin has to approve it before you can sign in.');
+          },
           (err: unknown) => {
             busy = false;
             submit.disabled = false;

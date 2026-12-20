@@ -1,0 +1,106 @@
+/*
+ * The Admin section (sections/admin*.ts): only what the kit does not have.
+ * The search-and-sort bar over the people list, the storage column of a
+ * person's row (figures over a meter), and the line under a person's name
+ * (badges, boards, when they joined, what is happening to them).
+ */
+
+/* ---------- search and sort ---------- */
+
+.acct-admin-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.acct-admin-search {
+  flex: 1 1 220px;
+}
+.acct-admin-sort {
+  flex: none;
+  max-width: 100%;
+}
+.acct-admin-count {
+  flex: 1 0 100%;
+  margin: -4px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+@media (max-width: 479.98px) {
+  .acct-admin-sort {
+    flex: 1 1 100%;
+  }
+}
+
+/* ---------- a person's row ---------- */
+
+/* Under the name, not under the picture (32 px and the gap of person()). */
+.acct-admin-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  padding-left: 42px;
+}
+.acct-admin-sub-text {
+  min-width: 0;
+}
+.acct-admin-line {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.acct-admin-note[data-tone='busy'] {
+  color: var(--ink-2);
+}
+.acct-admin-note[data-tone='ok'] {
+  color: var(--ink);
+}
+.acct-admin-note[data-tone='problem'] {
+  color: var(--danger);
+  font-weight: 500;
+}
+.acct-admin-row[aria-busy='true'] .acct-person {
+  opacity: 0.6;
+}
+
+/* Storage: the figures over a meter, the same width in every row so they line up. */
+.acct-admin-use {
+  display: grid;
+  gap: 5px;
+  width: 148px;
+}
+.acct-admin-use-text {
+  color: var(--ink);
+  white-space: nowrap;
+}
+.acct-admin-use-text[data-level='near'],
+.acct-admin-use-text[data-level='full'] {
+  color: var(--danger);
+  font-weight: 500;
+}
+.acct-admin-seen {
+  min-width: 112px;
+}
+.acct-admin-decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 599.98px), (min-width: 760px) and (max-width: 919.98px) {
+  .acct-admin-use {
+    width: 168px;
+  }
+  .acct-admin-seen {
+    min-width: 0;
+  }
+}
+.acct-admin-use-text.acct-admin-quiet {
+  color: var(--ink-2);
+}
+.acct-admin-more {
+  border-top: 1px solid var(--border);
+}

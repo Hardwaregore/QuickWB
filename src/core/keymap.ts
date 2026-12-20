@@ -30,6 +30,7 @@ export type CommandId =
   | 'group'
   | 'ungroup'
   | 'editText'
+  | 'handwritingToLatex'
   | 'forward'
   | 'backward'
   | 'front'
@@ -82,6 +83,8 @@ export const COMMANDS: readonly Command[] = [
   cmd('group', 'Edit', 'Group selection', 'Mod+G'),
   cmd('ungroup', 'Edit', 'Ungroup selection', 'Mod+Shift+G'),
   cmd('editText', 'Edit', 'Edit text of selection', 'Enter'),
+  // No default key: every free letter is taken, and the Mod+Shift ones left belong to browsers.
+  cmd('handwritingToLatex', 'Edit', 'Turn handwriting into LaTeX'),
   cmd('forward', 'Edit', 'Bring forward', ']'),
   cmd('backward', 'Edit', 'Send backward', '['),
   cmd('front', 'Edit', 'Bring to front', 'Shift+]'),

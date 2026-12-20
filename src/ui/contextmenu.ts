@@ -4,14 +4,20 @@
  *
  * On open: if the pointer is over an (unlocked) element that is not
  * selected, select it (hitTestAll with 6 px / z tolerance); over empty board,
- * clear the selection. Over a LOCKED element (and no unlocked one), nothing
+ * clear the selection -- unless the pointer is inside the frame drawn around
+ * the selection (between the strokes of selected handwriting, say), where the
+ * click is about the selection and keeps it. Over a LOCKED element (and no unlocked one), nothing
  * is selected and the menu offers "Unlock" first, then Paste / Select all.
  * Items with a selection: Cut, Copy, Paste, Duplicate, Lock, Bring to front,
  * Bring forward, Send backward, Send to back, Select all, Delete. Always:
  * Paste, Select all; plus Unlock all whenever any element is locked (the
  * keyboard-opened menu never lands on a locked element).
+ * With pen strokes selected: "Turn handwriting into LaTeX" (disabled, with the
+ * reason as a note under it, when it cannot run).
  * Over a PDF page (also a locked one, or one drawn on), or with one selected,
  * the menu also offers "Export annotated PDF".
+ * On a view-only board (store.readOnly) only what reads the board is left:
+ * Copy, Export annotated PDF, Select all.
  * Suppresses the native menu on the canvas only. Closes on Escape, outside
  * click, scroll/zoom, or after running an item. Disabled in export mode and
  * while editing text. Positioned to stay inside the viewport.
@@ -28,7 +34,11 @@
 import type { App } from '../app';
 import { screenToWorld } from '../core/camera';
 import { hitTestAll } from '../core/elements';
+import { rotatePoint } from '../core/geometry';
+import { selectionFrame } from '../core/handles';
+import type { Point } from '../core/types';
 import { exportAnnotatedPdf, pdfPageAt, selectedPdfAsset } from '../pdf/export';
+import { HANDWRITING_LABEL, isPenStroke } from '../solve/handwriting';
 import { openMenu, type MenuEntry, type MenuHandle } from './widgets';
 
 const LONG_PRESS_MS = 500;
@@ -46,6 +56,14 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     app.tools.cancelGesture();
   };
 
+  /** Whether a world point lies in the frame drawn around the selection (its own box turned with it for one element, the box around them for several). */
+  const inSelectionFrame = (world: Point, pad: number): boolean => {
+    const frame = selectionFrame(store.selectedElements());
+    if (!frame) return false;
+    const p = rotatePoint(world, { x: frame.cx, y: frame.cy }, -frame.rotation);
+    return Math.abs(p.x - frame.cx) <= frame.w / 2 + pad && Math.abs(p.y - frame.cy) <= frame.h / 2 + pad;
+  };
+
   const open = (clientX: number, clientY: number): void => {
     handle?.close(false);
     if (store.mode === 'export' || store.editingId !== null) return;
@@ -59,12 +77,26 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     const lockedHit = !hit && finite ? hitTestAll(store.elements, world, HIT_TOLERANCE_PX / z, { includeLocked: true }) : null;
     // Pages are often locked to draw on them, or covered in drawings: look past both.
     const pageUnder = finite ? pdfPageAt(store.elements, world, HIT_TOLERANCE_PX / z) : null;
+    // Inside the selection's frame but on none of its elements (between pen strokes): still about the selection.
+    const kept = !hit && finite && inSelectionFrame(world, HIT_TOLERANCE_PX / z);
     const exportEntry = (assetId: string): MenuEntry => ({
       label: 'Export annotated PDF',
       icon: 'export',
       onSelect: () => void exportAnnotatedPdf(app, assetId),
     });
-    if (lockedHit?.locked) {
+    if (store.readOnly) {
+      if (hit && !store.selection.has(hit.id)) store.setSelection([hit.id]);
+      else if (!hit && !kept && store.selection.size > 0) store.setSelection([]);
+      const pdf = pageUnder?.assetId ?? selectedPdfAsset(store);
+      const viewing: MenuEntry[] = [];
+      if (store.selection.size > 0) viewing.push({ label: 'Copy', icon: 'copy', keys: 'Mod+C', onSelect: actions.copy });
+      if (pdf) viewing.push(exportEntry(pdf));
+      if (viewing.length > 0) viewing.push('separator');
+      viewing.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll });
+      show(clientX, clientY, viewing);
+      return;
+    }
+    if (lockedHit?.locked && !kept) {
       if (store.selection.size > 0) store.setSelection([]);
       const id = lockedHit.id;
       show(clientX, clientY, [
@@ -81,11 +113,24 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
         if (store.tool !== 'select') actions.setTool('select');
         store.setSelection([hit.id]);
       }
-    } else if (store.selection.size > 0) {
+    } else if (!kept && store.selection.size > 0) {
       store.setSelection([]);
     }
 
     const hasSel = store.selection.size > 0;
+    // Offered for pen strokes; when it cannot run, the reason is shown under it.
+    const handwritingEntries = (): MenuEntry[] => {
+      if (!store.selectedElements().some(isPenStroke)) return [];
+      const unavailable = actions.handwritingUnavailable();
+      const entry: MenuEntry = {
+        label: HANDWRITING_LABEL,
+        icon: 'handwriting',
+        command: 'handwritingToLatex',
+        disabled: unavailable !== null,
+        onSelect: actions.handwritingToLatex,
+      };
+      return unavailable === null ? [entry] : [entry, { text: unavailable, kind: 'note' }];
+    };
     const entries: MenuEntry[] = [];
     if (hasSel) {
       entries.push(
@@ -101,6 +146,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
         ...(store.selectedElements().some((el) => el.group !== undefined) ? [{ label: 'Ungroup', icon: 'ungroup' as const, keys: 'Mod+Shift+G', onSelect: actions.ungroupSelection }] : []),
         { label: 'Lock', icon: 'lock', keys: 'Mod+Shift+L', onSelect: actions.lockSelection },
         { label: 'Solve selection', icon: 'solve', onSelect: actions.solveSelection },
+        ...handwritingEntries(),
         'separator',
         { label: 'Bring to front', icon: 'front', keys: 'Shift+]', onSelect: () => actions.reorder('front') },
         { label: 'Bring forward', icon: 'forward', keys: ']', onSelect: () => actions.reorder('forward') },

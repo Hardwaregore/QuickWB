@@ -19,6 +19,10 @@
  * - After an attempt without an answer the server's state is unknown, so the
  *   next one sends even a board that looks like the last confirmed one (the
  *   change may have been undone meanwhile).
+ * - 409 'shared': the board became shared elsewhere and is edited live now.
+ *   Nothing is sent any more; onShared() is told (the page then opens it live,
+ *   keeping what was changed here since `savedData`). The status stays
+ *   'saving' meanwhile: the changes are not lost, they go another way.
  * - 404: 'gone' when verifyUser() confirms the same user is signed in, else
  *   'signedout' (another user's cookie sees this board as missing).
  * - 413: status 'toolarge'; tried again after the next change. Other errors:
@@ -66,6 +70,8 @@ export interface SyncOptions {
   readonly onStatus?: (status: SyncStatus, message: string) => void;
   /** The server already holds capture() as it is now (no save until something differs). */
   readonly clean?: boolean;
+  /** A save was refused because the board is shared now (409 'shared'): it has to be opened live. */
+  readonly onShared?: () => void;
 }
 
 export const SAVE_DELAY_MS = 800;
@@ -136,7 +142,7 @@ export class BoardSync {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inflight: Promise<void> | null = null;
   private failures = 0;
-  private blocked: 'signedout' | 'conflict' | 'gone' | null = null;
+  private blocked: 'signedout' | 'conflict' | 'gone' | 'shared' | null = null;
   private problem: 'retrying' | 'toolarge' | 'failed' | null = null;
   private paused = false;
   private lastStatus: SyncStatus = 'saved';
@@ -154,7 +160,22 @@ export class BoardSync {
   }
 
   get status(): SyncStatus {
+    if (this.blocked === 'shared') return 'saving';
     return this.blocked ?? this.problem ?? (this.unsaved ? 'saving' : 'saved');
+  }
+
+  /** True once a save answered that the board is shared now (see onShared). */
+  get shared(): boolean {
+    return this.blocked === 'shared';
+  }
+
+  /**
+   * The board data the server last confirmed (null when nothing was saved or
+   * loaded yet: an empty board). What this tab changed since is the difference
+   * to it.
+   */
+  get savedData(): BoardData | null {
+    return this.stored === null ? null : (JSON.parse(this.stored) as BoardData);
   }
   /** Why the status is not 'saved' / 'saving' ('' when there is nothing to say). */
   get message(): string {
@@ -308,7 +329,7 @@ export class BoardSync {
         saved = await api.saveBoard(boardId, body);
       } catch (err) {
         if (isTransient(err)) this.lostAnswer(dataJson, print);
-        if (err instanceof ApiFailure && err.status === 409 && (await this.adoptStored())) return await this.attempt(revision);
+        if (err instanceof ApiFailure && err.status === 409 && err.code !== 'shared' && (await this.adoptStored())) return await this.attempt(revision);
         throw err;
       }
       this.version = saved.version;
@@ -388,6 +409,12 @@ export class BoardSync {
     const status = err instanceof ApiFailure ? err.status : -1;
     if (status === 401) {
       this.blocked = 'signedout';
+    } else if (status === 409 && err instanceof ApiFailure && err.code === 'shared') {
+      this.blocked = 'shared';
+      this.detail = '';
+      this.clearTimer();
+      // After this attempt has finished (the caller pauses and replaces this object).
+      queueMicrotask(() => this.opts.onShared?.());
     } else if (status === 409) {
       this.blocked = 'conflict';
       this.detail = 'This board was changed somewhere else.';

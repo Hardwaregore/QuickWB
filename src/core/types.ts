@@ -83,6 +83,14 @@ export interface Style {
   /** Only used by 'line' elements. */
   readonly arrowStart: ArrowHead;
   readonly arrowEnd: ArrowHead;
+  /**
+   * Roundness of the corners of rect, diamond and note elements: a SHARE in
+   * 0..0.5, not a length (0 sharp, 0.5 as round as the shape can be; see
+   * core/corners.ts). The same in prefs and on elements. Absent = the look
+   * shapes always had (rect slightly rounded, note a little, diamond sharp).
+   * Other element types never carry it.
+   */
+  readonly cornerRadius?: number;
 }
 
 interface BaseElement {
@@ -334,7 +342,16 @@ export type ChangeKind =
   | 'assets'
   | 'solve'
   /** Derived sizes changed (math engine loaded): repaint, nothing to save. */
-  | 'measure';
+  | 'measure'
+  /** Store.access changed (a shared board became view only, or editable again). */
+  | 'access';
+
+/**
+ * How the board on screen may change (Store.access): 'edit' a board only this
+ * user edits; 'live' a shared board, where every change reaches everyone on
+ * it; 'view' a shared board this user may only look at.
+ */
+export type BoardAccessMode = 'edit' | 'live' | 'view';
 
 /** Oriented box around the current selection (see core/handles.ts). */
 export interface SelectionFrame {

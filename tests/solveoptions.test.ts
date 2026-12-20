@@ -28,19 +28,29 @@ import { rect } from './helpers';
 
 const BASE: SolveSettings = { apiKey: 'sk-ant-test', model: 'claude-opus-5-5' };
 const CAPTURE: SolveCapture = { imageBase64: 'AAAA', mediaType: 'image/png', width: 10, height: 10, typedText: [] };
-const RESULT: SolveResult = { problem: 'P', answer: 'x = 4', solution: 'because', graphs: [], diagrams: [] };
+const RESULT: SolveResult = {
+  problem: 'P',
+  steps: [{ title: '', text: 'because', math: '' }],
+  answer: 'x = 4',
+  annotations: [],
+  edits: [],
+  drawings: [],
+  graphs: [],
+  diagrams: [],
+  figures: [],
+};
 const REGION: Rect = { x: 0, y: 0, w: 200, h: 100 };
 
 describe('solver options', () => {
   it('fills in the defaults and stores only what differs from them', () => {
     expect(solveOptions(BASE)).toEqual(DEFAULT_SOLVE_OPTIONS);
     expect(sanitizeSolveSettings({ ...BASE, ...DEFAULT_SOLVE_OPTIONS })).toEqual(BASE);
-    const chosen = { ...BASE, effort: 'max', showWork: false, visuals: false, showThinking: false, instructions: 'Use SI units.' };
+    const chosen = { ...BASE, effort: 'max', showWork: false, visuals: false, showThinking: false, instructions: 'Use SI units.', annotate: false };
     expect(sanitizeSolveSettings(chosen)).toEqual(chosen);
   });
 
   it('drops junk and bounds the instructions', () => {
-    expect(sanitizeSolveSettings({ ...BASE, effort: 'extreme', showWork: 'no', instructions: 7 })).toEqual(BASE);
+    expect(sanitizeSolveSettings({ ...BASE, effort: 'extreme', showWork: 'no', instructions: 7, annotate: 'off' })).toEqual(BASE);
     const long = sanitizeSolveSettings({ ...BASE, instructions: 'a'.repeat(INSTRUCTIONS_MAX_CHARS + 50) });
     expect(long.instructions).toHaveLength(INSTRUCTIONS_MAX_CHARS);
   });
@@ -56,7 +66,9 @@ describe('the request', () => {
     expect(built.system).toContain('<instructions>\nIn French.\n</instructions>');
     expect(built.system).toContain('"show work" off');
     expect(built.system).toContain('graphs and diagrams off');
-    expect(buildSystemPrompt()).toBe(SOLVE_SYSTEM_PROMPT);
+    // Nothing beyond the basics offered and nothing chosen: the sketch is all that is added.
+    expect(buildSystemPrompt().startsWith(SOLVE_SYSTEM_PROMPT)).toBe(true);
+    expect(buildSystemPrompt({ ...DEFAULT_SOLVE_OPTIONS, visuals: false })).not.toContain('frame "figure"');
     expect(SOLVE_SYSTEM_PROMPT).toContain('LaTeX');
   });
 
@@ -105,7 +117,7 @@ describe('the request', () => {
   it('leaves out what was turned off, but never the only thing there is', async () => {
     const off = { ...BASE, showWork: false };
     const ask = (result: SolveResult) => requestSolve({ capture: CAPTURE, settings: off }, fake([], answer(result)));
-    expect(await ask(RESULT)).toEqual({ ...RESULT, solution: '' });
+    expect(await ask(RESULT)).toEqual({ ...RESULT, steps: [] });
     const explanation = { ...RESULT, answer: '' };
     expect(await ask(explanation)).toEqual(explanation);
   });
@@ -125,9 +137,9 @@ describe('LaTeX in replies', () => {
   });
 
   it('keeps backslashes through parsing and sanitising, and cuts before a formula', () => {
-    const solution = '$\\frac{a}{b} \\neq \\sqrt{2}$\nand $$\\int_0^1 x\\,dx$$';
-    const clean = sanitizeSolveResult(JSON.parse(JSON.stringify({ ...RESULT, solution })));
-    expect(clean.solution).toBe(solution);
+    const text = '$\\frac{a}{b} \\neq \\sqrt{2}$\nand $$\\int_0^1 x\\,dx$$';
+    const clean = sanitizeSolveResult(JSON.parse(JSON.stringify({ ...RESULT, steps: [{ title: '', text, math: '\\frac{1}{2}' }] })));
+    expect(clean.steps).toEqual([{ title: '', text, math: '\\frac{1}{2}' }]);
     expect(mathSafeCut('abc $x + y$ def', 7)).toBe(4);
     expect(mathSafeCut('abc def', 5)).toBe(5);
     expect(inlineMath('so $$x = 1$$ holds')).toBe('so $x = 1$ holds');

@@ -11,17 +11,27 @@
  * small flyout (shows the last used shape); same for arrow/line. The
  * active tool is highlighted; reflects store.tool and store.toolLocked live.
  * Each button has a tooltip with its current shortcut and an aria-label; the
- * toolbar has role="toolbar". Hidden in export mode.
+ * toolbar has role="toolbar". Hidden in export mode. On a view-only board
+ * (store.readOnly) only select and hand are left (liveboard.css hides the rest).
+ * The Solve button looks unavailable (aria-disabled, dimmed) whenever Solve
+ * cannot be used here (actions.solveUnavailable: signed out, view only, off
+ * for this board or the organization's keys), and its tooltip, focus and a
+ * long press on a touch screen say why; pressing it says so too.
  * Also mounts the empty-board hint (emptyhint.ts), which points at it.
  */
 import type { App } from '../app';
+import { VIEW_TOOLS } from '../core/store';
 import type { ToolId } from '../core/types';
-import { SOLVE_AVAILABILITY_EVENT, solveAvailable } from '../solve/settings';
+import { solveBlockedTip } from '../solve/availability';
+import { SOLVE_AVAILABILITY_EVENT, SOLVE_SIGN_IN_NOTE, solveAvailable } from '../solve/settings';
 import { h } from './dom';
 import { mountEmptyHint } from './emptyhint';
 import { icon, type IconName } from './icons';
 import { TOOL_LABELS } from './shortcutlist';
 import { iconButton, setButtonIcon, setCommandTip, type TipPos } from './widgets';
+
+/** A touch held this long on an unavailable Solve button says why (touch screens show no tooltips). */
+const LONG_PRESS_MS = 500;
 
 interface Group {
   readonly label: string;
@@ -41,6 +51,8 @@ export function mountToolbar(app: App, root: HTMLElement): void {
   bar.append(scroller);
 
   const toolButtons = new Map<ToolId, HTMLButtonElement>();
+  /** Shows whether Solve can be used now (set up with the Solve button). */
+  let refreshSolve = (): void => undefined;
   const groups: Group[] = [];
   let flyout: { el: HTMLElement; group: Group; close: (focusButton: boolean) => void } | null = null;
 
@@ -53,15 +65,57 @@ export function mountToolbar(app: App, root: HTMLElement): void {
       onClick: () => actions.setTool(tool),
     });
     btn.setAttribute('aria-pressed', 'false');
+    if (VIEW_TOOLS.has(tool)) btn.classList.add('view-tool');
     toolButtons.set(tool, btn);
     if (tool === 'solve') {
-      // Not `disabled`: pressing it says why.
-      const refresh = (): void => {
-        if (solveAvailable()) btn.removeAttribute('aria-disabled');
-        else btn.setAttribute('aria-disabled', 'true');
+      // Not `disabled`: pressing it says why, and a disabled button shows no tooltip.
+      const why = (): string | null => (actions.solveUnavailable ? actions.solveUnavailable() : solveAvailable() ? null : SOLVE_SIGN_IN_NOTE);
+      refreshSolve = (): void => {
+        const reason = why();
+        // Its name stays "Solve"; the tooltip (and the description read with it) gives the reason.
+        setCommandTip(btn, TOOL_LABELS.solve, 'tool.solve');
+        if (reason === null) {
+          btn.removeAttribute('aria-disabled');
+          btn.removeAttribute('aria-description');
+        } else {
+          btn.setAttribute('aria-disabled', 'true');
+          btn.dataset.tip = solveBlockedTip(TOOL_LABELS.solve, reason);
+          btn.setAttribute('aria-description', reason);
+        }
       };
-      refresh();
-      window.addEventListener(SOLVE_AVAILABILITY_EVENT, refresh);
+      refreshSolve();
+      window.addEventListener(SOLVE_AVAILABILITY_EVENT, refreshSolve);
+      // What decides it can change without an event (the key source of another tab): look again when it is about to be read.
+      btn.addEventListener('pointerenter', refreshSolve);
+      btn.addEventListener('focus', refreshSolve);
+      let press: ReturnType<typeof setTimeout> | undefined;
+      let told = false;
+      btn.addEventListener('pointerdown', (e) => {
+        clearTimeout(press);
+        told = false;
+        if (e.pointerType !== 'touch') return;
+        press = setTimeout(() => {
+          const reason = why();
+          if (reason === null) return;
+          told = true;
+          app.toast(reason);
+        }, LONG_PRESS_MS);
+      });
+      for (const end of ['pointerup', 'pointercancel', 'pointerleave'] as const) btn.addEventListener(end, () => clearTimeout(press));
+      // The long press already said it: its release is no tap as well.
+      btn.addEventListener(
+        'click',
+        (e) => {
+          if (!told) return;
+          told = false;
+          e.stopImmediatePropagation();
+        },
+        { capture: true },
+      );
+      // A long press may open the browser's context menu on the button instead.
+      btn.addEventListener('contextmenu', (e) => {
+        if (btn.getAttribute('aria-disabled') === 'true') e.preventDefault();
+      });
     }
     return btn;
   };
@@ -275,7 +329,9 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     lockBtn.classList.toggle('on', store.toolLocked);
     setCommandTip(lockBtn, store.toolLocked ? 'Tool stays active' : 'Keep tool active', 'toggleToolLock');
     bar.hidden = store.mode === 'export';
-    if (bar.hidden) flyout?.close(false);
+    bar.classList.toggle('view-only', store.readOnly);
+    refreshSolve();
+    if (bar.hidden || store.readOnly) flyout?.close(false);
     if (!bar.contains(document.activeElement)) setRoving();
   };
 
@@ -288,6 +344,6 @@ export function mountToolbar(app: App, root: HTMLElement): void {
 
   sync();
   store.subscribe((changed) => {
-    if (changed.has('tool') || changed.has('mode')) sync();
+    if (changed.has('tool') || changed.has('mode') || changed.has('access')) sync();
   });
 }

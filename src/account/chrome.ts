@@ -1,5 +1,5 @@
 /**
- * The account's floating chrome: the button beside Export (wide screens), the
+ * The account's floating chrome: the button beside Share (wide screens), the
  * quiet save status beside the Home button (home/topbar.ts, also used for the
  * browser's own boards) and the notice saying that the board on screen is this
  * browser's, not the account's.
@@ -13,7 +13,7 @@ export function mountAccountButton(root: HTMLElement, label: string, onClick: (b
   const button = h('button', { type: 'button', class: 'qwb-account-btn card' }, icon('user', 20));
   setTip(button, label, undefined, 'left');
   button.addEventListener('click', () => onClick(button));
-  // Inside the Export button's box, so it moves and hides with it.
+  // Inside the Share button's box, so it moves and hides with it.
   (root.querySelector('.export-wrap') ?? root).prepend(button);
   return button;
 }
@@ -67,12 +67,15 @@ export function mountStatus(slot: HTMLElement, kind: 'qwb-sync' | 'qwb-local', o
   };
 }
 
+/** The pill for the whole-board saver (sync.ts BoardSync) of a board only its owner edits. */
+export function syncStatusView(status: SyncStatus, message: string): StatusView {
+  const tone = status === 'saved' ? 'ok' : status === 'saving' ? 'busy' : 'problem';
+  return { status, tone, text: STATUS_TEXT[status], message };
+}
+
 export function mountSyncIndicator(slot: HTMLElement, onClick: () => void): (status: SyncStatus, message: string) => void {
   const show = mountStatus(slot, 'qwb-sync', onClick);
-  const set = (status: SyncStatus, message: string): void => {
-    const tone = status === 'saved' ? 'ok' : status === 'saving' ? 'busy' : 'problem';
-    show({ status, tone, text: STATUS_TEXT[status], message });
-  };
+  const set = (status: SyncStatus, message: string): void => show(syncStatusView(status, message));
   set('saved', '');
   return set;
 }

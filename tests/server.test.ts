@@ -1,179 +1,13 @@
 /** The account API over real HTTP, on a temporary data directory with a cheap password cost. */
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { createServer, request, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { request } from 'node:http';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { createApi, type Api, type ApiOptions } from '../server/api.ts';
+import { describe, expect, it } from 'vitest';
 import { optionsFromEnv } from '../server/config.ts';
 import { DB_FILE } from '../server/db.ts';
 import { rateLimitKey } from '../server/http.ts';
 import { BusyError, ByteBudget, DEFAULT_LIMITS, Gate } from '../server/ratelimit.ts';
-
-const FAST = { N: 1024, r: 8, p: 1 };
-const PASSWORD = 'correct horse battery';
-const WIDE = { perUser: 1000, perIp: 1000, windowMs: 60_000 };
-const DAY = 24 * 60 * 60 * 1000;
-
-interface Harness {
-  readonly dir: string;
-  readonly base: string;
-  api: Api;
-  readonly logs: string[];
-  restart(more?: Partial<ApiOptions>): void;
-}
-
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-async function start(options: Partial<ApiOptions> = {}): Promise<Harness> {
-  const dir = await mkdtemp(join(tmpdir(), 'quickwb-test-'));
-  const logs: string[] = [];
-  const all: ApiOptions = {
-    dataDir: join(dir, 'data'),
-    scrypt: FAST,
-    limits: { login: WIDE, register: WIDE, password: WIDE },
-    log: (message) => logs.push(message),
-    ...options,
-  };
-  const harness = {
-    dir: all.dataDir,
-    base: '',
-    api: createApi(all),
-    logs,
-    restart(more: Partial<ApiOptions> = {}): void {
-      harness.api.close();
-      harness.api = createApi({ ...all, ...more });
-    },
-  };
-  const server: Server = createServer((req, res) => {
-    if (harness.api.handle(req, res) === false) res.writeHead(418).end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  harness.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  cleanups.push(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    harness.api.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-  return harness;
-}
-
-interface Reply {
-  readonly status: number;
-  // Test code: the shape is what each assertion expects.
-  readonly body: any;
-  readonly bytes: Buffer;
-  readonly headers: Headers;
-}
-
-/** One browser: keeps its cookie and sends the CSRF header. */
-class Client {
-  cookie = '';
-  private readonly server: Harness;
-
-  constructor(server: Harness) {
-    this.server = server;
-  }
-
-  async send(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
-    const raw = body instanceof Uint8Array;
-    const res = await fetch(`${this.server.base}${path}`, {
-      method,
-      headers: {
-        ...(method === 'GET' || method === 'HEAD' ? {} : { 'x-quickwb': '1' }),
-        ...(this.cookie ? { cookie: this.cookie } : {}),
-        ...(body === undefined || raw ? {} : { 'content-type': 'application/json' }),
-        ...headers,
-      },
-      body: body === undefined ? undefined : raw ? (body as Uint8Array<ArrayBuffer>) : typeof body === 'string' ? body : JSON.stringify(body),
-    });
-    const set = res.headers.get('set-cookie');
-    if (set) {
-      const pair = set.split(';')[0]!;
-      this.cookie = pair.endsWith('=') ? '' : pair;
-    }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    const json = res.headers.get('content-type')?.startsWith('application/json') && bytes.length > 0;
-    return { status: res.status, body: json ? JSON.parse(bytes.toString('utf8')) : null, bytes, headers: res.headers };
-  }
-
-  get = (path: string): Promise<Reply> => this.send('GET', path);
-
-  register(username: string, password = PASSWORD): Promise<Reply> {
-    return this.send('POST', '/api/register', { username, password });
-  }
-
-  login(username: string, password = PASSWORD): Promise<Reply> {
-    return this.send('POST', '/api/login', { username, password });
-  }
-
-  async board(name = 'Board'): Promise<string> {
-    const reply = await this.send('POST', '/api/boards', { name });
-    expect(reply.status).toBe(201);
-    return reply.body.id as string;
-  }
-
-  save(id: string, version: number, data: unknown = { document: {}, prefs: {}, theme: 'light' }, assetIds: string[] = []): Promise<Reply> {
-    return this.send('PUT', `/api/boards/${id}`, { version, data, assetIds });
-  }
-
-  upload(boardId: string, assetId: string, bytes: Uint8Array, name = 'a.bin', mime = 'application/octet-stream'): Promise<Reply> {
-    return this.send('PUT', `/api/boards/${boardId}/assets/${assetId}`, bytes, {
-      'x-asset-name': encodeURIComponent(name),
-      'x-asset-mime': mime,
-    });
-  }
-}
-
-async function signedIn(server: Harness, username = 'alice'): Promise<Client> {
-  const client = new Client(server);
-  expect((await client.register(username)).status).toBe(201);
-  return client;
-}
-
-const code = (reply: Reply): [number, string] => [reply.status, reply.body?.error?.code];
-
-/** Announces `length` bytes and writes them `size` at a time, one every `everyMs`, until it is answered. */
-function drip(server: Harness, path: string, cookie: string, length: number, size: number, everyMs: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    let sent = 0;
-    const headers = { 'x-quickwb': '1', cookie, 'content-length': String(length) };
-    const req = request(`${server.base}${path}`, { method: 'PUT', headers }, (res) => {
-      clearInterval(timer);
-      res.resume();
-      resolve(res.statusCode ?? 0);
-      req.destroy();
-    });
-    req.on('error', (err) => {
-      clearInterval(timer);
-      reject(err);
-    });
-    const timer = setInterval(() => {
-      const n = Math.min(size, length - sent);
-      if (n > 0) req.write(Buffer.alloc(n));
-      sent += n;
-    }, everyMs);
-  });
-}
-
-/** Sends a request by hand, for headers fetch will not set and bodies it cannot leave unfinished. */
-function raw(server: Harness, method: string, path: string, headers: Record<string, string>, body = ''): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const req = request(`${server.base}${path}`, { method, headers }, (res) => {
-      res.resume();
-      resolve(res.statusCode ?? 0);
-      req.destroy();
-    });
-    req.on('error', reject);
-    req.write(body);
-    if (!headers['content-length']) req.end();
-  });
-}
+import { Client, code, DAY, drip, PASSWORD, raw, signedIn, start, WIDE, type Reply } from './serverhelpers.ts';
 
 describe('accounts and sessions', () => {
   it('leaves other paths to the caller', async () => {
@@ -186,7 +20,13 @@ describe('accounts and sessions', () => {
   it('registers, reports, logs out and logs in, with a private cookie', async () => {
     const server = await start();
     const client = new Client(server);
-    expect((await client.get('/api/session')).body).toEqual({ app: 'quickwb', user: null, signupAllowed: true });
+    expect((await client.get('/api/session')).body).toEqual({
+      app: 'quickwb',
+      user: null,
+      signupAllowed: true,
+      signup: 'open',
+      features: { latex: false },
+    });
 
     const registered = await client.register('Alice');
     expect(registered.status).toBe(201);
@@ -296,6 +136,7 @@ describe('accounts and sessions', () => {
 
   it('deletes an account with all its data, only with the password', async () => {
     const server = await start();
+    await signedIn(server, 'admin'); // the first account is the admin, who could not go
     const client = await signedIn(server);
     const id = await client.board();
     await client.upload(id, 'a1', Buffer.from('bytes'));
@@ -338,10 +179,24 @@ describe('settings, boards and assets', () => {
     const first = await client.board('  First  ');
     now += 10;
     const second = await client.board('Second');
+    const owner = (await client.get('/api/session')).body.user;
     expect((await client.get(`/api/boards/${first}`)).body).toEqual({
-      meta: { id: first, name: 'First', updatedAt: 5000, version: 0 },
+      meta: {
+        id: first,
+        name: 'First',
+        updatedAt: 5000,
+        version: 0,
+        access: { role: 'owner', manage: true, via: 'owner' },
+        owner: { id: owner.id, username: 'alice', displayName: '', avatar: 0 },
+        org: null,
+        shared: false,
+        withOthers: false,
+      },
       data: null,
       assets: [],
+      live: null,
+      view: null,
+      aiOff: [],
     });
 
     now += 10;
@@ -351,10 +206,15 @@ describe('settings, boards and assets', () => {
     expect((await client.get('/api/boards')).body.boards.map((b: { id: string }) => b.id)).toEqual([first, second]);
 
     const renamed = await client.send('PATCH', `/api/boards/${second}`, { name: 'Renamed' });
-    expect(renamed.body).toEqual({ id: second, name: 'Renamed', updatedAt: 5010, version: 0 });
+    expect(renamed.body).toMatchObject({ id: second, name: 'Renamed', updatedAt: 5010, version: 0, shared: false });
     expect((await client.get('/api/boards')).body.boards[1].name).toBe('Renamed');
     expect(code(await client.send('PATCH', `/api/boards/${second}`, { name: '   ' }))).toEqual([400, 'invalid']);
     expect(code(await client.send('POST', '/api/boards', { name: 'x'.repeat(121) }))).toEqual([400, 'invalid']);
+    // Others see board names now (sharing): no reordering or line breaks, as for every name people see.
+    for (const bad of ['Grades \u202Etxt.exe\u202C', 'two\nlines', 'tab\there', '\u2066x\u2069', 'line\u2028sep']) {
+      expect(code(await client.send('POST', '/api/boards', { name: bad })), JSON.stringify(bad)).toEqual([400, 'invalid']);
+      expect(code(await client.send('PATCH', `/api/boards/${second}`, { name: bad })), JSON.stringify(bad)).toEqual([400, 'invalid']);
+    }
 
     expect((await client.send('DELETE', `/api/boards/${second}`)).status).toBe(204);
     expect((await client.send('DELETE', `/api/boards/${second}`)).status).toBe(404);
@@ -456,6 +316,12 @@ describe('protection', () => {
       ['DELETE', '/api/boards/x'],
       ['GET', '/api/boards/x/assets/y'],
       ['PUT', '/api/boards/x/assets/y'],
+      ['PUT', '/api/boards/x/view'],
+      ['GET', '/api/profile'],
+      ['PATCH', '/api/profile'],
+      ['PUT', '/api/profile/avatar'],
+      ['DELETE', '/api/profile/avatar'],
+      ['GET', '/api/users/lookup?name=alice'],
     ];
     for (const [method, path] of routes) {
       expect(code(await client.send(method, path)), `${method} ${path}`).toEqual([401, 'unauthenticated']);
@@ -866,14 +732,50 @@ describe('encryption at rest', () => {
 
 describe('environment', () => {
   it('reads the settings and rejects nonsense', () => {
-    expect(optionsFromEnv({})).toMatchObject({ allowSignup: true, maxUsers: 20, quotaBytes: 2048 * 1024 * 1024 });
+    expect(optionsFromEnv({})).toMatchObject({
+      allowSignup: true,
+      signup: 'open',
+      maxUsers: 20,
+      quotaBytes: 2048 * 1024 * 1024,
+      admins: [],
+      latexUser: 'nobody',
+      aiUpstream: 'https://api.anthropic.com',
+    });
+    expect(optionsFromEnv({}).pdflatex).toBeUndefined();
     expect(optionsFromEnv({}).dataDir).toBe(join(import.meta.dirname, '..', 'data'));
     expect(optionsFromEnv({ QUICKWB_DATA_DIR: '/srv/q', QUICKWB_QUOTA_MB: '1', QUICKWB_ALLOW_SIGNUP: 'false' })).toEqual({
       dataDir: '/srv/q',
       quotaBytes: 1024 * 1024,
       allowSignup: false,
+      signup: 'closed',
       maxUsers: 20,
+      admins: [],
+      latexUser: 'nobody',
+      aiUpstream: 'https://api.anthropic.com',
     });
+    expect(
+      optionsFromEnv({
+        QUICKWB_ALLOW_SIGNUP: 'false',
+        QUICKWB_SIGNUP: 'Approval',
+        QUICKWB_ADMINS: ' Alice, bob ,,',
+        QUICKWB_PDFLATEX: '/opt/tex/pdflatex',
+        QUICKWB_AI_UPSTREAM: 'http://127.0.0.1:9/',
+        QUICKWB_LATEX_USER: ' texrunner ',
+      }),
+    ).toMatchObject({
+      signup: 'approval',
+      allowSignup: true,
+      admins: ['alice', 'bob'],
+      pdflatex: '/opt/tex/pdflatex',
+      latexUser: 'texrunner',
+      aiUpstream: 'http://127.0.0.1:9',
+    });
+    expect(optionsFromEnv({ QUICKWB_PDFLATEX: 'off' }).pdflatex).toBe(false);
+    expect(() => optionsFromEnv({ QUICKWB_SIGNUP: 'maybe' })).toThrow(/QUICKWB_SIGNUP/);
+    expect(() => optionsFromEnv({ QUICKWB_ADMINS: 'a b' })).toThrow(/QUICKWB_ADMINS/);
+    expect(() => optionsFromEnv({ QUICKWB_PDFLATEX: 'pdflatex' })).toThrow(/QUICKWB_PDFLATEX/);
+    expect(() => optionsFromEnv({ QUICKWB_AI_UPSTREAM: 'ftp://x' })).toThrow(/QUICKWB_AI_UPSTREAM/);
+    expect(() => optionsFromEnv({ QUICKWB_LATEX_USER: 'no body; rm' })).toThrow(/QUICKWB_LATEX_USER/);
     expect(optionsFromEnv({ QUICKWB_MAX_ACCOUNTS: '3' })).toMatchObject({ maxUsers: 3 });
     expect(() => optionsFromEnv({ QUICKWB_QUOTA_MB: 'lots' })).toThrow(/QUICKWB_QUOTA_MB/);
     expect(() => optionsFromEnv({ QUICKWB_MAX_ACCOUNTS: '-1' })).toThrow(/QUICKWB_MAX_ACCOUNTS/);

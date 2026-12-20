@@ -215,7 +215,8 @@ export class Board {
       strokePath(ctx, elementScreenOutline(single, camera, vp), false);
       ctx.globalAlpha = 1;
       ctx.lineWidth = OVERLAY_WIDTH;
-      for (const hd of lineHandles(single, camera)) this.drawHandle(ctx, hd, true, 0, vp);
+      // A view-only board has nothing to grab.
+      if (!store.readOnly) for (const hd of lineHandles(single, camera)) this.drawHandle(ctx, hd, true, 0, vp);
       return;
     }
     const frame = selectionFrame(els);
@@ -230,7 +231,7 @@ export class Board {
     }
     const corners = frameCorners(frame).map((p) => worldToScreen(camera, p));
     const outline = new PathBuilder(viewBox(vp.w, vp.h, 8)).polygon(corners.flatMap((p) => [p.x, p.y]));
-    const handles = frameHandles(frame, camera);
+    const handles = store.readOnly ? [] : frameHandles(frame, camera);
     const rotate = handles.find((hd) => hd.id === 'rotate');
     if (rotate) {
       // Stem from the top edge centre to the rotate handle.

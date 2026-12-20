@@ -1,4 +1,4 @@
-/* Accounts: dialogs, the button beside Export and notices (the save status is in home/home.css). Uses the tokens from styles.css. */
+/* Accounts: dialogs, the button beside Share and notices (the save status is in home/home.css). Uses the tokens from styles.css. */
 
 /* The menu grows by the account entries: it must still fit a small screen. */
 .menu.main-menu {
@@ -6,7 +6,7 @@
   overflow-y: auto;
 }
 
-/* ---------- button beside Export (wide screens) ---------- */
+/* ---------- button beside Share (wide screens) ---------- */
 
 .export-wrap {
   gap: 8px;
@@ -300,33 +300,13 @@ input.qwb-hidden {
 
 /* ---------- the account page ---------- */
 
-.qwb-account-inner {
-  max-width: 680px;
-}
-.qwb-acct-section {
-  margin-bottom: 16px;
-  padding: 4px 20px 20px;
-}
-.qwb-acct-section .qwb-form {
-  margin-top: 8px;
-}
-.qwb-acct-section .qwb-section {
-  margin: 12px 0 0;
-  font-size: 16px;
-  font-weight: 650;
-}
-.qwb-back {
-  display: inline-block;
-  margin: 0 0 6px -4px;
-  padding: 2px 4px;
-  font-size: 14px;
-}
-.qwb-saved {
-  margin-right: auto;
-  align-self: center;
-  color: var(--ink-2);
+/*
+ * The page itself is styled in page/page.css (the frame) and page/kit.css
+ * (what sections are built from). Some of its elements also carry older
+ * names that tests look for (.qwb-acct-section on cards, .qwb-back,
+ * .qwb-saved, .qwb-password-form, .qwb-delete-form, .qwb-error): those names
+ * have no styles of their own.
+ */
+.qwb-account-page .qwb-warning {
   font-size: 13px;
-}
-.qwb-saved.problem {
-  color: var(--danger);
 }

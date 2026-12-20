@@ -14,11 +14,21 @@
  *   selected while the editor is open. Every method below enforces it
  *   (setSelection, addElements({select}), undo/redo, setEditing(null), setTool),
  *   so creation tools never act on (style, delete) a hidden selection.
+ * - Remote edits (live collaboration) arrive through `applyRemote`: they are
+ *   not an undo step and are rebased into every snapshot, so undo and redo
+ *   only ever revert the local user's own changes.
+ * - View only (`access === 'view'`, a viewer of a shared board): the one
+ *   choke point for every local change. Element edits, undo / redo, text
+ *   editing and every tool but select and hand are refused (onRefused is told),
+ *   so nothing the server would refuse is ever made here. Remote changes,
+ *   refit, loadDocument and the per-person camera / prefs / theme still work.
  */
 import { AssetStore } from './assets';
 import { clampZoom } from './camera';
 import { defaultPrefs } from './elements';
+import { indexById, RemoteRebase, shareIndex, validChanges, type RemoteChange } from './remote';
 import type {
+  BoardAccessMode,
   Camera,
   ChangeKind,
   DocumentData,
@@ -32,10 +42,14 @@ import type {
   WBElement,
 } from './types';
 
+export type { RemoteChange } from './remote';
 export type StoreListener = (changed: ReadonlySet<ChangeKind>) => void;
 export type AppMode = 'board' | 'export';
 
 const MAX_UNDO_STEPS = 200;
+
+/** The tools a view-only board keeps: looking around and selecting (to copy). */
+export const VIEW_TOOLS: ReadonlySet<ToolId> = new Set<ToolId>(['select', 'hand']);
 
 interface Snapshot {
   readonly elements: readonly WBElement[];
@@ -80,6 +94,10 @@ export class Store {
   private _crop: Rect | null = null;
   private _solve: SolveState | null = null;
   private _documentEpoch = 0;
+  private _access: BoardAccessMode = 'edit';
+
+  /** Told when a change was refused because the board is view only (the UI says so). */
+  onRefused: (() => void) | null = null;
 
   /** states[index] is the last committed state; undo steps back, redo forward. */
   private states: Snapshot[] = [{ elements: this._elements, selection: this._selection }];
@@ -142,6 +160,14 @@ export class Store {
   get documentEpoch(): number {
     return this._documentEpoch;
   }
+  /** See BoardAccessMode. */
+  get access(): BoardAccessMode {
+    return this._access;
+  }
+  /** True when nothing on the board may be changed here (access 'view'). */
+  get readOnly(): boolean {
+    return this._access === 'view';
+  }
   get canUndo(): boolean {
     return this.index > 0 || this.hasUncommitted;
   }
@@ -152,9 +178,15 @@ export class Store {
   get hasUncommitted(): boolean {
     return this._elements !== this.states[this.index].elements;
   }
+  /** The elements of the last commit (the same array as `elements` unless hasUncommitted). */
+  get committedElements(): readonly WBElement[] {
+    return this.states[this.index].elements;
+  }
 
+  /** The (first) element with this id in the working copy. O(1) after the first lookup on a given array. */
   getElement(id: string): WBElement | undefined {
-    return this._elements.find((e) => e.id === id);
+    const i = indexById(this._elements).get(id);
+    return i === undefined ? undefined : this._elements[i];
   }
   /** Selected elements in z-order. */
   selectedElements(): WBElement[] {
@@ -173,13 +205,14 @@ export class Store {
   // ----------------------------------------------------- element edits
   /** Replace the whole element list (transient). Drops selected / editing ids that no longer exist. */
   setElements(next: readonly WBElement[]): void {
-    if (next === this._elements) return;
+    if (next === this._elements || this.refused()) return;
     this.mutateElements(() => {
       this._elements = next;
     });
   }
   /** Append on top (transient). With select: true the selection becomes exactly these elements. */
   addElements(els: readonly WBElement[], opts?: { select?: boolean }): void {
+    if (this.refused()) return;
     const seen = new Set(this._elements.map((e) => e.id));
     const fresh: WBElement[] = [];
     for (const el of els) {
@@ -196,7 +229,7 @@ export class Store {
   }
   /** Replace existing elements, matched by id (transient). Unknown ids are ignored. */
   updateElements(updated: readonly WBElement[]): void {
-    if (updated.length === 0) return;
+    if (updated.length === 0 || this.refused()) return;
     const byId = new Map(updated.map((e) => [e.id, e] as const));
     let changed = false;
     const next = this._elements.map((e) => {
@@ -208,6 +241,7 @@ export class Store {
       return e;
     });
     if (!changed) return;
+    shareIndex(this._elements, next);
     this.mutateElements(() => {
       this._elements = next;
     });
@@ -215,7 +249,7 @@ export class Store {
   /** Remove by id (transient). Also removes them from the selection. */
   removeElements(ids: Iterable<string>): void {
     const drop = new Set(ids);
-    if (drop.size === 0) return;
+    if (drop.size === 0 || this.refused()) return;
     const next = this._elements.filter((e) => !drop.has(e.id));
     if (next.length === this._elements.length) return;
     this.mutateElements(() => {
@@ -241,6 +275,7 @@ export class Store {
       if (!next) {
         const mapped = els.map(one);
         next = mapped.every((el, i) => el === els[i]) ? els : mapped;
+        shareIndex(els, next);
         lists.set(els, next);
       }
       return next;
@@ -253,6 +288,46 @@ export class Store {
     if (elements === this._elements) return;
     this._elements = elements;
     this.emit(['measure']);
+  }
+
+  /**
+   * Applies element changes made by someone else (see RemoteChange) without
+   * an undo step. The batch is written into the working copy and rebased into
+   * every snapshot, undo and redo alike: an added element appears in all of
+   * them, a deleted one leaves all of them, a 'set' patches each snapshot's
+   * own version of the element (other fields stay as the local user had
+   * them), 'order' reorders the ids each snapshot has, 'move' moves the
+   * element in each snapshot that holds it. A 'put' of an element
+   * the working copy already holds only replaces it where it exists, so
+   * undoing its local creation still removes it.
+   *
+   * canUndo, canRedo and hasUncommitted do not change: during a gesture the
+   * gesture's own edits are kept, and a later rollback() returns to the
+   * (rebased) committed state. A 'put' leaves exactly `el` in the working
+   * copy. Selection, hover / eraser ids and the text-editing id are dropped
+   * for removed elements; replacing the edited element keeps the editor open.
+   */
+  applyRemote(changes: readonly RemoteChange[]): void {
+    const batch = validChanges(changes);
+    if (batch.length === 0) return;
+    const before = this._elements;
+    const historyBefore = this.historyKey();
+    const rebase = new RemoteRebase(batch);
+    // The working copy first: it decides which 'put's are additions.
+    const elements = rebase.list(before, true);
+    this.states = this.states.map((s) => {
+      const next = rebase.list(s.elements);
+      return next === s.elements ? s : { ...s, elements: next };
+    });
+    this._elements = elements;
+    const kinds: ChangeKind[] = [];
+    if (elements !== before) {
+      kinds.push('elements');
+      this.reconcile(kinds);
+      this.pruneOverlay(kinds);
+    }
+    if (this.historyKey() !== historyBefore) kinds.push('history');
+    this.emit(kinds);
   }
 
   // ----------------------------------------------------------- history
@@ -281,11 +356,13 @@ export class Store {
    * that step (existing ids only; nothing outside the select tool). Clears editingId.
    */
   undo(): void {
+    if (this.refused()) return;
     this.pushState();
     if (this.index === 0) return;
     this.restore(this.index - 1);
   }
   redo(): void {
+    if (this.refused()) return;
     if (this.index >= this.states.length - 1) return;
     this.restore(this.index + 1);
   }
@@ -325,6 +402,7 @@ export class Store {
   }
   /** Always clears editingId; switching away from 'select' also clears the selection. */
   setTool(tool: ToolId): void {
+    if (!VIEW_TOOLS.has(tool) && this.refused()) return;
     const kinds: ChangeKind[] = [];
     if (tool !== this._tool) {
       this._tool = tool;
@@ -349,7 +427,8 @@ export class Store {
     const next: Record<string, unknown> = { ...this._prefs };
     let changed = false;
     for (const [k, v] of Object.entries(patch)) {
-      if (v === undefined || !(k in next) || next[k] === v) continue;
+      // cornerRadius is the one optional Style field: absent until first picked.
+      if (v === undefined || !(k in next || k === 'cornerRadius') || next[k] === v) continue;
       next[k] = v;
       changed = true;
     }
@@ -367,6 +446,7 @@ export class Store {
    * element; stopping outside the select tool clears the selection.
    */
   setEditing(id: string | null): void {
+    if (id !== null && this.refused()) return;
     const kinds: ChangeKind[] = [];
     if (id !== null) {
       if (!this.getElement(id)) return;
@@ -440,6 +520,34 @@ export class Store {
     this.emit(['solve']);
   }
 
+  /**
+   * Switch between editing and view only (see BoardAccessMode). Becoming view
+   * only drops what the user had not committed, closes the text editor and
+   * leaves a creation tool for the select tool.
+   */
+  setAccess(access: BoardAccessMode): void {
+    if (access === this._access) return;
+    const kinds: ChangeKind[] = ['access'];
+    if (access === 'view') {
+      const before = this._elements;
+      const historyBefore = this.historyKey();
+      this._elements = this.states[this.index].elements;
+      if (this._elements !== before) kinds.push('elements');
+      if (this._editingId !== null) {
+        this._editingId = null;
+        kinds.push('editing');
+      }
+      if (!VIEW_TOOLS.has(this._tool)) {
+        this._tool = 'select';
+        kinds.push('tool');
+      }
+      this.reconcile(kinds);
+      if (this.historyKey() !== historyBefore) kinds.push('history');
+    }
+    this._access = access;
+    this.emit(kinds);
+  }
+
   // ---------------------------------------------------------- document
   /** Replace the board. Resets history, selection, editing; applies doc.camera if present. */
   loadDocument(doc: DocumentData): void {
@@ -471,6 +579,17 @@ export class Store {
   }
 
   // ---------------------------------------------------------- internals
+  /** True (and onRefused told) when the board is view only: the caller must not change anything. */
+  private refused(): boolean {
+    if (this._access !== 'view') return false;
+    try {
+      this.onRefused?.();
+    } catch (err) {
+      console.error('onRefused failed', err);
+    }
+    return true;
+  }
+
   private historyKey(): string {
     return `${this.canUndo}|${this.canRedo}|${this.hasUncommitted}`;
   }
@@ -494,8 +613,24 @@ export class Store {
     this.emit(kinds);
   }
 
+  /** Drops hover / eraser ids of elements that no longer exist. */
+  private pruneOverlay(kinds: ChangeKind[]): void {
+    const ids = indexById(this._elements);
+    const o = this._overlay;
+    const hoverGone = o.hoverId !== null && !ids.has(o.hoverId);
+    let erasing = o.erasing;
+    for (const id of o.erasing) {
+      if (ids.has(id)) continue;
+      erasing = new Set([...o.erasing].filter((x) => ids.has(x)));
+      break;
+    }
+    if (!hoverGone && erasing === o.erasing) return;
+    this._overlay = { ...o, hoverId: hoverGone ? null : o.hoverId, erasing };
+    kinds.push('overlay');
+  }
+
   private reconcile(kinds: ChangeKind[], selectOverride?: ReadonlySet<string>): void {
-    const ids = new Set(this._elements.map((e) => e.id));
+    const ids = indexById(this._elements);
     if (this._editingId !== null && !ids.has(this._editingId)) {
       this._editingId = null;
       kinds.push('editing');
@@ -531,7 +666,7 @@ export class Store {
       this._editingId = null;
       kinds.push('editing');
     }
-    const ids = new Set(this._elements.map((e) => e.id));
+    const ids = indexById(this._elements);
     const sel = this.allowedSelection(new Set([...snap.selection].filter((id) => ids.has(id))));
     if (!sameSet(sel, this._selection)) {
       this._selection = sel;

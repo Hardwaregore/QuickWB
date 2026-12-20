@@ -1,7 +1,18 @@
 /**
- * Signed in: autosave of the open board to the server (sync.ts), the save
- * status at the top left, and everything in the account menu. The board and the API key never
- * reach IndexedDB or localStorage.
+ * Signed in: keeping the open board on the server, the save status at the top
+ * left, the Share button and everything in the account menu. The board and the
+ * API key never reach IndexedDB or localStorage.
+ *
+ * Two engines keep the board on the server:
+ *  - a board only its owner can open is saved whole (sync.ts BoardSync);
+ *  - a shared one (its record has `live`) is edited live with everyone on it
+ *    (collab/liveboard.ts, collab/livesync.ts); camera, prefs and theme are
+ *    then this person's own.
+ * A private board that becomes shared while it is open (shared from this tab,
+ * or a save answered 409 'shared' because it was shared elsewhere) switches to
+ * the live engine in place: the engine starts from the last state the server
+ * confirmed and merges what was changed here since, so nothing is lost. A
+ * board that stops being shared keeps its live engine until it is opened again.
  *
  * Signing out and switching boards save first and then reload the page, so no
  * state of one board or account survives into the next. A board that moved on
@@ -9,16 +20,20 @@
  * running Solve is over (its request is paid for, and a reload would lose it).
  */
 import type { App } from '../app';
-import type { BoardMeta, User } from '../../server/protocol';
+import type { BoardAccessInfo, BoardRecord, User } from '../../server/protocol';
+import { openLiveBoard, type LiveBoard } from '../collab/liveboard';
+import { engineFor, liveStatusView, mergeStart, VIEW_ONLY_MESSAGE } from '../collab/livestatus';
+import { openShareDialog } from '../collab/sharedialog';
 import { referencedAssetIds } from '../core/serialize';
-import { showRoute } from '../home/route';
+import { HOME, showRoute } from '../home/route';
 import type { TopBar } from '../home/topbar';
 import type { ChangeKind } from '../core/types';
-import { openMenu, type MenuEntry, type MenuHandle } from '../ui/widgets';
+import { h } from '../ui/dom';
+import { icon } from '../ui/icons';
+import { openMenu, setTip, type MenuEntry, type MenuHandle } from '../ui/widgets';
 import { ApiFailure, errorText, type Api } from './api';
-import { boardsDialog, type BoardsHost } from './boardsdialog';
-import { mountAccountButton, mountSyncIndicator } from './chrome';
-import { busyDialog, choiceDialog, reauthDialog } from './dialogs';
+import { mountAccountButton, mountStatus, syncStatusView, type StatusView } from './chrome';
+import { busyDialog, choiceDialog, lostEditsDialog, reauthDialog } from './dialogs';
 import { leaveHandoff } from './handoff';
 import { downloadAsset, type LoadedBoard } from './load';
 import { clearPointer, writePointer } from './pointers';
@@ -39,12 +54,28 @@ export interface AccountSession {
   readonly verifyUser: () => Promise<boolean>;
   /** Where the settings writer's errors go once the UI is up. */
   onSettingsError: (error: unknown) => void;
+  /** Told with every fresh read of the board's record (after sharing, a role change): main.ts rebuilds the AI state from it. */
+  onRecord?: (record: BoardRecord) => void;
+}
+
+/** What the page needs of either engine (BoardSync and LiveBoard both fit). */
+interface Saver {
+  readonly status: SyncStatus;
+  readonly message: string;
+  readonly unsaved: boolean;
+  readonly onlyViewChanged: boolean;
+  markDirty(): void;
+  flush(): Promise<boolean>;
+  pause(): Promise<void>;
+  resume(): void;
+  signedOut(): void;
 }
 
 const WATCHED: readonly ChangeKind[] = ['elements', 'camera', 'prefs', 'theme', 'assets'];
 const BIG_DOCUMENT_ELEMENTS = 2000;
 const BIG_SAVE_DELAY_MS = 2000;
 const IDLE_POLL_MS = 400;
+const SWITCH_RETRY_MS = 3000;
 
 export interface SignedInControls {
   /**
@@ -57,7 +88,9 @@ export interface SignedInControls {
 export function mountSignedIn(app: App, root: HTMLElement, session: AccountSession, top: TopBar): SignedInControls {
   const { api, user, board, settings, verifyUser } = session;
   const { store } = app;
+  const boardId = board.meta.id;
   let name = board.meta.name;
+  let access: BoardAccessInfo = board.meta.access;
   /** Set for reloads of our own, which must not ask "leave page?". */
   let leaving = false;
   const reload = (): void => {
@@ -65,19 +98,24 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     location.reload();
   };
   /** The board the next page opens. */
-  const remember = (boardId?: string): void => {
-    writePointer({ username: user.username, boardId });
-    showRoute({ view: 'board', id: boardId ?? null }, 'replace');
-  };
-  /** The same for another board, keeping this one in the history (back button). */
-  const switchTo = (boardId: string): void => {
-    showRoute({ view: 'board', id: boardId }, 'push');
-    remember(boardId);
+  const remember = (id?: string): void => {
+    writePointer({ username: user.username, boardId: id });
+    showRoute({ view: 'board', id: id ?? null }, 'replace');
   };
   /** After the account is left: this browser's own board. */
   const forgetAccount = (): void => {
     clearPointer();
     showRoute({ view: 'board', id: null }, 'replace');
+  };
+  /** The home page at once, without saving (there is nothing this person may save any more). */
+  const goHomeNow = (): void => {
+    leaving = true;
+    showRoute(HOME, 'push');
+    location.reload();
+  };
+  const setName = (next: string): void => {
+    name = next;
+    top.setName(name);
   };
   top.setName(name);
 
@@ -88,39 +126,223 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
   };
   const noSolveRunning = (): boolean => store.solve?.phase !== 'working';
 
+  // ------------------------------------------------------------ the engines
+  let whole: BoardSync | null = null;
+  let live: LiveBoard | null = null;
+  let sync: Saver;
+
   let announced = '';
+  /** The reactions to a status (the pill itself is present()). */
   const onStatus = (status: SyncStatus, message: string): void => {
-    show(status, message);
+    present();
     if (status === 'signedout') whenIdle(() => void (sync.status === 'signedout' && signInAgain()));
-    else if (status === 'conflict' || status === 'gone') whenIdle(() => void resolveConflict());
-    else if ((status === 'toolarge' || status === 'failed') && message !== announced) {
+    else if (!live && (status === 'conflict' || status === 'gone')) whenIdle(() => void resolveConflict());
+    else if ((status === 'toolarge' || status === 'failed') && message && message !== announced) {
       announced = message;
       app.toast(message, 'error');
     }
   };
 
-  const sync = new BoardSync({
-    api,
-    boardId: board.meta.id,
-    version: board.meta.version,
-    known: board.known,
-    capture: createCapture(store, board.held),
-    verifyUser,
-    delay: () => (store.elements.length > BIG_DOCUMENT_ELEMENTS ? BIG_SAVE_DELAY_MS : SAVE_DELAY_MS),
-    onStatus,
-    clean: !board.fresh,
-  });
-
-  const show = mountSyncIndicator(top.status, () => {
+  let view: StatusView = syncStatusView('saved', '');
+  const indicator = mountStatus(top.status, 'qwb-sync', () => {
     const status = sync.status;
     if (status === 'signedout') void signInAgain();
-    else if (status === 'conflict' || status === 'gone') void resolveConflict();
-    else if (status === 'saved' || status === 'saving') void openBoards();
+    else if (live && status === 'gone') void showGone(live.message);
+    else if (!live && (status === 'conflict' || status === 'gone')) void resolveConflict();
+    else if (view.tone !== 'problem') app.toast(view.message || view.text);
     else {
       if (sync.message) app.toast(sync.message, 'error');
       void sync.flush();
     }
   });
+  function present(): void {
+    view = live
+      ? liveStatusView({ status: live.status, message: live.message, mayEdit: live.mayEdit, unsaved: live.unsaved })
+      : syncStatusView(sync.status, sync.message);
+    indicator(view);
+  }
+
+  // The Share button and, on a live board, the people in it (top right). It takes the place of the
+  // plain Share menu of ui/menu.ts: its dialog has the same Export button.
+  root.querySelector('.export-wrap > .share-btn')?.remove();
+  const peersSlot = h('div', { class: 'qwb-live-peers' });
+  const shareBtn = h(
+    'button',
+    { type: 'button', class: 'btn primary qwb-share-btn', 'aria-haspopup': 'dialog' },
+    icon('people', 18),
+    h('span', { class: 'btn-label', text: 'Share' }),
+  );
+  setTip(shareBtn, 'Share or export this board', undefined, 'bottom');
+  shareBtn.addEventListener('click', () => void share());
+  const collab = h('div', { class: 'qwb-live-bar' }, peersSlot, shareBtn);
+  (root.querySelector('.export-wrap') ?? root).prepend(collab);
+
+  const openLive = (start: BoardRecord, record: BoardRecord, held: readonly string[]): LiveBoard =>
+    openLiveBoard({
+      app,
+      root,
+      api,
+      boardId,
+      start,
+      record,
+      held,
+      verifyUser,
+      peersSlot,
+      onChange: present,
+      onStatus,
+      onName: setName,
+      onRecord: (r) => applyRecord(r),
+      onGone: (message) => whenIdle(() => void showGone(message)),
+      onLostEdits: (message) => new Promise<void>((done) => whenIdle(() => void lostEditsDialog(root, message, () => app.actions.saveBoard()).finally(done))),
+    });
+
+  if (engineFor(board.record) === 'live') {
+    live = openLive(board.record, board.record, board.held);
+    sync = live;
+  } else {
+    whole = new BoardSync({
+      api,
+      boardId,
+      version: board.meta.version,
+      known: board.known,
+      capture: createCapture(store, board.held),
+      verifyUser,
+      delay: () => (store.elements.length > BIG_DOCUMENT_ELEMENTS ? BIG_SAVE_DELAY_MS : SAVE_DELAY_MS),
+      onStatus,
+      onShared: () => void switchToLive(null, 'This board was shared elsewhere, so it saves live for everyone on it now.'),
+      clean: !board.fresh,
+    });
+    sync = whole;
+    store.setAccess('edit');
+  }
+  present();
+
+  /**
+   * The board is shared now: carry on with the live engine. It starts from what
+   * the server last confirmed and merges what changed here since (livestatus.ts
+   * mergeStart), so nothing on screen is lost.
+   */
+  let switching = false;
+  async function switchToLive(fresh: BoardRecord | null, notice: string): Promise<void> {
+    if (live || switching || !whole) return;
+    switching = true;
+    const old = whole;
+    await old.pause();
+    let record = fresh;
+    while (!record) {
+      try {
+        record = await api.getBoard(boardId);
+      } catch (err) {
+        if (err instanceof ApiFailure && (err.status === 401 || err.status === 404)) {
+          // Signed out or gone: the old engine says so (and is asked again after signing in).
+          switching = false;
+          old.resume();
+          if (err.status === 401) promptSignIn();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, SWITCH_RETRY_MS));
+      }
+    }
+    if (!record.live) {
+      // Not shared after all (it was un-shared meanwhile): keep saving it whole.
+      switching = false;
+      old.resume();
+      return;
+    }
+    const base = old.savedData;
+    const held = board.held.filter((id) => !store.assets.has(id));
+    live = openLive(mergeStart(record, base), record, held);
+    whole = null;
+    sync = live;
+    switching = false;
+    applyRecord(record);
+    present();
+    if (notice) app.toast(notice);
+  }
+
+  /** A fresh read of the record: name, who may manage, the AI tools, and whether it is live now. */
+  function applyRecord(record: BoardRecord): void {
+    session.onRecord?.(record);
+    if (record.meta.name !== name) setName(record.meta.name);
+    if (record.meta.access.manage !== access.manage) top.onRename(record.meta.access.manage ? renameBoard : null);
+    access = record.meta.access;
+    if (!live && record.live) void switchToLive(record, '');
+  }
+
+  /** Read the record again and act on it (after the share dialog). */
+  async function reread(): Promise<void> {
+    if (live) {
+      await live.refresh();
+      return;
+    }
+    try {
+      applyRecord(await api.getBoard(boardId));
+    } catch (err) {
+      sessionEnded(err);
+    }
+  }
+
+  // ------------------------------------------------------------ sharing
+  let sharing = false;
+  async function share(): Promise<void> {
+    if (sharing) return;
+    sharing = true;
+    try {
+      if (!(await ensureUser())) return;
+      if (whole) {
+        // Save first: what goes live is what is on screen.
+        const busy = busyDialog(root, 'Saving…');
+        let saved: boolean;
+        try {
+          saved = await whole.flush();
+        } finally {
+          busy.close();
+        }
+        if (!saved && whole && !whole.shared) {
+          app.toast(`The board has to be saved before it can be shared. ${whole.message || 'The server does not have the latest changes.'}`, 'error');
+          return;
+        }
+      }
+      // The dialog itself says when the board starts saving live (share-logic.ts LIVE_NOTICE).
+      await openShareDialog({
+        api,
+        boardId,
+        boardName: name,
+        me: user,
+        onChanged: () => void reread(),
+        onLeft: goHomeNow,
+        onExport: () => app.actions.startExport(),
+      });
+      if (leaving) return;
+      await reread();
+    } finally {
+      sharing = false;
+    }
+  }
+
+  // ------------------------------------------------------------ access ended
+  let goneShown = false;
+  async function showGone(message: string): Promise<void> {
+    if (goneShown) return;
+    goneShown = true;
+    const unsaved = sync.unsaved;
+    const answer = await choiceDialog(root, {
+      title: 'This board is not available any more',
+      message: `${message} ${unsaved ? 'Your latest changes could not be saved: save a copy to a file to keep them.' : 'You can save a copy to a file before you go.'}`,
+      choices: [
+        { value: 'file', label: 'Save to a file' },
+        { value: 'home', label: 'All boards', kind: 'primary' },
+      ],
+      dismiss: 'home',
+      className: 'qwb-gone-dialog',
+    });
+    if (answer === 'file') {
+      app.actions.saveBoard();
+      // The download starts before the page goes.
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    goHomeNow();
+  }
 
   // ------------------------------------------------------------ signing in again
   let asking = false;
@@ -133,6 +355,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
       const resume = (): void => {
         sync.resume();
         settings.retry();
+        present();
       };
       // Already signed in again (in another tab).
       if (current?.id === user.id) return resume();
@@ -198,7 +421,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     return true;
   }
 
-  // ------------------------------------------------------------ conflicts
+  // ------------------------------------------------------------ conflicts (a board saved whole)
   let resolving = false;
   /** A newer board exists and nothing here would be lost: show it, from the same view. */
   async function loadNewer(): Promise<void> {
@@ -208,10 +431,10 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
       resolving = false;
       // Something was changed while waiting (an answer, say): now there is a question to ask.
       if (!sync.onlyViewChanged) return void resolveConflict();
-      remember(board.meta.id);
+      remember(boardId);
       leaveHandoff({
         username: user.username,
-        view: { boardId: board.meta.id, camera: store.camera },
+        view: { boardId, camera: store.camera },
         notice: 'This board was updated on another device.',
       });
       reload();
@@ -220,7 +443,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
 
   async function resolveConflict(): Promise<void> {
     const status = sync.status;
-    if (resolving || (status !== 'conflict' && status !== 'gone')) return;
+    if (live || resolving || (status !== 'conflict' && status !== 'gone')) return;
     resolving = true;
     if (status === 'conflict' && sync.onlyViewChanged) return loadNewer();
     try {
@@ -238,7 +461,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
         dismiss: 'later',
       });
       if (answer === 'discard') {
-        remember(gone ? undefined : board.meta.id);
+        remember(gone ? undefined : boardId);
         reload();
       } else if (answer === 'copy') await keepCopy();
     } finally {
@@ -251,10 +474,10 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     const referenced = referencedAssetIds(store.elements);
     const missing = board.held.filter((id) => referenced.has(id) && !store.assets.has(id));
     if (missing.length === 0) return;
-    const record = await api.getBoard(board.meta.id).catch(() => null);
+    const record = await api.getBoard(boardId).catch(() => null);
     for (const meta of record?.assets ?? []) {
       if (!missing.includes(meta.id)) continue;
-      const asset = await downloadAsset(api, board.meta.id, meta);
+      const asset = await downloadAsset(api, boardId, meta);
       if (asset) store.assets.put(asset);
     }
   }
@@ -343,70 +566,24 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     }
   }
 
-  // ------------------------------------------------------------ dialogs
-  const boardsHost: BoardsHost = {
-    currentId: board.meta.id,
-    list: () => api.listBoards(),
-    open: (id) => leave(async () => switchTo(id)),
-    create: (newName) =>
-      leave(async () => {
-        const meta = await api.createBoard(boardName(newName));
-        switchTo(meta.id);
-        // Carry theme and tool settings over; a board without them is fine too.
-        const data = { document: { elements: [] }, prefs: store.prefs, theme: store.theme };
-        await api.saveBoard(meta.id, JSON.stringify({ version: meta.version, data, assetIds: [] })).catch(() => undefined);
-      }),
-    async rename(id, newName) {
-      const meta = await api.renameBoard(id, boardName(newName));
-      if (id !== board.meta.id) return;
-      name = meta.name;
-      top.setName(name);
-    },
-    async remove(target: BoardMeta) {
-      const current = target.id === board.meta.id;
-      const sure = await app.confirm({
-        title: 'Delete this board?',
-        message: `“${target.name}” and its files are removed from your account. This cannot be undone.`,
-        confirmLabel: 'Delete board',
-        danger: true,
-      });
-      if (!sure || !(await ensureUser())) return false;
-      // Nothing may be saved to the board while (or after) it is deleted.
-      if (current) await sync.pause();
-      try {
-        await api.deleteBoard(target.id).catch((err: unknown) => {
-          if (!(err instanceof ApiFailure) || err.status !== 404) throw err;
-        });
-      } catch (err) {
-        if (current) sync.resume();
-        throw err;
-      }
-      if (current) {
-        remember(undefined);
-        reload();
-      }
-      return true;
-    },
-    failed: sessionEnded,
-  };
-
-  top.onRename(async (newName) => {
+  // ------------------------------------------------------------ renaming
+  async function renameBoard(newName: string): Promise<void> {
     if (!(await ensureUser())) throw new Error('Sign in again to rename the board.');
     try {
-      await boardsHost.rename(board.meta.id, newName);
+      const meta = await api.renameBoard(boardId, boardName(newName));
+      setName(meta.name);
     } catch (err) {
       if (sessionEnded(err)) throw new Error('Sign in again to rename the board.');
       throw new Error(errorText(err));
     }
-  });
-
-  async function openBoards(): Promise<void> {
-    if (await ensureUser()) boardsDialog(root, boardsHost);
   }
+  // Only who may manage the board renames it (the owner; an organization's admins).
+  top.onRename(access.manage ? renameBoard : null);
 
+  // ------------------------------------------------------------ the account menu
+  // The boards themselves are on the home page (Home in the main menu, the button at the top left).
   const entries: readonly MenuEntry[] = [
-    { label: 'My boards…', icon: 'boards', onSelect: () => void openBoards() },
-    { label: `Account (${user.username})…`, icon: 'user', onSelect: () => app.actions.openAccount() },
+    { label: 'Account…', icon: 'user', onSelect: () => app.actions.openAccount() },
     { label: 'Sign out', icon: 'signout', onSelect: () => void signOut() },
   ];
   app.accountMenu = () => entries;
@@ -436,11 +613,13 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     else app.toast(`Could not save your Solve settings to your account. ${errorText(err)}`, 'error');
   };
 
+  // The live engine watches the store itself (and keeps the view out of the shared board).
   store.subscribe((changed) => {
-    if (WATCHED.some((k) => changed.has(k))) sync.markDirty();
+    if (whole && WATCHED.some((k) => changed.has(k))) whole.markDirty();
+    if (changed.has('access')) present();
   });
   // A board that was never saved gets its theme and settings stored now.
-  if (board.fresh) sync.markDirty();
+  if (board.fresh && whole) whole.markDirty();
 
   const flush = (): void => {
     void sync.flush();
@@ -450,7 +629,11 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
     if (document.visibilityState === 'hidden') flush();
   });
   window.addEventListener('pagehide', flush);
-  window.addEventListener('online', flush);
+  window.addEventListener('online', () => {
+    // Back online: the live engine reconnects now rather than at its next retry.
+    if (live && sync.status === 'retrying') live.resume();
+    flush();
+  });
   window.addEventListener('beforeunload', (e) => {
     if (leaving || (!sync.unsaved && !settings.pending)) return;
     flush();
@@ -466,6 +649,8 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
   if (board.missing.length > 0) app.toast(`${board.missing.length} file(s) on this board were never saved to the server.`, 'error');
   if (session.notice) app.toast(session.notice);
   if (board.dropped > 0) app.toast(`${board.dropped} item(s) on this board could not be read.`, 'error');
+  // Through the store's note (main.ts), so that a first refused change does not say it a second time.
+  if (live && !live.mayEdit) (store.onRefused ?? (() => app.toast(VIEW_ONLY_MESSAGE)))();
 
   return { leaveBoard: () => settle(async () => {}) };
 }

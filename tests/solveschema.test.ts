@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { GRAPH_H_PX, GRAPH_W_PX } from '../src/solve/layout';
-import { buildUserContent, SOLVE_SYSTEM_PROMPT, TYPED_TEXT_MAX_CHARS, TYPED_TEXT_MAX_ENTRIES } from '../src/solve/prompt';
+import { buildSystemPrompt, buildUserContent, SOLVE_SYSTEM_PROMPT, TYPED_TEXT_MAX_CHARS, TYPED_TEXT_MAX_ENTRIES } from '../src/solve/prompt';
 import { EMPTY_SOLVE_RESULT, isEmptyResult, sanitizeSolveResult, SOLVE_RESULT_SCHEMA } from '../src/solve/schema';
-import { CURVE_KINDS, DIAGRAM_ITEM_KINDS, SOLVE_COLORS, SOLVE_LIMITS, type SolveCapture } from '../src/solve/types';
+import { CURVE_KINDS, DEFAULT_SOLVE_OPTIONS, DIAGRAM_ITEM_KINDS, SOLVE_COLORS, SOLVE_LIMITS, type SolveCapture } from '../src/solve/types';
 
 type Json = Record<string, unknown>;
 
@@ -51,12 +51,24 @@ const item = (over: Json = {}): Json => ({
 
 const diagram = (over: Json = {}): Json => ({ title: 'Free body', width: 100, height: 70, items: [item()], ...over });
 
+const steps = (text: string, extra: Json = {}): Json[] => [{ title: '', text, math: '', ...extra }];
+
 const full = (over: Json = {}): Json => ({
   problem: 'Solve x² − 4 = 0',
+  steps: [
+    { title: 'Isolate the square', text: 'Add 4 to both sides.', math: 'x^2 = 4' },
+    { title: 'Take roots', text: '', math: 'x = \\pm\\sqrt{4} = \\pm 2' },
+  ],
   answer: 'x = ±2',
-  solution: 'x² = 4\nx = ±√4\nx = ±2',
+  annotations: [{ kind: 'note', text: '$x = \\pm 2$', color: 'green', left: 10, top: 20, right: 200, bottom: 60, side: 'right' }],
+  drawings: [{ kind: 'pen', frame: 'picture', points: [10, 70, 200, 70], text: '', color: 'red', size: 'medium' }],
   graphs: [graph()],
   diagrams: [diagram()],
+  figures: [{ title: 'Parabola', tikz: '\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}' }],
+  edits: [
+    { action: 'delete', element: 'e2', left: 0, top: 0, right: 0, bottom: 0, text: '', color: 'keep', dx: 0, dy: 0 },
+    { action: 'update', element: '', left: 10, top: 20, right: 110, bottom: 60, text: '$x = 2$', color: 'green', dx: -8, dy: 4 },
+  ],
   ...over,
 });
 
@@ -124,6 +136,8 @@ describe('SOLVE_RESULT_SCHEMA', () => {
     // A value generated from the schema must come out of the sanitizer with the same keys at every level.
     const sample = (node: Node, key = ''): unknown => {
       if (node.type === 'object') return Object.fromEntries(Object.entries(node.properties ?? {}).map(([k, child]) => [k, sample(child, k)]));
+      // A drawing's points: two different points (enough for every kind).
+      if (node.type === 'array' && key === 'points' && (node.items as Node).type === 'number') return [1, 2, 4, 5];
       if (node.type === 'array') return [sample(node.items as Node)];
       // Second corners differ from first ones, so no generated shape is degenerate.
       if (node.type === 'number') return key === 'x2' || key === 'y2' ? 4 : key === 'x1' || key === 'y1' ? 1 : 5;
@@ -147,6 +161,11 @@ describe('SOLVE_RESULT_SCHEMA', () => {
     expect(description('$.graphs[].points')).toContain(`at most ${SOLVE_LIMITS.pointsPerGraph}`);
     expect(description('$.diagrams')).toContain(`at most ${SOLVE_LIMITS.diagrams}`);
     expect(description('$.diagrams[].items')).toContain(`at most ${SOLVE_LIMITS.itemsPerDiagram}`);
+    expect(description('$.steps')).toContain(`at most ${SOLVE_LIMITS.steps}`);
+    expect(description('$.annotations')).toContain(`at most ${SOLVE_LIMITS.annotations}`);
+    expect(description('$.drawings')).toContain(`at most ${SOLVE_LIMITS.drawings}`);
+    expect(description('$.drawings[].points')).toContain(`at most ${SOLVE_LIMITS.pointsPerDrawing}`);
+    expect(description('$.figures')).toContain(`at most ${SOLVE_LIMITS.figures}`);
   });
 });
 
@@ -181,7 +200,17 @@ describe('sanitizeSolveResult', () => {
   });
 
   it('survives wrong types in every position', () => {
-    const wrongTypes = { problem: 5, answer: { text: 'x' }, solution: ['a', 'b'], graphs: 'none', diagrams: { length: 2, 0: diagram() } };
+    const wrongTypes = {
+      problem: 5,
+      answer: { text: 'x' },
+      steps: 'none',
+      solution: ['a', 'b'],
+      annotations: [7, 'x', [], { text: 3 }],
+      drawings: { 0: { kind: 'pen' } },
+      graphs: 'none',
+      diagrams: { length: 2, 0: diagram() },
+      figures: [{ tikz: 5 }, null],
+    };
     expect(sanitizeSolveResult(wrongTypes)).toEqual(EMPTY_SOLVE_RESULT);
     const junk: unknown[] = [null, undefined, 7, 'x', true, [], [[]], {}, { kind: 'function' }, { curves: 'x', points: 3 }];
     expect(sanitizeSolveResult({ graphs: junk, diagrams: junk })).toEqual(EMPTY_SOLVE_RESULT);
@@ -252,7 +281,8 @@ describe('sanitizeSolveResult', () => {
   it('is idempotent', () => {
     const messy = full({
       problem: `  ${'p'.repeat(1000)}`,
-      solution: `a\r\n\r\n\r\n\r\nb${chars(0, 7)}`,
+      steps: steps(`a\r\n\r\n\r\n\r\nb${chars(0, 7)}`, { title: ' Step 2: **Go** ', math: '$$x &= 1 \\\\ y &= 2$$' }),
+      drawings: [{ kind: 'Pen', frame: 'figure', points: [-5, 2, 900, 900, 3, 'x'], text: 'drop', color: 'Grey', size: 'huge' }],
       graphs: [graph({ xMin: -1e300, curves: [curve({ kind: 'POLAR', expr: ' 2cos(t) ', expr2: 'junk', tMax: Infinity, color: 'Grey' })] })],
       diagrams: [diagram({ items: [item({ kind: 'DOT', x1: 500, y1: -3, x2: 9, filled: true })] })],
     });
@@ -264,16 +294,16 @@ describe('sanitizeSolveResult', () => {
   describe('strings', () => {
     it('removes control characters but keeps newlines and tabs in the solution', () => {
       const dirty = `x = 1${chars(0, 1, 8, 11, 12, 27, 127, 0x85, 0x9f)}\n\ty = 2`;
-      expect(sanitizeSolveResult(full({ solution: dirty })).solution).toBe('x = 1\n\ty = 2');
+      expect(sanitizeSolveResult(full({ steps: steps(dirty) })).steps[0].text).toBe('x = 1\n\ty = 2');
     });
 
     it('unifies line endings', () => {
-      const result = sanitizeSolveResult(full({ solution: `a\r\nb\rc\nd${chars(0x2028)}e${chars(0x2029)}f` }));
-      expect(result.solution).toBe('a\nb\nc\nd\ne\nf');
+      const result = sanitizeSolveResult(full({ steps: steps(`a\r\nb\rc\nd${chars(0x2028)}e${chars(0x2029)}f`) }));
+      expect(result.steps[0].text).toBe('a\nb\nc\nd\ne\nf');
     });
 
     it('collapses runs of blank lines and trims', () => {
-      expect(sanitizeSolveResult(full({ solution: '\n\n  a\n\n\n\n\n\nb\n\nc  \n\n' })).solution).toBe('a\n\nb\n\nc');
+      expect(sanitizeSolveResult(full({ steps: steps('\n\n  a\n\n\n\n\n\nb\n\nc  \n\n') })).steps[0].text).toBe('a\n\nb\n\nc');
     });
 
     it('folds the single-line fields onto one line', () => {
@@ -305,7 +335,8 @@ describe('sanitizeSolveResult', () => {
         full({
           problem: long,
           answer: long,
-          solution: long,
+          steps: steps(long, { title: long }),
+          annotations: [{ text: long, left: 0, top: 0, right: 1, bottom: 1 }],
           graphs: [graph({ title: long, xLabel: long, yLabel: long, curves: [curve({ label: long })], points: [point({ label: long })] })],
           diagrams: [diagram({ title: long, items: [item({ text: long })] })],
         }),
@@ -313,7 +344,8 @@ describe('sanitizeSolveResult', () => {
       const cut = (n: number) => `${'é'.repeat(n - 1)}…`;
       expect(result.problem).toBe(cut(SOLVE_LIMITS.problemChars));
       expect(result.answer).toBe(cut(SOLVE_LIMITS.answerChars));
-      expect(result.solution).toBe(cut(SOLVE_LIMITS.solutionChars));
+      expect(result.steps[0]).toEqual({ title: cut(SOLVE_LIMITS.stepTitleChars), text: cut(SOLVE_LIMITS.stepTextChars), math: '' });
+      expect(result.annotations[0].text).toBe(cut(SOLVE_LIMITS.annotationChars));
       const label = cut(SOLVE_LIMITS.labelChars);
       expect(result.graphs[0]).toMatchObject({ title: label, xLabel: label, yLabel: label });
       expect(result.graphs[0].curves[0].label).toBe(label);
@@ -569,7 +601,7 @@ describe('sanitizeSolveResult', () => {
       const result = sanitizeSolveResult(parsed);
       expect(({} as Json).polluted).toBeUndefined();
       expect(result.answer).toBe('x = 4');
-      expect(Object.keys(result)).toEqual(['problem', 'answer', 'solution', 'graphs', 'diagrams']);
+      expect(Object.keys(result)).toEqual(['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams', 'figures', 'edits']);
       expect(Object.keys(result.graphs[0])).toEqual(['title', 'xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax', 'xLabel', 'yLabel', 'curves', 'points', 'params']);
       expect(Object.keys(result.graphs[0].curves[0])).toEqual(['kind', 'expr', 'expr2', 'tMin', 'tMax', 'label', 'color', 'dashed']);
       expect(result.graphs[0].points[0]).toEqual({ x: 1, y: 2, label: '', color: 'ink' });
@@ -613,7 +645,10 @@ describe('isEmptyResult', () => {
   it('is false as soon as any one part has content', () => {
     const clean = sanitizeSolveResult(full());
     expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, answer: 'x = 4' })).toBe(false);
-    expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, solution: 'because' })).toBe(false);
+    expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, steps: clean.steps })).toBe(false);
+    expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, annotations: clean.annotations })).toBe(false);
+    expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, drawings: clean.drawings })).toBe(false);
+    expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, figures: clean.figures })).toBe(false);
     expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, graphs: clean.graphs })).toBe(false);
     expect(isEmptyResult({ ...EMPTY_SOLVE_RESULT, diagrams: clean.diagrams })).toBe(false);
   });
@@ -705,7 +740,8 @@ describe('SOLVE_SYSTEM_PROMPT', () => {
   });
 
   it('names every result field and every curve kind', () => {
-    for (const field of Object.keys(EMPTY_SOLVE_RESULT)) expect(SOLVE_SYSTEM_PROMPT).toContain(`"${field}"`);
+    const everything = buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: true, figures: true });
+    for (const field of Object.keys(EMPTY_SOLVE_RESULT)) expect(everything).toContain(`"${field}"`);
     for (const kind of CURVE_KINDS) expect(SOLVE_SYSTEM_PROMPT).toContain(`"${kind}"`);
   });
 });

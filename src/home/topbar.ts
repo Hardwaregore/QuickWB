@@ -13,6 +13,8 @@ import { h } from '../ui/dom';
 import { iconButton } from '../ui/widgets';
 
 export interface TopBar {
+  /** The card itself (a guest's label goes in it). */
+  readonly element: HTMLElement;
   /** Where the save status goes. */
   readonly status: HTMLElement;
   setName(name: string): void;
@@ -21,7 +23,10 @@ export interface TopBar {
 }
 
 export function mountTopBar(app: App, root: HTMLElement): TopBar {
-  const home = iconButton({ icon: 'boards', label: 'All boards', tipPos: 'bottom', className: 'qwb-home-btn', onClick: () => app.actions.goHome() });
+  // A guest through a share link has no home page to go to.
+  const home = app.linkGuest
+    ? null
+    : iconButton({ icon: 'boards', label: 'All boards', tipPos: 'bottom', className: 'qwb-home-btn', onClick: () => app.actions.goHome() });
   const name = h('span', { class: 'qwb-board-title', hidden: true });
   const status = h('div', { class: 'qwb-status-slot' });
   const rename = h('div', { class: 'qwb-board-status' }, name, status);
@@ -120,6 +125,7 @@ export function mountTopBar(app: App, root: HTMLElement): TopBar {
   }
 
   return {
+    element: el,
     status,
     setName,
     onRename(next) {

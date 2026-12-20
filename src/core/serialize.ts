@@ -6,13 +6,15 @@
  * malformed instead of throwing (non-finite numbers, unknown types, missing
  * fields, wrong point counts, absurd string lengths > 1e6 chars, more than
  * 2e6 path points, invalid colours, ...) and normalise the rest (clamp
- * opacity to 0..1, negative w/h -> abs, rotation of lines -> 0, duplicate ids
- * -> re-id'd, `locked` kept only when literally true).
+ * opacity to 0..1, cornerRadius to 0..0.5 and only on rect / diamond / note,
+ * negative w/h -> abs, rotation of lines -> 0, duplicate ids -> re-id'd,
+ * `locked` kept only when literally true).
  * Element text is the exception to the string limit: text longer than
  * MAX_TEXT_CHARS (1e6) is TRUNCATED and the element kept, so nothing the
  * editor can produce is ever dropped on reload.
  */
 import { FILE_FORMAT_VERSION, MAX_ZOOM, MIN_ZOOM } from './constants';
+import { cornerRadiusValue, takesCornerRadius } from './corners';
 import type {
   ArrowHead,
   Asset,
@@ -105,6 +107,8 @@ export function isValidColor(value: unknown): value is Color {
 export function sanitizeStyle(value: unknown, fallback: Style): Style {
   const o: Rec = isRec(value) ? value : {};
   const opacity = get(o, 'opacity');
+  // Optional: kept (clamped) when usable, else the fallback's, else absent (never a key holding undefined).
+  const cornerRadius = cornerRadiusValue(get(o, 'cornerRadius')) ?? cornerRadiusValue(fallback.cornerRadius);
   return {
     stroke: isValidColor(get(o, 'stroke')) ? (get(o, 'stroke') as Color) : fallback.stroke,
     fill: isValidColor(get(o, 'fill')) ? (get(o, 'fill') as Color) : fallback.fill,
@@ -117,6 +121,7 @@ export function sanitizeStyle(value: unknown, fallback: Style): Style {
     textAlign: oneOf(get(o, 'textAlign'), ALIGNS) ?? fallback.textAlign,
     arrowStart: oneOf(get(o, 'arrowStart'), HEADS) ?? fallback.arrowStart,
     arrowEnd: oneOf(get(o, 'arrowEnd'), HEADS) ?? fallback.arrowEnd,
+    ...(cornerRadius === undefined ? {} : { cornerRadius }),
   };
 }
 
@@ -304,6 +309,11 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
       break;
     default:
       return null;
+  }
+  // Only shapes with corners carry a corner radius (types.ts Style.cornerRadius).
+  if (el.style.cornerRadius !== undefined && !takesCornerRadius(el.type)) {
+    const { cornerRadius: _dropped, ...style } = el.style;
+    el = { ...el, style } as WBElement;
   }
   usedIds.add(el.id);
   return el;

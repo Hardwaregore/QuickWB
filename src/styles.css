@@ -314,7 +314,7 @@ button {
   display: flex;
   align-items: center;
 }
-.export-btn {
+.share-btn {
   height: calc(var(--bar) - 4px);
   padding: 0 16px 0 13px;
   border-radius: var(--radius);
@@ -410,6 +410,12 @@ button {
   box-shadow: var(--shadow);
   outline: none;
   animation: pop-in 0.12s var(--ease);
+}
+/* The board's context menu has the longest labels ("Turn handwriting into LaTeX" beside its shortcut): it grows to show them whole. */
+.menu.context-menu {
+  width: max-content;
+  min-width: 236px;
+  max-width: min(360px, calc(100vw - 16px));
 }
 .menu-item {
   display: flex;
@@ -735,7 +741,9 @@ button {
   justify-content: space-between;
 }
 .action-row .icon-btn {
-  width: 28px;
+  /* Eight of them (a selection of several elements adds Group) are wider than the panel: they give way. */
+  flex: 0 1 28px;
+  min-width: 0;
   height: 28px;
 }
 .action-sep {
@@ -1180,11 +1188,11 @@ kbd {
     left: calc(var(--gap) + var(--safe-l));
   }
 
-  .export-btn {
+  .share-btn {
     width: calc(var(--bar) - 4px);
     padding: 0;
   }
-  .export-btn .btn-label {
+  .share-btn .btn-label {
     display: none;
   }
 
@@ -1251,11 +1259,11 @@ kbd {
 }
 
 @media (max-width: 879.98px) {
-  .export-btn {
+  .share-btn {
     width: calc(var(--bar) - 4px);
     padding: 0;
   }
-  .export-btn .btn-label {
+  .share-btn .btn-label {
     display: none;
   }
 }

@@ -1,0 +1,75 @@
+/*
+ * A guest's board (guestboard.ts): the "Guest" label where the Home button
+ * would be (top left) and "Sign in" before Export (top right; sized like the
+ * Share button of liveboard.css). Also the card a share link opens with
+ * (shareopen.ts). Uses the tokens from styles.css.
+ */
+
+.qwb-guest-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin: 0 2px 0 4px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.qwb-guest-badge svg {
+  flex: none;
+  color: var(--ink-2);
+}
+/* Phones: the top-left card is one button wide; the label keeps its word and the icon goes. */
+@media (max-width: 639.98px) {
+  .qwb-guest-badge {
+    margin: 2px 0;
+    padding: 0 6px;
+  }
+  .qwb-guest-badge svg {
+    display: none;
+  }
+  .qwb-topleft:has(.qwb-guest-badge) {
+    width: auto;
+    min-width: calc(var(--bar) + 2px);
+  }
+}
+
+.qwb-guest-signin {
+  height: calc(var(--bar) - 4px);
+  padding: 0 14px 0 11px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+/* Room for the centred toolbar, as for Share. */
+@media (max-width: 1199.98px) {
+  .qwb-guest-signin {
+    width: calc(var(--bar) - 4px);
+    padding: 0;
+  }
+  .qwb-guest-signin .btn-label {
+    display: none;
+  }
+}
+
+/* The card a share link opens with: the problem's title and the way home. */
+.qwb-share-card .dialog-title {
+  margin-top: 0;
+}
+.qwb-share-card .dialog-actions {
+  flex-wrap: wrap;
+}
+
+@media (forced-colors: active) {
+  .qwb-guest-badge {
+    border: 1px solid CanvasText;
+  }
+}

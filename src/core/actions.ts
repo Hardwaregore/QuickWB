@@ -6,6 +6,7 @@
  * Owner: store agent.
  */
 import { fitRect, screenToWorld, stepZoom, zoomAt } from './camera';
+import { cornerRadiusValue, takesCornerRadius } from './corners';
 import { cloneElement, cloneElements, contentBounds, newId, createGraph, defaultGraphContent, elementsAABB, relayout, styleForTool, translateElement, withoutLock, type GraphContent } from './elements';
 import type { Store } from './store';
 import type { Point, Rect, Style, WBElement } from './types';
@@ -110,8 +111,15 @@ export function nudgeSelection(store: Store, dxScreen: number, dyScreen: number)
  *    only and does NOT commit: the text editor commits (or rolls back) the whole
  *    session, so it stays one undo step and a new empty text leaves no trace.
  *  - Highlighter paths keep their 5x width factor.
+ *  - cornerRadius (a share, clamped to 0..0.5) only reaches rect / diamond / note.
+ *  - `preview`: applies to the selection without committing, for a slider
+ *    that is still being dragged; the final call without it commits the
+ *    whole drag as one undo step (or store.rollback() drops it).
  */
-export function applyStyle(store: Store, patch: Partial<Style>): void {
+export function applyStyle(store: Store, input: Partial<Style>, opts?: { preview?: boolean }): void {
+  const { cornerRadius: rawCorners, ...rest } = input;
+  const corners = cornerRadiusValue(rawCorners);
+  const patch: Partial<Style> = corners === undefined ? rest : { ...rest, cornerRadius: corners };
   store.setPrefs(patch);
   const edited = store.editingId === null ? undefined : store.getElement(store.editingId);
   const sel = edited ? [edited] : store.selectedElements();
@@ -121,9 +129,16 @@ export function applyStyle(store: Store, patch: Partial<Style>): void {
 
   const updated = sel.map((el): WBElement => {
     const style: Record<string, unknown> = { ...el.style };
+    let applies = false;
     for (const [k, v] of Object.entries(patch)) {
-      if (v !== undefined) style[k] = v;
+      if (k === 'cornerRadius' && !takesCornerRadius(el.type)) continue;
+      if (v !== undefined) {
+        style[k] = v;
+        applies = true;
+      }
     }
+    // Nothing in the patch is for this element (a corner radius on a mixed selection's ellipse).
+    if (!applies) return el;
     if (patch.strokeWidth !== undefined) {
       const factor = el.type === 'path' && el.highlighter ? HIGHLIGHTER_FACTOR : 1;
       style.strokeWidth = (patch.strokeWidth * factor) / z;
@@ -134,7 +149,7 @@ export function applyStyle(store: Store, patch: Partial<Style>): void {
     return retext || hasText ? relayout(next) : next;
   });
   store.updateElements(updated);
-  if (!edited) store.commit();
+  if (!edited && !opts?.preview) store.commit();
 }
 /**
  * The style the panel should display, in SCREEN px units: the first selected

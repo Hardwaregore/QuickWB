@@ -9,7 +9,7 @@
  */
 import './account.css';
 import type { App } from '../app';
-import type { BoardMeta } from '../../server/protocol';
+import type { BoardMeta, SignupMode } from '../../server/protocol';
 import { sanitizeStyle } from '../core/serialize';
 import type { Store } from '../core/store';
 import type { TopBar } from '../home/topbar';
@@ -31,13 +31,16 @@ const DETECT_TIMEOUT_MS = 4000;
 export interface Visit {
   readonly api: Api;
   readonly startup: Startup;
+  /** How new accounts are made here (SessionInfo.signup); undefined when the server did not say. */
+  readonly signup?: SignupMode;
 }
 
 /** Never throws. */
 export async function detectAccount(): Promise<Visit> {
   const api = createApi({ fetch: (url, init) => fetch(url, init), base: document.baseURI });
   const probe = await api.probeSession(DETECT_TIMEOUT_MS);
-  return { api, startup: decideStartup(probe, readPointer()) };
+  const signup = probe.kind === 'server' ? probe.info.signup : undefined;
+  return { api, startup: decideStartup(probe, readPointer()), ...(signup ? { signup } : {}) };
 }
 
 /**

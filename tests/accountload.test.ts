@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { User } from '../server/protocol';
 import { ApiFailure, createApi } from '../src/account/api';
 import { leaveHandoff, takeHandoff } from '../src/account/handoff';
 import { BoardLoadError, chooseBoard, FIRST_BOARD_NAME, loadBoard } from '../src/account/load';
@@ -23,7 +24,7 @@ describe('session probe', () => {
   it('accepts only a QuickWB answer', async () => {
     await expect(probe(() => Response.json({ app: 'quickwb', user: null, signupAllowed: false }))).resolves.toEqual({
       kind: 'server',
-      info: { app: 'quickwb', user: null, signupAllowed: false },
+      info: { app: 'quickwb', user: null, signupAllowed: false, signup: 'closed', features: { latex: false } },
     });
     for (const answer of [
       () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }),
@@ -52,11 +53,11 @@ describe('session probe', () => {
 });
 
 describe('startup', () => {
-  const server = (user: { id: string; username: string } | null) =>
-    ({ kind: 'server', info: { app: 'quickwb', user, signupAllowed: true } }) as const;
+  const server = (user: User | null) =>
+    ({ kind: 'server', info: { app: 'quickwb', user, signupAllowed: true, signup: 'open', features: { latex: false } } }) as const;
 
   it('decides from the probe and the pointer', () => {
-    const user = { id: 'u', username: 'alice' };
+    const user: User = { id: 'u', username: 'alice', displayName: '', avatar: 0, role: 'user' };
     expect(decideStartup(server(user), null)).toEqual({ kind: 'user', user, signupAllowed: true });
     expect(decideStartup(server(null), null).kind).toBe('guest');
     expect(decideStartup(server(null), { username: 'alice' })).toMatchObject({ kind: 'expired', username: 'alice' });

@@ -1,0 +1,361 @@
+/*
+ * The frame of the account page (page/shell.ts, page/nav.ts).
+ *
+ * Wide: who you are and the navigation in a column that stays put, the open
+ * section beside it. Narrow (under 760 px): the header, then the navigation as
+ * a strip that scrolls sideways and sticks to the top, then the section.
+ * The page element is the scroller; the board's canvas is underneath it.
+ */
+
+.qwb-account-page {
+  position: fixed;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+  /* Text on this page can be selected (the #ui layer turns that off for the board's chrome). */
+  user-select: text;
+  -webkit-user-select: text;
+}
+.qwb-account-page button,
+.qwb-account-page a,
+.qwb-account-page label {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.acct-shell {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 48px;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: calc(32px + var(--safe-t)) calc(24px + var(--safe-r)) calc(96px + var(--safe-b)) calc(24px + var(--safe-l));
+}
+.acct-side {
+  position: sticky;
+  /* Where it already is (the shell's padding less its own margin), so it never shifts when it starts to stick. */
+  top: calc(28px + var(--safe-t));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* A short window: the column scrolls by itself. */
+  max-height: calc(100vh - 44px - var(--safe-t));
+  max-height: calc(100dvh - 44px - var(--safe-t));
+  /* A scroller clips: the room around it keeps the links' corners and focus rings whole. */
+  margin: -4px -12px;
+  padding: 4px 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.acct-main {
+  min-width: 0;
+  max-width: 680px;
+}
+.acct-section {
+  min-width: 0;
+  outline: none;
+}
+
+/* Shown when reached with the keyboard: past the navigation, to the section. */
+.acct-skip {
+  position: fixed;
+  top: calc(8px + var(--safe-t));
+  left: calc(8px + var(--safe-l));
+  z-index: 3;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transform: translateY(-64px);
+}
+.acct-skip:focus-visible {
+  transform: none;
+}
+
+/* ---------- who, and the way back ---------- */
+
+.acct-top {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+.acct-back {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 2px;
+  height: 28px;
+  margin: 0 0 0 -7px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.acct-back:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.acct-page-title {
+  margin: 20px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.acct-me-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  margin: 8px 0 0;
+}
+.acct-me {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.acct-me-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+.acct-me-name {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-me-user {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-signout-top {
+  display: none;
+}
+
+/* ---------- navigation ---------- */
+
+.acct-nav {
+  min-width: 0;
+  margin: 20px 0 0;
+}
+.acct-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -10px;
+  padding: 0;
+  list-style: none;
+}
+.acct-nav-gap {
+  height: 1px;
+  margin: 7px 10px;
+  background: var(--border);
+}
+.acct-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+.acct-nav-link .icon {
+  color: inherit;
+}
+.acct-nav-link:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.acct-nav-link[aria-current='page'] {
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+.acct-nav-link:focus-visible {
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .acct-nav-link {
+    min-height: 44px;
+  }
+  .acct-back {
+    height: 36px;
+  }
+}
+.acct-side-foot {
+  margin: 12px -10px 0;
+  padding: 0;
+}
+.acct-signout-side {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font-weight: 500;
+}
+@media (pointer: coarse) {
+  .acct-signout-side {
+    height: 44px;
+  }
+}
+
+/* ---------- between a phone and a desktop ---------- */
+
+@media (max-width: 919.98px) {
+  .acct-shell {
+    grid-template-columns: 196px minmax(0, 1fr);
+    column-gap: 28px;
+    padding-left: calc(20px + var(--safe-l));
+    padding-right: calc(20px + var(--safe-r));
+  }
+}
+
+/* ---------- a phone ---------- */
+
+@media (max-width: 759.98px) {
+  .acct-shell {
+    display: block;
+    padding: 0 0 calc(72px + var(--safe-b));
+  }
+  /* The column dissolves: its parts become rows of the page, so the strip can stick. */
+  .acct-side {
+    display: contents;
+  }
+  .acct-top {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    padding: calc(6px + var(--safe-t)) calc(16px + var(--safe-r)) 12px calc(16px + var(--safe-l));
+  }
+  .acct-back {
+    height: 44px;
+    margin-left: -8px;
+    font-size: 15px;
+  }
+  .acct-page-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .acct-me-row {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+  }
+  .acct-signout-top {
+    display: inline-flex;
+    flex: none;
+    margin-right: -8px;
+  }
+  .acct-side-foot {
+    display: none;
+  }
+
+  .acct-nav {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0;
+    padding-top: var(--safe-t);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .acct-nav-list {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 8px calc(12px + var(--safe-r)) 8px calc(12px + var(--safe-l));
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: 12px;
+    scrollbar-width: none;
+  }
+  .acct-nav-list::-webkit-scrollbar {
+    display: none;
+  }
+  .acct-nav-item {
+    flex: none;
+  }
+  .acct-nav-gap {
+    flex: none;
+    width: 1px;
+    height: 20px;
+    margin: 0 4px;
+  }
+  .acct-nav-link {
+    gap: 7px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 18px;
+  }
+  /* The open section is the filled one, like the board's active tool. */
+  .acct-nav-link[aria-current='page'] {
+    background: var(--ink);
+    color: var(--surface);
+  }
+  .acct-nav-link .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .acct-main {
+    max-width: none;
+    padding: 20px calc(16px + var(--safe-r)) 0 calc(16px + var(--safe-l));
+  }
+}
+@media (max-width: 759.98px) and (pointer: coarse) {
+  .acct-nav-link {
+    min-height: 40px;
+    border-radius: 20px;
+  }
+  /* 40 px to the eye, the strip's full height to a finger. */
+  .acct-nav-link::after {
+    content: '';
+    position: absolute;
+    inset: -8px 0;
+  }
+  .acct-nav-link {
+    position: relative;
+  }
+}
+@media (max-width: 479.98px) {
+  .acct-main {
+    padding-left: calc(12px + var(--safe-l));
+    padding-right: calc(12px + var(--safe-r));
+  }
+  .acct-top {
+    padding-left: calc(12px + var(--safe-l));
+    padding-right: calc(12px + var(--safe-r));
+  }
+}

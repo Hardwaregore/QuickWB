@@ -23,8 +23,8 @@ import {
   type SolveMessage,
   type SolveParams,
 } from '../src/solve/client';
-import { SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
-import { SOLVE_RESULT_SCHEMA } from '../src/solve/schema';
+import { ANNOTATE_PROMPT, buildSystemPrompt, REPLY_SCHEMA_HEADING, replyFormatPrompt, SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
+import { buildSolveSchema } from '../src/solve/schema';
 import {
   SOLVE_LIMITS,
   SOLVE_MODELS,
@@ -37,7 +37,17 @@ import {
 
 const CAPTURE: SolveCapture = { imageBase64: 'iVBORw0KGgo=', mediaType: 'image/png', width: 640, height: 480, typedText: ['2x + 3 = 11'] };
 const SETTINGS: SolveSettings = { apiKey: 'sk-ant-test-key', model: 'claude-opus-5-5' };
-const ANSWER = { problem: 'Solve 2x + 3 = 11', answer: 'x = 4', solution: '2x = 8\nx = 4', graphs: [], diagrams: [] };
+const ANSWER = {
+  problem: 'Solve 2x + 3 = 11',
+  steps: [{ title: 'Subtract 3', text: '', math: '2x = 8' }, { title: 'Halve', text: '', math: 'x = 4' }],
+  answer: 'x = 4',
+  annotations: [],
+  edits: [],
+  drawings: [],
+  graphs: [],
+  diagrams: [],
+  figures: [],
+};
 const ANSWER_JSON = JSON.stringify(ANSWER);
 
 const text = (value: string) => ({ type: 'text', text: value });
@@ -68,9 +78,11 @@ describe('buildSolveParams', () => {
       max_tokens: SOLVE_MAX_TOKENS,
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      system: SOLVE_SYSTEM_PROMPT,
+      // With the default settings and a picture, the model may write on it; there is no LaTeX renderer here.
+      // The answer's schema is in the prompt, not in output_config.format (too large for the API's grammar).
+      system: `${buildSystemPrompt(undefined, { annotate: true, figures: false })}\n\n${replyFormatPrompt(buildSolveSchema({ annotate: true, figures: false }))}`,
       thinking: { type: 'adaptive', display: 'summarized' },
-      output_config: { effort: 'high', format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
+      output_config: { effort: 'high' },
       messages: [
         {
           role: 'user',
@@ -78,12 +90,19 @@ describe('buildSolveParams', () => {
             { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
             {
               type: 'text',
-              text: 'This is the area I highlighted on my whiteboard. Solve it.\n\nTyped text in the area, exactly as entered:\n1. 2x + 3 = 11',
+              text:
+                'This is the area I highlighted on my whiteboard. Solve it.\n\nTyped text in the area, exactly as entered:\n1. 2x + 3 = 11' +
+                '\n\nThe picture is 640 × 480 pixels. Give positions on it in those pixels, from its top-left corner.',
             },
           ],
         },
       ],
     });
+  });
+
+  it('starts from the base prompt and offers writing on the picture', () => {
+    expect(params.system).toEqual(expect.stringContaining(SOLVE_SYSTEM_PROMPT));
+    expect(params.system).toEqual(expect.stringContaining(ANNOTATE_PROMPT));
   });
 
   it('asks for a server-side fallback on every model that has one, and not on Claude Haiku 5.5', () => {
@@ -106,7 +125,9 @@ describe('buildSolveParams', () => {
     for (const key of ['temperature', 'top_p', 'top_k', 'output_format', 'stream', 'tools', 'tool_choice']) {
       expect(params, key).not.toHaveProperty(key);
     }
-    expect(Object.keys(params.output_config ?? {}).sort()).toEqual(['effort', 'format']);
+    // No structured-output format: the API refuses this schema ("The compiled grammar is too large").
+    expect(Object.keys(params.output_config ?? {})).toEqual(['effort']);
+    expect(String(params.system).split(`${REPLY_SCHEMA_HEADING}\n`)[1]).toBe(JSON.stringify(buildSolveSchema({ annotate: true, figures: false })));
     // No assistant prefill: the conversation is the single user turn.
     expect(params.messages.map((m) => m.role)).toEqual(['user']);
   });
@@ -173,9 +194,7 @@ describe('parseSolveMessage', () => {
       done(),
       done({ type: 'thinking', text: ANSWER_JSON }),
       done(text('')),
-      done(text('Sure! The answer is x = 4.')),
       done(text(ANSWER_JSON.slice(0, -1))),
-      done(text(`\`\`\`json\n${ANSWER_JSON}`)),
       done(text('null')),
       done(text('"x = 4"')),
       done(text('[]')),
@@ -183,13 +202,26 @@ describe('parseSolveMessage', () => {
       done(text('{}')),
       done(text(JSON.stringify({ problem: 'only a restated question' }))),
       done(text(JSON.stringify({ answer: 7, solution: null, graphs: [{}], diagrams: [{ width: 0 }] }))),
-      done(text('{"prob'), { type: 'fallback' }, text('still not JSON')),
+      done(text('{"prob'), { type: 'fallback' }, text('{"still": not JSON')),
       { stop_reason: 'end_turn', content: [{ type: 'text' }] },
     ];
     for (const message of unusable) {
       const err = await solveErrorOf(() => parseSolveMessage(message));
       expect(err, JSON.stringify(message)).toMatchObject({ kind: 'invalid', message: 'The model did not return a usable answer. Try again.' });
     }
+  });
+});
+
+describe('parseSolveMessage, lenient (the API does not hold the reply to the schema)', () => {
+  it('reads the answer out of a code fence, closed or not', () => {
+    expect(parseSolveMessage(done(text(`\`\`\`json\n${ANSWER_JSON}`)))).toEqual(ANSWER);
+    expect(parseSolveMessage(done(text(`\`\`\`json\n${ANSWER_JSON}\n\`\`\``)))).toEqual(ANSWER);
+  });
+
+  it('shows a reply in plain words as one step', () => {
+    const result = parseSolveMessage(done(text('Sure! The answer is x = 4.')));
+    expect(result.steps.map((s) => s.text)).toEqual(['Sure! The answer is x = 4.']);
+    expect(result.answer).toBe('');
   });
 });
 
@@ -341,6 +373,14 @@ describe('requestSolve', () => {
     expect(calls[0].signal).toBe(controller.signal);
   });
 
+  it('sends what the session offers (LaTeX figures, writing on the picture), not the default offer', async () => {
+    const { factory, calls } = fakeClient({});
+    const offer = { annotate: false, figures: true };
+    await requestSolve({ capture: CAPTURE, settings: SETTINGS, offer }, factory);
+    expect(calls[0].params).toEqual(buildSolveParams(CAPTURE, SETTINGS, offer));
+    expect(calls[0].params).not.toEqual(buildSolveParams(CAPTURE, SETTINGS));
+  });
+
   it('refuses to run without an API key, without creating a client', async () => {
     for (const apiKey of ['', '   ', '\n']) {
       const { factory, calls } = fakeClient({});
@@ -416,7 +456,8 @@ describe('requestSolve', () => {
       [{ error: undefined }, 'api'],
       [{ message: { stop_reason: 'refusal', content: [] } }, 'refusal'],
       [{ message: { stop_reason: 'max_tokens', content: [text('{"prob')] } }, 'truncated'],
-      [{ message: done(text('not json')) }, 'invalid'],
+      // Broken JSON is refused; a reply in plain words is shown as a step (solvejson.test.ts).
+      [{ message: done(text('{"problem": "x", "steps": [')) }, 'invalid'],
     ];
     for (const [script, kind] of failures) {
       const err = await solveErrorOf(() => requestSolve({ capture: CAPTURE, settings: SETTINGS }, fakeClient(script).factory));

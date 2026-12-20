@@ -2,347 +2,62 @@
 // server with a throwaway data directory (one server and directory per test).
 // By default the production server is tested ("vite build", then
 // server/main.ts), so a Content-Security-Policy violation or a wrong MIME type
-// fails the test; E2E_SERVER=dev uses the Vite dev server instead.
-// Part of "npm run e2e"; alone: node e2e/accounts.mjs [substring filter]
-import { chromium } from 'playwright';
-import { build, createServer } from 'vite';
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import path from 'node:path';
-import net from 'node:net';
+// fails the test; E2E_SERVER=dev uses the Vite dev server instead. The harness
+// is e2e/harness.mjs; sharing, organizations, keys, admin and the rest of the
+// collaboration features are in e2e/collab.mjs.
+// Part of "npm run e2e"; alone: npm run e2e:accounts [-- substring filter]
+import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.join(ROOT, 'e2e', 'out');
-const DEV = process.env.E2E_SERVER === 'dev';
-const DESKTOP = { width: 1440, height: 900 };
-const PASSWORD = 'correct horse battery';
-/** A name that resolves to the server but is no secure context (only localhost and https are). */
-const LAN_HOST = 'quickwb.lan';
-const KEY = 'sk-ant-api03-quickwb-e2e-accounts-0123456789abcdefghijklmnopqrstuvwxyz-AA';
+import {
+  KEY,
+  PASSWORD,
+  addImage,
+  apart,
+  assetsPresent,
+  backToBoard,
+  boardNames,
+  browserStorage,
+  cardAction,
+  chooseFiles,
+  choice,
+  count,
+  drag,
+  drawRect,
+  els,
+  fillAuth,
+  goHome,
+  homeCard,
+  inViewport,
+  makePng,
+  menu,
+  nodeApi,
+  newBoard,
+  openAccountPage,
+  accountSection,
+  openCard,
+  openSignIn,
+  reloads,
+  runSuite,
+  saveApiKey,
+  saved,
+  signIn,
+  startExport,
+  submitAuth,
+  switchBoard,
+  texts,
+  typeText,
+  appReady,
+  waitCount,
+} from './harness.mjs';
 
 const tests = [];
-const test = (name, fn) => tests.push({ name: `accounts: ${name}`, fn });
-
-// ------------------------------------------------------------------ server
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-/** A server over `dataDir` that can be stopped and started again on the same port. */
-async function testServer(dataDir) {
-  const port = await freePort();
-  let child = null;
-  let vite = null;
-  let log = '';
-  const start = async () => {
-    if (DEV) {
-      process.env.QUICKWB_DATA_DIR = dataDir;
-      vite = await createServer({
-        root: ROOT,
-        logLevel: 'error',
-        server: { port, strictPort: true, host: '127.0.0.1', hmr: false, watch: null, allowedHosts: [LAN_HOST] },
-      });
-      await vite.listen();
-      return;
-    }
-    child = spawn(process.execPath, ['--experimental-strip-types', 'server/main.ts'], {
-      cwd: ROOT,
-      env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', QUICKWB_DATA_DIR: dataDir },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`the server did not start:\n${log}`)), 20000);
-      const read = (b) => {
-        log += b;
-        if (log.includes('listening on')) {
-          clearTimeout(t);
-          resolve();
-        }
-      };
-      log = '';
-      child.stdout.on('data', read);
-      child.stderr.on('data', read);
-      child.once('exit', (code) => reject(new Error(`the server exited with ${code}:\n${log}`)));
-    });
-  };
-  const stop = async () => {
-    if (vite) {
-      await vite.close();
-      vite = null;
-    }
-    if (child && child.exitCode === null) {
-      const gone = new Promise((r) => child.once('exit', r));
-      child.kill('SIGTERM');
-      await gone;
-    }
-    child = null;
-  };
-  await start();
-  return { port, url: `http://127.0.0.1:${port}/`, lanUrl: `http://${LAN_HOST}:${port}/`, start, stop, log: () => log };
-}
-
-// ------------------------------------------------------------------ pages
-/**
- * A fresh browser context (= another device) with the app booted on its board
- * (`#board`; without a hash a first visit shows the home page). The first-visit
- * sign-in question is marked as already asked, unless `firstVisit`: then the
- * context is a browser that never saw the app, at the plain address. Console
- * errors, uncaught exceptions and CSP violations are collected; `allow` lists
- * the errors a test provokes on purpose.
- */
-async function device(env, { viewport = DESKTOP, mobile = false, url = env.server.url, ready = true, firstVisit = false } = {}) {
-  const ctx = await env.browser.newContext({
-    viewport,
-    hasTouch: mobile,
-    isMobile: mobile,
-    acceptDownloads: true,
-    deviceScaleFactor: 1,
-  });
-  env.contexts.push(ctx);
-  await ctx.addInitScript(() => {
-    document.addEventListener('securitypolicyviolation', (e) => {
-      console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`);
-    });
-  });
-  if (!firstVisit) {
-    await ctx.addInitScript(() => {
-      try {
-        localStorage.setItem('quickwb.signin-prompted', '1');
-      } catch {
-        // about:blank has no storage.
-      }
-    });
-  }
-  const page = await ctx.newPage();
-  page.__choosers = [];
-  page.on('filechooser', (fc) => {
-    const next = page.__choosers.shift();
-    if (next) next(fc);
-    else void fc.setFiles([]);
-  });
-  page.on('console', (m) => {
-    if (m.type() === 'error' || /Content Security Policy/i.test(m.text())) env.errors.push(`console: ${m.text()}`);
-  });
-  page.on('pageerror', (e) => env.errors.push(`pageerror: ${e.message}`));
-  await page.goto(firstVisit ? url : `${url}#board`);
-  if (ready) await (firstVisit ? anyViewReady(page) : appReady(page));
-  return page;
-}
-
-/** A board is up. */
-const appReady = (page) =>
-  page.waitForFunction(() => document.documentElement.dataset.ready === 'true' && window.__quickwb, null, { timeout: 30000 });
-
-/** The home page or a board is up. */
-const anyViewReady = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === 'true', null, { timeout: 30000 });
-
-/** Run `action`, which makes the app reload itself, and wait for the new page. */
-async function reloads(page, action) {
-  await page.evaluate(() => (window.__beforeReload = true));
-  await action();
-  await page.waitForFunction(() => !window.__beforeReload && document.documentElement.dataset.ready === 'true', null, {
-    timeout: 30000,
-  });
-}
-
-const els = (page) => page.evaluate(() => window.__quickwb.store.elements);
-const count = async (page) => (await els(page)).length;
-const waitCount = (page, n) => page.waitForFunction((k) => window.__quickwb.store.elements.length === k, n);
-const texts = async (page) => (await els(page)).filter((e) => e.type === 'text').map((e) => e.text);
-
-async function drag(page, x1, y1, x2, y2) {
-  await page.mouse.move(x1, y1);
-  await page.mouse.down();
-  for (let i = 1; i <= 8; i++) await page.mouse.move(x1 + ((x2 - x1) * i) / 8, y1 + ((y2 - y1) * i) / 8);
-  await page.mouse.up();
-}
-
-async function drawRect(page, x = 500, y = 300) {
-  const n = await count(page);
-  await page.keyboard.press('r');
-  await page.waitForFunction(() => window.__quickwb.store.tool === 'rect');
-  await drag(page, x, y, x + 160, y + 100);
-  await waitCount(page, n + 1);
-}
-
-async function typeText(page, x, y, text) {
-  const n = await count(page);
-  await page.keyboard.press('t');
-  await page.waitForFunction(() => window.__quickwb.store.tool === 'text');
-  await page.mouse.click(x, y);
-  await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA');
-  await page.keyboard.type(text);
-  await page.keyboard.press('Escape');
-  await page.waitForFunction(() => window.__quickwb.store.editingId === null);
-  await waitCount(page, n + 1);
-  await page.keyboard.press('Escape');
-}
-
-async function menu(page, item) {
-  await page.locator('.menu-btn').click();
-  await page.getByRole('menuitem', { name: item }).click();
-}
-
-async function chooseFiles(page, action, files) {
-  const chooser = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('no file chooser opened')), 10000);
-    page.__choosers.push((fc) => {
-      clearTimeout(t);
-      resolve(fc);
-    });
-  });
-  await action();
-  await (await chooser).setFiles(files);
-}
-
-/** A red PNG made in the page. */
-async function makePng(page, w = 64, h = 48) {
-  const b64 = await page.evaluate(([w, h]) => {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const g = c.getContext('2d');
-    g.fillStyle = '#ff0000';
-    g.fillRect(0, 0, w, h);
-    return c.toDataURL('image/png').split(',')[1];
-  }, [w, h]);
-  return Buffer.from(b64, 'base64');
-}
-
-async function addImage(page) {
-  const n = await count(page);
-  const buffer = await makePng(page);
-  await chooseFiles(page, () => page.locator('.toolbar button[aria-label="Insert image or file"]').click(), [
-    { name: 'red.png', mimeType: 'image/png', buffer },
-  ]);
-  await waitCount(page, n + 1);
-}
-
-/** Every image and file element of the board has its bytes in this browser. */
-const assetsPresent = (page) =>
-  page.evaluate(() => {
-    const { store } = window.__quickwb;
-    return store.elements.filter((e) => 'assetId' in e).every((e) => (store.assets.get(e.assetId)?.blob.size ?? 0) > 0);
-  });
-
-/** The server has everything on screen. */
-const saved = (page) => page.locator('.qwb-sync[data-status="saved"]').waitFor({ timeout: 30000 });
-
-const choice = (page, value) => page.locator(`.qwb-choice-dialog [data-choice="${value}"]`);
-
-/** Open the sign-in dialog, the button beside Export on wide screens, else the menu. */
-async function openSignIn(page) {
-  if (await page.locator('.qwb-account-btn').isVisible()) await page.locator('.qwb-account-btn').click();
-  else await menu(page, 'Sign in…');
-  await page.locator('.qwb-auth-dialog').waitFor();
-}
-
-async function fillAuth(page, username, password, register) {
-  const dlg = page.locator('.qwb-auth-dialog');
-  if (register) await dlg.getByRole('button', { name: 'Create an account' }).click();
-  await dlg.getByLabel('Username').fill(username);
-  await dlg.getByLabel('Password', { exact: true }).fill(password);
-  if (register) await dlg.getByLabel('Repeat password').fill(password);
-}
-
-const submitAuth = (page) => page.locator('.qwb-auth-dialog button[type="submit"]').click();
-
-/** Sign in (or create the account) from a guest board with nothing to copy. */
-async function signIn(page, username, { password = PASSWORD, register = false } = {}) {
-  await openSignIn(page);
-  await fillAuth(page, username, password, register);
-  await reloads(page, () => submitAuth(page));
-  await page.locator('.qwb-sync').waitFor();
-}
-
-async function openBoards(page) {
-  await menu(page, 'My boards…');
-  await page.locator('.qwb-boards-dialog li.qwb-board').first().waitFor();
-}
-
-/** The account page (#account), opened from the board's menu: the page reloads into it. */
-async function openAccountPage(page, entry = /^Account \(/) {
-  await reloads(page, () => menu(page, entry));
-  await page.locator('.qwb-account-page').waitFor();
-}
-
-/** Back from the account page to the board it was opened from. */
-async function backToBoard(page) {
-  await page.locator('.qwb-account-page .qwb-back').click();
-  await appReady(page);
-}
-
-/** Put the API key into the Solve settings of the account, on the account page, and come back to the board. */
-async function saveApiKey(page, key) {
-  await openAccountPage(page, 'Solve settings…');
-  await page.getByLabel('Claude API key').fill(key);
-  const stored = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
-  await page.locator('.qwb-account-page form').first().getByRole('button', { name: 'Save' }).click();
-  assert.equal((await stored).status(), 204);
-  await page.locator('.qwb-account-page .qwb-saved', { hasText: 'Saved to your account.' }).waitFor();
-  await backToBoard(page);
-}
-
-const boardNames = (page) => page.locator('.qwb-boards-dialog .qwb-board-name').allTextContents();
-
-async function newBoard(page, name) {
-  await openBoards(page);
-  const dlg = page.locator('.qwb-boards-dialog');
-  await dlg.getByLabel('New board name').fill(name);
-  await reloads(page, () => dlg.getByRole('button', { name: 'New board', exact: true }).click());
-}
-
-async function switchBoard(page, name) {
-  await openBoards(page);
-  const exact = page.getByText(name, { exact: true });
-  await reloads(page, () => page.locator('.qwb-board-open', { has: exact }).click());
-}
-
-/** What this browser keeps: localStorage, and the IndexedDB board and files. */
-const browserStorage = (page) =>
-  page.evaluate(async () => {
-    const local = { ...localStorage };
-    const db = await new Promise((res, rej) => {
-      const r = indexedDB.open('quickwb');
-      r.onsuccess = () => res(r.result);
-      r.onerror = () => rej(r.error);
-    });
-    const all = (store) =>
-      new Promise((res) => {
-        if (!db.objectStoreNames.contains(store)) return res([]);
-        const r = db.transaction(store).objectStore(store).getAll();
-        r.onsuccess = () => res(r.result);
-      });
-    const boards = await all('kv');
-    const assets = await all('assets');
-    db.close();
-    return { local, elements: boards.reduce((n, b) => n + (b.document?.elements.length ?? 0), 0), assets: assets.length };
-  });
+const test = (name, fn, opts = {}) => tests.push({ name: `accounts: ${name}`, fn, opts });
 
 /** The remembered view names a board and a theme, nothing of the content. */
 function assertViewOnly(raw) {
   const view = JSON.parse(raw);
   assert.deepEqual(Object.keys(view).filter((k) => !['view', 'id', 'theme'].includes(k)), [], `only the view is remembered: ${raw}`);
 }
-
-const inViewport = async (page, locator, what) => {
-  const b = await locator.boundingBox();
-  const v = page.viewportSize();
-  assert.ok(b && b.x >= -0.5 && b.y >= -0.5 && b.x + b.width <= v.width + 0.5 && b.y + b.height <= v.height + 0.5, `${what} inside the viewport: ${JSON.stringify(b)}`);
-  return b;
-};
-const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
 
 // ================================================================== tests
 test('signed out, the board stays in this browser and nothing but the session is asked for', async (env) => {
@@ -430,11 +145,11 @@ test('the browser board and the API key move into a new account', async (env) =>
   assert.ok(await assetsPresent(page));
   let kept = await browserStorage(page);
   assert.ok(!JSON.stringify(kept.local).includes(KEY), 'the key left localStorage');
-  await openBoards(page);
   assert.deepEqual(await boardNames(page), ['From this browser']);
-  await page.keyboard.press('Escape');
-  // The key is in the account's Solve settings, on the account page.
-  await openAccountPage(page, 'Solve settings…');
+  // The key is in the account's Solve settings, on the account page (Solve settings… opens its AI section).
+  await reloads(page, () => menu(page, 'Solve settings…'));
+  await page.locator('.qwb-account-page').waitFor();
+  assert.equal(await page.evaluate(() => location.hash), '#account/ai');
   assert.equal(await page.getByLabel('Claude API key').inputValue(), KEY);
   await page.getByText('Saved in your account: sk-ant-…z-AA').waitFor();
   await backToBoard(page);
@@ -444,7 +159,6 @@ test('the browser board and the API key move into a new account', async (env) =>
   assert.ok(!JSON.stringify(kept.local).includes(KEY), 'no key in the browser after signing out');
   // The same content is already in the account: signing in again does not ask.
   await signIn(page, 'bob');
-  await openBoards(page);
   assert.deepEqual(await boardNames(page), ['From this browser']);
 });
 
@@ -528,9 +242,9 @@ test('first visit: signing in from the question shows the account on the home pa
   const [newest, older] = names;
   await page.locator('.qwb-home-thumb[data-state="ready"]').first().waitFor();
 
-  await page.getByRole('button', { name: `Rename ${older}`, exact: true }).click();
-  await page.getByLabel('Board name', { exact: true }).fill('Alpha board');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await cardAction(page, older, 'Rename…');
+  await page.locator('.qwb-rename-dialog').getByLabel('Board name', { exact: true }).fill('Alpha board');
+  await page.locator('.qwb-rename-dialog').getByRole('button', { name: 'Rename', exact: true }).click();
   await card('Alpha board').waitFor();
 
   await go(() => card('Alpha board').locator('.qwb-home-open').click(), 'board');
@@ -543,7 +257,7 @@ test('first visit: signing in from the question shows the account on the home pa
   await again.close();
 
   await go(() => page.getByRole('button', { name: 'All boards' }).click(), 'home');
-  await page.getByRole('button', { name: `Delete ${newest}`, exact: true }).click();
+  await cardAction(page, newest, 'Delete…');
   await page.getByRole('button', { name: 'Delete board' }).click();
   await card(newest).waitFor({ state: 'detached' });
   await page.reload();
@@ -563,22 +277,23 @@ test('several boards: new, rename, switch, delete another and the open one', asy
   await typeText(page, 500, 300, 'third');
   await switchBoard(page, 'My board');
   assert.deepEqual(await texts(page), ['first']);
-  await openBoards(page);
-  const dlg = page.locator('.qwb-boards-dialog');
-  await dlg.getByRole('button', { name: 'Rename Second' }).click();
+  await goHome(page);
+  await cardAction(page, 'Second', 'Rename…');
+  const dlg = page.locator('.qwb-rename-dialog');
   await dlg.getByLabel('Board name', { exact: true }).fill('Renamed');
-  await dlg.getByRole('button', { name: 'Save' }).click();
-  await dlg.locator('.qwb-board-name', { hasText: 'Renamed' }).waitFor();
-  await dlg.getByRole('button', { name: 'Delete Third' }).click();
+  await dlg.getByRole('button', { name: 'Rename' }).click();
+  await homeCard(page, 'Renamed').waitFor();
+  await cardAction(page, 'Third', 'Delete…');
   await page.getByRole('button', { name: 'Delete board' }).click();
-  await dlg.locator('.qwb-board-name', { hasText: 'Third' }).waitFor({ state: 'detached' });
-  await reloads(page, () => dlg.locator('.qwb-board-open', { hasText: 'Renamed' }).click());
+  await homeCard(page, 'Third').waitFor({ state: 'detached' });
+  await openCard(page, 'Renamed');
   assert.deepEqual(await texts(page), ['second']);
-  await openBoards(page);
-  await dlg.getByRole('button', { name: 'Delete Renamed' }).click();
-  await reloads(page, () => page.getByRole('button', { name: 'Delete board' }).click());
+  await goHome(page);
+  await cardAction(page, 'Renamed', 'Delete…');
+  await page.getByRole('button', { name: 'Delete board' }).click();
+  await homeCard(page, 'Renamed').waitFor({ state: 'detached' });
+  await openCard(page, 'My board');
   assert.deepEqual(await texts(page), ['first'], 'the remaining board opens');
-  await openBoards(page);
   assert.deepEqual(await boardNames(page), ['My board']);
 });
 
@@ -597,9 +312,7 @@ test('two devices: the later save asks, keeps a copy or loads the latest, and ne
   await b.locator('.qwb-choice-dialog', { hasText: 'changed elsewhere' }).waitFor();
   await reloads(b, () => choice(b, 'copy').click());
   assert.deepEqual(await texts(b), ['start', 'from B']);
-  await openBoards(b);
   assert.deepEqual((await boardNames(b)).sort(), ['My board', 'My board (copy)']);
-  await b.keyboard.press('Escape');
   await reloads(a, () => a.reload());
   assert.deepEqual(await texts(a), ['start', 'from A'], 'A was not overwritten');
 
@@ -631,7 +344,6 @@ test('scrolling a tab that is behind loads the newer board without asking', asyn
   const view = await b.evaluate(() => window.__quickwb.store.camera);
   assert.deepEqual([view.x, view.y], [40, 60], 'the view stays where it was');
   assert.equal(await b.locator('.qwb-choice-dialog').count(), 0);
-  await openBoards(b);
   assert.deepEqual(await boardNames(b), ['My board'], 'no copy was made');
 });
 
@@ -722,7 +434,7 @@ test('a changed password signs other devices out; signing in again keeps their c
   await saved(a);
   const b = await env.device();
   await signIn(b, 'finn');
-  await openAccountPage(a);
+  await openAccountPage(a, 'security');
   const form = a.locator('.qwb-password-form');
   await form.getByLabel('Current password').fill('not the password');
   await form.getByLabel('New password', { exact: true }).fill('a brand new password');
@@ -760,6 +472,8 @@ test('the account page: the Solve settings are saved in the account and kept ove
   assert.equal(await page.evaluate(() => location.hash), '#account');
   await page.getByRole('heading', { name: 'Account', exact: true }).waitFor();
   await page.getByText('Signed in as ada').waitFor();
+  await accountSection(page, 'ai');
+  assert.equal(await page.evaluate(() => location.hash), '#account/ai');
   const key = page.getByLabel('Claude API key');
   assert.equal(await key.getAttribute('type'), 'password');
   await key.fill(KEY);
@@ -770,8 +484,7 @@ test('the account page: the Solve settings are saved in the account and kept ove
   await page.getByLabel('Effort').selectOption('low');
   await page.getByLabel('Custom instructions').fill('Answer in French.');
   const stored = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
-  const form = page.locator('.qwb-account-page form').first();
-  await form.getByRole('button', { name: 'Save' }).click();
+  await page.locator('.qwb-account-page').getByRole('button', { name: 'Save', exact: true }).click();
   assert.equal((await stored).status(), 204);
   await page.getByText('Saved to your account.').waitFor();
   await page.getByText('Saved in your account: sk-ant-…z-AA').waitFor();
@@ -797,11 +510,14 @@ test('the account page: the Solve settings are saved in the account and kept ove
 
 test('deleting the account removes it', async (env) => {
   env.allow(/status of 40[13]/);
+  // The first account is the server's admin, and the only admin cannot leave (collab.mjs tests that):
+  // gus is the second.
+  await nodeApi(env.server.url).register('root');
   const page = await env.device();
   await signIn(page, 'gus', { register: true });
   await drawRect(page);
   await saved(page);
-  await openAccountPage(page);
+  await openAccountPage(page, 'danger');
   const form = page.locator('.qwb-delete-form');
   await form.getByLabel('Password').fill('not the password');
   await form.getByRole('button', { name: 'Delete account' }).click();
@@ -826,7 +542,8 @@ test('deleting the account removes it', async (env) => {
 /** The Claude API, mocked at the network boundary; records the key each request carried. */
 async function mockClaude(page, answerAfter = null) {
   const keys = [];
-  const result = JSON.stringify({ problem: 'Solve 2x = 8', answer: 'x = 4', solution: 'x = 8 / 2', graphs: [], diagrams: [] });
+  // One step (not numbered), then the answer in its box: four elements.
+  const result = JSON.stringify({ problem: 'Solve 2x = 8', steps: [{ title: '', text: '', math: 'x = 8 / 2' }], answer: 'x = 4', graphs: [], diagrams: [] });
   const events = [
     { type: 'message_start', message: { id: 'msg_e2e', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -875,8 +592,7 @@ function tinyPdf() {
 }
 
 async function exportBoard(page, format) {
-  await page.locator('.export-btn').click();
-  await page.locator('.export-bar').waitFor();
+  await startExport(page);
   await page.locator(`.export-bar button[aria-label="${format} format"]`).click();
   const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('.eb-export').click()]);
   assert.match(dl.suggestedFilename(), new RegExp(`\\.${format.toLowerCase()}$`));
@@ -924,7 +640,7 @@ async function filesAndSolve(env, url) {
   const kept = await browserStorage(page);
   assert.ok(!JSON.stringify(kept.local).includes(KEY));
   await reloads(page, () => page.reload());
-  assert.equal(await count(page), 7);
+  assert.equal(await count(page), 4 + 4, 'the files and the answer (problem, step, answer box and text)');
   await exportBoard(page, 'PNG');
   return page;
 }
@@ -965,7 +681,7 @@ for (const [width, height] of [
   [320, 568],
   [390, 844],
 ]) {
-  test(`phone ${width}x${height}: sign in, boards dialog and account page fit`, async (env) => {
+  test(`phone ${width}x${height}: sign in, home page and account page fit`, async (env) => {
     const page = await env.device({ viewport: { width, height }, mobile: true });
     await openSignIn(page);
     await fillAuth(page, `phone${width}`, PASSWORD, true);
@@ -975,17 +691,21 @@ for (const [width, height] of [
     await reloads(page, () => submitAuth(page));
     await saved(page);
     const pill = await inViewport(page, page.locator('.qwb-sync-btn'), 'save status');
-    for (const sel of ['.menu-btn', '.export-btn', '.toolbar', '.zoom-cluster', '.style-toggle']) {
+    for (const sel of ['.menu-btn', '.share-btn', '.qwb-share-btn', '.toolbar', '.zoom-cluster', '.style-toggle']) {
       const other = page.locator(sel).first();
       if (await other.isVisible()) assert.ok(apart(pill, await other.boundingBox()), `save status clear of ${sel}`);
     }
-    await openBoards(page);
-    const dlg = page.locator('.qwb-boards-dialog');
-    await inViewport(page, dlg, 'boards dialog');
-    await dlg.getByRole('button', { name: 'Rename My board' }).click();
-    for (const name of ['Save', 'Cancel']) await inViewport(page, dlg.getByRole('button', { name }), name);
+    // The home page and its rename dialog fit.
+    await goHome(page);
+    await inViewport(page, homeCard(page, 'My board'), 'board card');
+    await cardAction(page, 'My board', 'Rename…');
+    const dlg = page.locator('.qwb-rename-dialog');
+    await inViewport(page, dlg, 'rename dialog');
+    for (const name of ['Rename', 'Cancel']) await inViewport(page, dlg.getByRole('button', { name, exact: true }), name);
     assert.ok((await dlg.getByLabel('Board name', { exact: true }).boundingBox()).width >= 180, 'room to type a name');
-    await dlg.getByRole('button', { name: 'Close' }).click();
+    await dlg.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await dlg.waitFor({ state: 'detached' });
+    await openCard(page, 'My board');
     await openAccountPage(page);
     // The account page: every part inside the width of the phone, the last button reachable.
     const view = page.viewportSize();
@@ -995,6 +715,7 @@ for (const [width, height] of [
     }
     const account = page.locator('.qwb-account-page');
     await inViewport(page, account.getByRole('button', { name: 'Sign out' }), 'sign out');
+    await accountSection(page, 'danger');
     await account.getByRole('button', { name: 'Delete account' }).scrollIntoViewIfNeeded();
     await inViewport(page, account.getByRole('button', { name: 'Delete account' }), 'delete button');
   });
@@ -1002,52 +723,7 @@ for (const [width, height] of [
 
 // ================================================================== runner
 /** Runs the tests whose name contains `filter`; resolves with { passed, failed }. */
-export async function runAccountTests(filter = '') {
-  const selected = tests.filter((t) => t.name.includes(filter));
-  let passed = 0;
-  let failed = 0;
-  if (selected.length === 0) return { passed, failed };
-  await mkdir(OUT, { recursive: true });
-  const dataEnv = process.env.QUICKWB_DATA_DIR;
-  if (!DEV) await build({ root: ROOT, logLevel: 'error' });
-  const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${LAN_HOST} 127.0.0.1`] });
-  try {
-    for (const t of selected) {
-      const started = Date.now();
-      const dataDir = await mkdtemp(path.join(tmpdir(), 'quickwb-e2e-'));
-      const allowed = [];
-      const env = { browser, contexts: [], errors: [], allow: (re) => allowed.push(re) };
-      try {
-        env.server = await testServer(dataDir);
-        env.device = (opts) => device(env, opts);
-        await t.fn(env);
-        const errors = env.errors.filter((e) => !allowed.some((re) => re.test(e)));
-        if (errors.length > 0) throw new Error(`console errors:\n  ${errors.join('\n  ')}`);
-        passed++;
-        console.log(`PASS  ${t.name}  (${Date.now() - started} ms)`);
-      } catch (err) {
-        failed++;
-        console.log(`FAIL  ${t.name}\n      ${String(err?.stack ?? err).split('\n').slice(0, 10).join('\n      ')}`);
-        if (env.errors.length > 0) console.log(`      console: ${env.errors.slice(0, 5).join(' | ')}`);
-        let i = 0;
-        for (const ctx of env.contexts) {
-          const file = path.join(OUT, `${t.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${i++}.png`);
-          await ctx.pages()[0]?.screenshot({ path: file }).catch(() => {});
-          console.log(`      screenshot: ${path.relative(ROOT, file)}`);
-        }
-      } finally {
-        for (const ctx of env.contexts) await ctx.close().catch(() => {});
-        await env.server?.stop();
-        await rm(dataDir, { recursive: true, force: true });
-      }
-    }
-  } finally {
-    await browser.close();
-    if (dataEnv === undefined) delete process.env.QUICKWB_DATA_DIR;
-    else process.env.QUICKWB_DATA_DIR = dataEnv;
-  }
-  return { passed, failed };
-}
+export const runAccountTests = (filter = '') => runSuite(tests, filter);
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const { passed, failed } = await runAccountTests(process.argv[2] ?? '');

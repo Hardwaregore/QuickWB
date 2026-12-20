@@ -105,6 +105,8 @@ export function initShortcuts(app: App): void {
         return (actions.insertFiles(), true);
       case 'insertGraph':
         return (actions.insertGraph(), true);
+      case 'handwritingToLatex':
+        return (actions.handwritingToLatex(), true);
       case 'toggleToolLock':
         return (actions.toggleToolLock(), true);
       case 'home':

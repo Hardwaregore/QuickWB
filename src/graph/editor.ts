@@ -74,7 +74,8 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
 
   /** The graph the panel is for, or null. */
   const target = (): GraphElement | null => {
-    if (store.mode === 'export' || store.tool !== 'select' || store.editingId !== null || store.selection.size !== 1) return null;
+    // Not on a view-only board (store.readOnly): every change would be refused.
+    if (store.readOnly || store.mode === 'export' || store.tool !== 'select' || store.editingId !== null || store.selection.size !== 1) return null;
     const el = graph([...store.selection][0]);
     return el && !el.locked ? el : null;
   };
@@ -653,7 +654,7 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
 
   root.append(panel);
 
-  const WATCHED: readonly ChangeKind[] = ['elements', 'selection', 'camera', 'viewport', 'tool', 'mode', 'editing', 'theme', 'history'];
+  const WATCHED: readonly ChangeKind[] = ['elements', 'selection', 'camera', 'viewport', 'tool', 'mode', 'editing', 'theme', 'history', 'access'];
   store.subscribe((changed) => {
     if (builtId === null && interaction.id === null && store.selection.size !== 1) return;
     if (WATCHED.some((kind) => changed.has(kind))) schedule();
@@ -689,7 +690,8 @@ export function mountGraphEditor(app: App, root: HTMLElement): void {
 
   onGraphInteractRequest((id) => {
     const el = graph(id);
-    if (el && !el.locked) interaction.enter(id);
+    // Exploring moves the graph's window, which is a change of the board.
+    if (el && !el.locked && !store.readOnly) interaction.enter(id);
   });
 
   // The "edit text" key (Enter) on a selected graph explores it.

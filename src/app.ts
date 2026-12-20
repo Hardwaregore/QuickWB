@@ -37,9 +37,18 @@ export interface Actions {
   reorder(direction: ReorderDirection): void;
   /** Screen px delta. */
   nudge(dxScreen: number, dyScreen: number): void;
-  /** Style change from the style panel (strokeWidth / fontSize in screen px). */
-  setStyle(patch: Partial<Style>): void;
+  /**
+   * Style change from the style panel (strokeWidth / fontSize in screen px).
+   * `preview`: a slider still being dragged, not committed yet (core/actions.ts applyStyle).
+   */
+  setStyle(patch: Partial<Style>, opts?: { preview?: boolean }): void;
   setTool(tool: ToolId): void;
+  /**
+   * Why the Solve tool cannot be used now (view only, signed out, turned off
+   * for the board or the organization's keys), or null (solve/availability.ts).
+   * The toolbar shows it; setTool('solve') says it instead of arming the tool.
+   */
+  solveUnavailable?(): string | null;
   toggleToolLock(): void;
   zoomIn(): void;
   zoomOut(): void;
@@ -72,6 +81,10 @@ export interface Actions {
   solveSelection(): void;
   /** Cancel the solve in progress, if any. */
   cancelSolve(): void;
+  /** Replace the selected pen strokes with the LaTeX they spell (solve/handwriting.ts). Toasts why when it cannot. */
+  handwritingToLatex(): void;
+  /** Why handwritingToLatex cannot run now (signed out, no API key, turned off for the board), or null. */
+  handwritingUnavailable(): string | null;
   /** Open the solve settings dialog (API key, model). */
   /** The Solve settings (API key, model ...): the account page. */
   openSolveSettings(): void;
@@ -96,6 +109,11 @@ export interface App {
   readonly tools: ToolsApi;
   /** Account entries of the main menu (set by src/account/ when there is a server). */
   accountMenu?: () => readonly MenuEntry[];
+  /**
+   * A guest through a share link (collab/guestboard.ts): there is no home page
+   * for them (no Home button or menu entry), only this board.
+   */
+  readonly linkGuest?: boolean;
   toast(message: string, kind?: ToastKind): void;
   /**
    * In-page confirmation dialog (never window.confirm). Resolves true when

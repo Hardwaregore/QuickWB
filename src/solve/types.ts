@@ -13,6 +13,7 @@
  * structured outputs limit optional / union parameters. "Not applicable" is
  * expressed with '' / [] / 0, never with null.
  */
+import type { Rect } from '../core/types';
 
 /** Colours the model may pick; layout.ts maps them to board colours ('ink' follows the theme). */
 export type SolveColor = 'ink' | 'gray' | 'red' | 'orange' | 'green' | 'blue' | 'purple';
@@ -121,16 +122,173 @@ export interface SolveDiagram {
   readonly items: readonly DiagramItem[];
 }
 
+/**
+ * One numbered step of the worked solution. Layout numbers the steps itself, so
+ * the title carries no "Step 1:".
+ */
+export interface SolveStep {
+  /** Short heading, e.g. "Isolate x"; '' = none. */
+  readonly title: string;
+  /** Explanation for the reader, inline maths as $…$; may hold line breaks. '' = none. */
+  readonly text: string;
+  /**
+   * Display maths of the step as LaTeX WITHOUT dollar signs. Several lines are
+   * separated by \\ and aligned at & (schema.ts wraps them in an aligned or
+   * gathered environment). '' = none.
+   */
+  readonly math: string;
+}
+
+/** Which side of the content an annotation should go, where the picture has empty space. */
+export type AnnotationSide = 'right' | 'below' | 'left' | 'above';
+export const ANNOTATION_SIDES: readonly AnnotationSide[] = ['right', 'below', 'left', 'above'];
+
+/**
+ * What an annotation is. 'note': a short text on a card beside its content.
+ * 'result': the value the question was left open for ("3 + 4 ="), written
+ * straight after its equal sign in the size of the writing. 'correct' /
+ * 'incorrect': the verdict on one graded item, drawn as a green check mark or
+ * a red cross beside it (an 'incorrect' may carry the correction as its text).
+ */
+export type AnnotationKind = 'note' | 'result' | 'correct' | 'incorrect';
+export const ANNOTATION_KINDS: readonly AnnotationKind[] = ['note', 'result', 'correct', 'incorrect'];
+
+/**
+ * A short text written onto the board next to the content it belongs to (the
+ * answer beside each of several problems in a photo, a remark at a mistake).
+ * The box is in PIXELS OF THE CAPTURED IMAGE as sent (capture.width x
+ * capture.height, origin top-left, y down): the client converts what the model
+ * gave (pixels of the image as the model saw it, vision.ts) before anything
+ * else sees it.
+ */
+export interface SolveAnnotation {
+  /**
+   * A 'result' is written after the equal sign its box ends in; 'correct' and 'incorrect' are drawn
+   * as a check mark or a cross beside the item in their box. Their `side` and `color` are not used.
+   */
+  readonly kind: AnnotationKind;
+  /**
+   * A result or a few words; inline maths as $…$. A 'result' is the value alone; a 'correct' has
+   * none (''); an 'incorrect' has the correction, or ''.
+   */
+  readonly text: string;
+  readonly color: SolveColor;
+  /** Box around the content the text belongs to; left <= right, top <= bottom. */
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** Preferred side for the text. */
+  readonly side: AnnotationSide;
+}
+
+/** Board tools a drawing primitive can become (each makes the element that tool makes). */
+export type DrawingKind = 'pen' | 'highlighter' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'text' | 'note';
+export const DRAWING_KINDS: readonly DrawingKind[] = ['pen', 'highlighter', 'rect', 'ellipse', 'line', 'arrow', 'text', 'note'];
+
+/**
+ * Where the coordinates of a drawing are:
+ *  - picture  pixels of the captured image as sent (see SolveAnnotation), to mark up the question;
+ *  - figure   a sketch box FIGURE_BOX wide and high (x right, y down), shown in the answer column.
+ */
+export type DrawingFrame = 'picture' | 'figure';
+export const DRAWING_FRAMES: readonly DrawingFrame[] = ['picture', 'figure'];
+
+export type DrawingSize = 'small' | 'medium' | 'large';
+export const DRAWING_SIZES: readonly DrawingSize[] = ['small', 'medium', 'large'];
+
+/** The coordinate space of the 'figure' frame. */
+export const FIGURE_BOX = { width: 400, height: 300 } as const;
+
+/**
+ * One drawing primitive. `points` is flat [x0, y0, x1, y1, ...] in the frame's
+ * coordinates:
+ *  - pen / highlighter: the stroke's points (at least 2);
+ *  - rect / ellipse:    two opposite corners;
+ *  - line / arrow:      start, end (arrow: head at the end);
+ *  - text / note:       the top-left corner.
+ * After sanitizing every point is finite and inside its frame.
+ */
+export interface SolveDrawing {
+  readonly kind: DrawingKind;
+  readonly frame: DrawingFrame;
+  readonly points: readonly number[];
+  /** text / note only; '' otherwise. */
+  readonly text: string;
+  readonly color: SolveColor;
+  /** Stroke width or font size. */
+  readonly size: DrawingSize;
+}
+
+/** A TikZ / pgfplots figure, compiled by the server (POST /api/latex) into a PDF that is shown as an image. */
+export interface SolveFigure {
+  /** '' = no title. */
+  readonly title: string;
+  /** A standalone body (wrapped by the server) or a whole document starting with \documentclass. */
+  readonly tikz: string;
+}
+
 /** What the model returns for one highlighted region (after schema.ts sanitizing). */
 export interface SolveResult {
   /** One line: the question as the model read it, e.g. "Solve 2x + 3 = 11 for x". */
   readonly problem: string;
+  /** Worked solution in order, for the reader. [] = none ("show work" off). */
+  readonly steps: readonly SolveStep[];
   /** The final answer, short, e.g. "x = 4"; '' when there is no single answer (a pure "graph this"). */
   readonly answer: string;
-  /** Worked solution for the reader: short lines separated by '\n', maths as $…$ / $$…$$ LaTeX, no Markdown. '' = none. */
-  readonly solution: string;
+  /** Texts written on the board beside the content they belong to (only when annotating is on). */
+  readonly annotations: readonly SolveAnnotation[];
+  /** Marks on the picture and sketches in the answer column. */
+  readonly drawings: readonly SolveDrawing[];
   readonly graphs: readonly SolveGraph[];
   readonly diagrams: readonly SolveDiagram[];
+  /** LaTeX figures (only when the figures feature is on). */
+  readonly figures: readonly SolveFigure[];
+  /** Changes to what is already on the board (only when writing on the board is on, and only when asked for). */
+  readonly edits: readonly SolveEdit[];
+}
+
+/** What an edit does to elements that are already on the board. */
+export type SolveEditAction = 'delete' | 'update';
+export const EDIT_ACTIONS: readonly SolveEditAction[] = ['delete', 'update'];
+/** What the model may answer for an update's colour: a colour, or "keep". */
+export const EDIT_COLORS: readonly string[] = [...SOLVE_COLORS, 'keep'];
+
+/**
+ * One change to what is on the board. Its target is one listed element (by its
+ * handle, "e3": SolveEditable.ref) or, with `element` '', everything whose
+ * middle lies in the box (how handwriting is reached: pen strokes are not
+ * listed). 'delete' removes the target; 'update' gives it a new text, a new
+ * colour and / or moves it. Positions are pixels of the picture, as for annotations.
+ */
+export interface SolveEdit {
+  readonly action: SolveEditAction;
+  readonly element: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** update: the new text ('' keeps it). */
+  readonly text: string;
+  /** update: the new colour ('keep' leaves it as it is). */
+  readonly color: SolveColor | 'keep';
+  /** update: moved right / down by this many pixels of the picture (negative: left / up). */
+  readonly dx: number;
+  readonly dy: number;
+}
+
+/** An element of the question the model may name in an edit: what it is, where it is on the picture (pixels of the image as sent), and its text. */
+export interface SolveEditable {
+  /** "e1", "e2", … in reading order. */
+  readonly ref: string;
+  /** In words: "text", "sticky note", "rectangle", "arrow", "image", … */
+  readonly kind: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** Its text or label as entered; '' for none. */
+  readonly text: string;
 }
 
 /** Hard caps applied by schema.ts (the model is told about them in the prompt). */
@@ -143,7 +301,24 @@ export const SOLVE_LIMITS = {
   itemsPerDiagram: 80,
   problemChars: 600,
   answerChars: 1000,
-  solutionChars: 12000,
+  steps: 24,
+  stepTitleChars: 120,
+  stepTextChars: 2000,
+  stepMathChars: 1500,
+  annotations: 24,
+  annotationChars: 400,
+  edits: 40,
+  editTextChars: 2000,
+  /** Elements listed for editing in one request (session.ts). */
+  editables: 60,
+  editableTextChars: 300,
+  drawings: 60,
+  pointsPerDrawing: 256,
+  drawingTextChars: 300,
+  figures: 3,
+  figureTitleChars: 120,
+  /** UTF-16 units; the server allows 64 KiB of UTF-8 (protocol-ai.ts LATEX_MAX_SOURCE_BYTES). */
+  figureSourceChars: 20000,
   labelChars: 120,
   exprChars: 300,
 } as const;
@@ -164,6 +339,20 @@ export interface SolveCapture {
   readonly typedText: readonly string[];
   /** What the user asked about the area. With imageBase64 '' there is no area: the question stands alone. */
   readonly question?: string;
+  /**
+   * The world rectangle the image covers exactly: pixel (u, v) of the image is
+   * world (worldRect.x + u * worldRect.w / width, worldRect.y + v * worldRect.h / height).
+   * This is the highlighted region grown by the capture margin, with the size the
+   * rounded pixel size really covers. Absent without a picture.
+   */
+  readonly worldRect?: Rect;
+  /**
+   * The elements in the area that the model may change or delete by name
+   * (edits.ts editablesOf): typed text, shapes, notes, lines, images. Pen
+   * strokes are not listed (they are reached by their box). Absent or [] when
+   * nothing may be changed.
+   */
+  readonly editable?: readonly SolveEditable[];
 }
 
 export interface SolveModel {
@@ -209,6 +398,8 @@ export interface SolveOptions {
   readonly instructions: string;
   /** Stream a summary of the model's thinking into the side panel. */
   readonly showThinking: boolean;
+  /** Let Solve write and draw on the highlighted area itself (AccountSettings.annotate). */
+  readonly annotate: boolean;
 }
 
 export const DEFAULT_SOLVE_OPTIONS: SolveOptions = {
@@ -217,6 +408,7 @@ export const DEFAULT_SOLVE_OPTIONS: SolveOptions = {
   visuals: true,
   instructions: '',
   showThinking: true,
+  annotate: true,
 };
 
 /**
@@ -229,7 +421,16 @@ export interface SolveSettings extends Partial<SolveOptions> {
   readonly apiKey: string;
   /** One of SOLVE_MODELS[].id. */
   readonly model: string;
+  /**
+   * Whose key AI requests use (AccountSettings.keySource): absent or 'own' =
+   * `apiKey`; 'org:<orgId>' = that organization's shared keys, through the
+   * server (solve/keysource.ts). settings.ts stores only an organization.
+   */
+  readonly keySource?: KeySourceSetting;
 }
+
+/** AccountSettings.keySource as Solve reads it. */
+export type KeySourceSetting = 'own' | `org:${string}`;
 
 /** The options of `settings` with the defaults filled in. */
 export function solveOptions(settings: SolveSettings): SolveOptions {
@@ -239,7 +440,20 @@ export function solveOptions(settings: SolveSettings): SolveOptions {
     visuals: settings.visuals ?? DEFAULT_SOLVE_OPTIONS.visuals,
     instructions: settings.instructions ?? DEFAULT_SOLVE_OPTIONS.instructions,
     showThinking: settings.showThinking ?? DEFAULT_SOLVE_OPTIONS.showThinking,
+    annotate: settings.annotate ?? DEFAULT_SOLVE_OPTIONS.annotate,
   };
+}
+
+/**
+ * What one request offers the model beyond steps, answer, graphs and diagrams
+ * (session.ts decides it from the settings, the tools switched off for the
+ * board and whether figures can be compiled at all).
+ */
+export interface SolveOffer {
+  /** Annotations and drawings on the picture ('annotate' allowed, the setting on, and there is a picture). */
+  readonly annotate: boolean;
+  /** LaTeX figures ('figures' allowed, visuals on, and a LaTeX renderer present). */
+  readonly figures: boolean;
 }
 
 /** Coarse progress reported by the client while a request streams. */
@@ -262,6 +476,8 @@ export type SolveErrorKind =
   | 'invalid'
   /** Cancelled by the user (AbortSignal). */
   | 'aborted'
+  /** An organization's shared keys have no budget left for now (402 from the server's AI proxy). */
+  | 'budget'
   /** Any other API error (400, 404, 413 ...). */
   | 'api';
 

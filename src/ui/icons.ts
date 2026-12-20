@@ -9,9 +9,11 @@ export type IconName =
   // tools
   | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
-  | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings' | 'graph' | 'mouse'
+  | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings' | 'graph' | 'mouse' | 'handwriting'
   // accounts
   | 'user' | 'boards' | 'signout'
+  // home page
+  | 'search' | 'more' | 'sort' | 'people' | 'eye' | 'offline'
   // actions
   | 'menu' | 'undo' | 'redo' | 'plus' | 'minus' | 'fit' | 'export' | 'download' | 'open'
   | 'trash' | 'copy' | 'duplicate' | 'paste' | 'cut'
@@ -21,7 +23,9 @@ export type IconName =
   | 'align-left' | 'align-center' | 'align-right'
   | 'dash-solid' | 'dash-dashed' | 'dash-dotted'
   | 'head-none' | 'head-arrow' | 'head-triangle' | 'head-dot'
-  | 'chevron-down';
+  | 'chevron-down'
+  // account page
+  | 'chevron-left' | 'chevron-right' | 'building' | 'plug' | 'shield' | 'warning' | 'key';
 
 type Shape = readonly [tag: 'path' | 'circle' | 'rect', attrs: Readonly<Record<string, string | number>>];
 
@@ -66,6 +70,8 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     p('M18 4v3'),
     p('M16.5 5.5h3'),
   ],
+  // A written squiggle becoming a typeset sum sign: handwriting to LaTeX.
+  handwriting: [p('M3.5 15.5c1.2-3.6 2.6-3.6 3.2-.6s2 3 3.3-.4'), p('M20.5 5.5h-7l4.2 6.5-4.2 6.5h7')],
   // Sliders.
   settings: [
     p('M4 7h9'),
@@ -91,6 +97,30 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     ['rect', { x: 13.5, y: 13.5, width: 7, height: 7, rx: 1.5 }],
   ],
   signout: [p('M10 4H6.5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2H10'), p('M15 8l4 4-4 4'), p('M19 12H9')],
+
+  search: [['circle', { cx: 11, cy: 11, r: 6.5 }], p('M20 20l-4.4-4.4')],
+  // More actions: three dots in a row.
+  more: [
+    solid(['circle', { cx: 5.5, cy: 12, r: 0.9 }]),
+    solid(['circle', { cx: 12, cy: 12, r: 0.9 }]),
+    solid(['circle', { cx: 18.5, cy: 12, r: 0.9 }]),
+  ],
+  sort: [p('M7.5 5v14'), p('M4 15.5L7.5 19l3.5-3.5'), p('M16.5 19V5'), p('M13 8.5L16.5 5 20 8.5')],
+  // Shared with other people.
+  people: [
+    ['circle', { cx: 9, cy: 8.5, r: 3.5 }],
+    p('M2.5 20a6.5 6.5 0 0 1 13 0'),
+    p('M16 5.3a3.5 3.5 0 0 1 0 6.4'),
+    p('M18.2 14.3a6.5 6.5 0 0 1 3.3 5.7'),
+  ],
+  // May look, not change.
+  eye: [p('M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z'), ['circle', { cx: 12, cy: 12, r: 2.75 }]],
+  // A cloud, struck through.
+  offline: [
+    p('M9.2 6.5A6 6 0 0 1 17.9 11.04a3.75 3.75 0 0 1 2.07 6.41'),
+    p('M16.4 18.5H7a4.5 4.5 0 0 1-.6-8.96 6 6 0 0 1 .35-.72'),
+    p('M4.5 4.5l15 15'),
+  ],
 
   menu: [p('M4 7h16'), p('M4 12h16'), p('M4 17h16')],
   undo: [p('M9 14L4.5 9.5 9 5'), p('M4.5 9.5H14a5 5 0 0 1 0 10h-3')],
@@ -174,6 +204,23 @@ const ICONS: Record<IconName, readonly Shape[]> = {
   'head-triangle': [p('M4 12h10'), solid(p('M14 7.5l6 4.5-6 4.5z'))],
   'head-dot': [p('M4 12h11'), solid(['circle', { cx: 17, cy: 12, r: 2.75 }])],
   'chevron-down': [p('M6.5 9.5L12 15l5.5-5.5')],
+
+  'chevron-left': [p('M14.5 6.5L9 12l5.5 5.5')],
+  'chevron-right': [p('M9.5 6.5L15 12l-5.5 5.5')],
+  // An organization.
+  building: [
+    p('M5 20.5v-15A1.5 1.5 0 0 1 6.5 4h6A1.5 1.5 0 0 1 14 5.5v15'),
+    p('M14 10h3.5a1.5 1.5 0 0 1 1.5 1.5v9'),
+    p('M3.5 20.5h17'),
+    p('M8 8h3'),
+    p('M8 11.5h3'),
+    p('M8 15h3'),
+  ],
+  // Other programs connecting (access tokens, MCP).
+  plug: [p('M9 3.5V8'), p('M15 3.5V8'), p('M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z'), p('M12 17v3.5')],
+  shield: [p('M12 3.5l7 2.5v5.5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6z')],
+  warning: [p('M10.7 4.6a1.5 1.5 0 0 1 2.6 0l7.4 13a1.5 1.5 0 0 1-1.3 2.2H4.6a1.5 1.5 0 0 1-1.3-2.2z'), p('M12 9.5V14'), p('M12 17h.01')],
+  key: [['circle', { cx: 7.75, cy: 16.25, r: 4.25 }], p('M10.8 13.2L20 4'), p('M16.5 7.5L19 10'), p('M13.8 10.2l2 2')],
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

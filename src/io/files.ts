@@ -309,6 +309,8 @@ function frameFirstPage(store: Store, id: string): void {
  * Shows a toast for rejected / failed files, never throws.
  */
 export async function importFiles(app: App, files: readonly File[], at?: Point): Promise<void> {
+  // A view-only board takes nothing (say so before any file is read).
+  if (app.store.readOnly) return void app.store.onRefused?.();
   try {
     const { store } = app;
     const z = store.camera.z > 0 && Number.isFinite(store.camera.z) ? store.camera.z : 1;
@@ -440,6 +442,15 @@ export async function saveBoardFile(app: App): Promise<void> {
 /** Load a .qwb file, asking first when that would replace a non-empty board. Never throws. */
 export async function openBoardFile(app: App, file: Blob): Promise<boolean> {
   const { store } = app;
+  if (store.readOnly) {
+    store.onRefused?.();
+    return false;
+  }
+  // Opening a file replaces the board: on a shared one that would be everyone's board.
+  if (store.access === 'live') {
+    app.toast(SHARED_OPEN_NOTE, 'error');
+    return false;
+  }
   try {
     const { doc, assets } = await deserializeBoard(file);
     if (store.elements.length > 0) {
@@ -464,6 +475,9 @@ export async function openBoardFile(app: App, file: Blob): Promise<boolean> {
     return false;
   }
 }
+
+/** Why a board file cannot be opened onto a shared board. */
+export const SHARED_OPEN_NOTE = 'Opening a board file would replace this shared board for everyone. Import it as a new board on the home page instead.';
 
 /**
  * Pick a .qwb file and load it (deserializeBoard -> assets -> store.loadDocument).
