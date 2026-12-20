@@ -9,6 +9,7 @@ import {
   type Box,
 } from '../src/render/clip';
 import { levelFor, levelSize } from '../src/render/images';
+import { drawnStarts } from '../src/render/renderer';
 
 const VIEW: Box = { x0: 0, y0: 0, x1: 100, y1: 100 };
 
@@ -171,5 +172,24 @@ describe('pixelEdges (F1: per-pixel raster drawing without seams)', async () => 
         expect(Math.abs(e[i] - exact)).toBeLessThanOrEqual(0.5);
       }
     }
+  });
+});
+
+describe('drawnStarts (text beside a formula keeps its space)', () => {
+  it('moves each part by what the text before it is drawn wider than it was measured', () => {
+    // "should be " measured 100 wide but drawn 106 wide, then a formula, then more text.
+    const parts = [
+      { x: 0, width: 100 },
+      { x: 100, width: 20 },
+      { x: 120, width: 50 },
+      { x: 170, width: 30 },
+    ];
+    expect(drawnStarts(parts, [106, 20, 53, 30])).toEqual({ starts: [0, 106, 126, 179], grown: 9 });
+    // Drawn as measured: nothing moves. Drawn narrower: what follows closes up, by the same rule.
+    expect(drawnStarts(parts, [100, 20, 50, 30])).toEqual({ starts: [0, 100, 120, 170], grown: 0 });
+    expect(drawnStarts(parts, [97, 20, 50, 30]).starts).toEqual([0, 97, 117, 167]);
+    // A width that could not be measured leaves the layout's.
+    expect(drawnStarts(parts, [NaN, 20, 50, 30])).toEqual({ starts: [0, 100, 120, 170], grown: 0 });
+    expect(drawnStarts([], [])).toEqual({ starts: [], grown: 0 });
   });
 });

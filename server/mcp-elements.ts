@@ -43,6 +43,8 @@ export interface Style {
   readonly textAlign: TextAlign;
   readonly arrowStart: ArrowHead;
   readonly arrowEnd: ArrowHead;
+  /** Rect / diamond / note only: corner roundness, a share 0..0.5 (core/corners.ts). Absent = the old look. */
+  readonly cornerRadius?: number;
 }
 
 /** A stored element (core/types.ts WBElement) as the room holds it. */
@@ -238,6 +240,99 @@ export function labelPadding(style: Pick<Style, 'fontSize'>): number {
   return isFiniteNumber(style.fontSize) && style.fontSize > 0 ? style.fontSize * 0.5 : 0;
 }
 
+// ---------------------------------------------------------------- rounded corners (core/corners.ts)
+
+/** core/corners.ts MAX_CORNER_RADIUS. */
+export const MAX_CORNER_RADIUS = 0.5;
+
+/** core/corners.ts takesCornerRadius. */
+export function takesCornerRadius(type: unknown): boolean {
+  return type === 'rect' || type === 'diamond' || type === 'note';
+}
+
+/** core/corners.ts cornerRadiusValue: finite numbers clamped to 0..0.5, anything else (null included) absent. */
+export function cornerRadiusValue(v: unknown): number | undefined {
+  return isFiniteNumber(v) ? Math.min(MAX_CORNER_RADIUS, Math.max(0, v)) : undefined;
+}
+
+const finiteOr0 = (n: number): number => (Number.isFinite(n) ? n : 0);
+
+/** core/corners.ts boxCornerRadius. */
+export function boxCornerRadius(type: 'rect' | 'note', w: number, h: number, style: Pick<Style, 'strokeWidth' | 'cornerRadius'>): number {
+  const m = Math.min(finiteOr0(w), finiteOr0(h));
+  const share = cornerRadiusValue(style.cornerRadius);
+  if (share !== undefined) return share * m;
+  if (type === 'note') return m * 0.04;
+  const sw = finiteOr0(style.strokeWidth);
+  return sw > 0 ? Math.min(m * 0.08, 12 * sw) : m * 0.08;
+}
+
+/** core/corners.ts Fillet: an arc in element-local coordinates. */
+export interface Fillet {
+  readonly cx: number;
+  readonly cy: number;
+  readonly r: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** core/corners.ts diamondFillets. */
+export function diamondFillets(w: number, h: number, share: number): Fillet[] | null {
+  const s = cornerRadiusValue(share) ?? 0;
+  if (!(s > 0) || !(w > 0) || !(h > 0)) return null;
+  const vs = [
+    [w / 2, 0],
+    [w, h / 2],
+    [w / 2, h],
+    [0, h / 2],
+  ] as const;
+  const out: Fillet[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [vx, vy] = vs[i]!;
+    const [px, py] = vs[(i + 3) % 4]!;
+    const [nx, ny] = vs[(i + 1) % 4]!;
+    const e1 = Math.hypot(px - vx, py - vy);
+    const e2 = Math.hypot(nx - vx, ny - vy);
+    const u1x = (px - vx) / e1;
+    const u1y = (py - vy) / e1;
+    const u2x = (nx - vx) / e2;
+    const u2y = (ny - vy) / e2;
+    const d = s * Math.min(e1, e2);
+    const half = Math.acos(Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y))) / 2;
+    const bl = Math.hypot(u1x + u2x, u1y + u2y);
+    const r = d * Math.tan(half);
+    const reach = d / Math.cos(half);
+    const cx = vx + ((u1x + u2x) / bl) * reach;
+    const cy = vy + ((u1y + u2y) / bl) * reach;
+    const from = Math.atan2(vy + u1y * d - cy, vx + u1x * d - cx);
+    const to = from + (Math.PI - 2 * half);
+    if (![r, cx, cy, from, to].every(Number.isFinite) || !(r > 0)) return null;
+    out.push({ cx, cy, r, from, to });
+  }
+  return out;
+}
+
+const DIAGONAL_INSET = 1 - Math.SQRT1_2;
+
+/** core/corners.ts labelInset: extra room each side of a label for rounded corners (0 without cornerRadius). */
+export function labelInset(type: unknown, w: number, h: number, style: Pick<Style, 'strokeWidth' | 'cornerRadius'>): number {
+  const share = cornerRadiusValue(style.cornerRadius);
+  if (share === undefined || !takesCornerRadius(type)) return 0;
+  const fw = finiteOr0(w);
+  const fh = finiteOr0(h);
+  if (!(fw > 0) || !(fh > 0)) return 0;
+  if (type === 'diamond') {
+    const e = Math.hypot(fw, fh) / 2;
+    const d = share * e;
+    const sin = fh / (2 * e);
+    const cos = fw / (2 * e);
+    const inset = (d * (1 - sin)) / cos;
+    return Number.isFinite(inset) && inset > 0 ? Math.min(inset, fw / 2) : 0;
+  }
+  const r = Math.min(boxCornerRadius(type as 'rect' | 'note', fw, fh, style), fw / 2, fh / 2);
+  return r > 0 ? DIAGONAL_INSET * r : 0;
+}
+
 /** core/elements.ts relayout(): text gets its layout size, a note grows to fit its label. Rotation-free elements only move nothing. */
 export function relayout(el: Record<string, unknown>): Record<string, unknown> {
   const style = el['style'] as Style;
@@ -249,9 +344,16 @@ export function relayout(el: Record<string, unknown>): Record<string, unknown> {
     if (el['text'] === '') return el;
     const pad = labelPadding(style);
     const w = el['w'] as number;
-    const layout = layoutText(String(el['text']), style, Math.max(0, w - 2 * pad));
-    const needed = layout.height + 2 * pad;
-    return needed > (el['h'] as number) ? resizeKeepingTopLeft(el, w, needed) : el;
+    // Rounded corners narrow the label, and growing taller can round them more (as the client).
+    let cur = el;
+    for (let round = 0; round < 4; round++) {
+      const layout = layoutText(String(el['text']), style, Math.max(0, w - 2 * (pad + labelInset('note', w, cur['h'] as number, style))));
+      const needed = layout.height + 2 * pad;
+      if (!(needed > (cur['h'] as number))) break;
+      cur = resizeKeepingTopLeft(cur, w, needed);
+      if (style.cornerRadius === undefined) break;
+    }
+    return cur;
   }
   return el;
 }
@@ -353,7 +455,12 @@ export function styleOf(el: El): Style {
   if (typeof s !== 'object' || s === null) return base;
   const raw = s as Record<string, unknown>;
   const out: Record<string, unknown> = { ...base, ...raw };
+  // Optional, numeric: a usable value (clamped) or absent (a live 'set' removes it by sending null).
+  const corners = cornerRadiusValue(raw['cornerRadius']);
+  if (corners === undefined) delete out['cornerRadius'];
+  else out['cornerRadius'] = corners;
   for (const key of STYLE_KEYS) {
+    if (key === 'cornerRadius') continue;
     const fallback = base[key];
     const v = raw[key];
     const fits = typeof fallback === 'number' ? isFiniteNumber(v) : typeof v === 'string';
@@ -438,6 +545,7 @@ export function describe(el: El, withPoints: boolean): Record<string, unknown> {
   if (type !== 'text' && type !== 'note' && type !== 'image') out['strokeWidth'] = r2(style.strokeWidth);
   if (style.dash !== 'solid') out['dash'] = style.dash;
   if (style.opacity !== 1) out['opacity'] = style.opacity;
+  if (style.cornerRadius !== undefined && takesCornerRadius(type)) out['cornerRadius'] = Math.round(style.cornerRadius * 1000) / 1000;
   if (typeof el['text'] === 'string' || type === 'text') {
     out['fontSize'] = r2(style.fontSize);
     if (style.fontFamily !== 'sans') out['fontFamily'] = style.fontFamily;
@@ -533,7 +641,7 @@ function text(value: unknown, what: string): string {
 }
 
 /** Style fields a spec or an update may name. */
-export const STYLE_KEYS = ['stroke', 'fill', 'strokeWidth', 'dash', 'opacity', 'fontSize', 'fontFamily', 'textAlign', 'arrowStart', 'arrowEnd'] as const;
+export const STYLE_KEYS = ['stroke', 'fill', 'strokeWidth', 'dash', 'opacity', 'fontSize', 'fontFamily', 'textAlign', 'arrowStart', 'arrowEnd', 'cornerRadius'] as const;
 
 /** The style fields `raw` names, checked. */
 export function styleChanges(raw: Record<string, unknown>, what: string): Partial<Record<keyof Style, unknown>> {
@@ -553,6 +661,12 @@ export function styleChanges(raw: Record<string, unknown>, what: string): Partia
         break;
       case 'opacity':
         if (!isFiniteNumber(v) || v < 0 || v > 1) throw new SpecError(`${name} must be a number from 0 to 1.`);
+        out[key] = v;
+        break;
+      case 'cornerRadius':
+        if (!isFiniteNumber(v) || v < 0 || v > MAX_CORNER_RADIUS) {
+          throw new SpecError(`${name} must be a number from 0 to ${MAX_CORNER_RADIUS} (a share of the shorter side).`);
+        }
         out[key] = v;
         break;
       case 'dash':
@@ -621,6 +735,7 @@ export function buildElements(specs: readonly unknown[], board: ReadonlyMap<stri
       );
       if (extra.length > 0) throw new SpecError(`${what}: a ${kind} does not take ${extra.join(', ')}.`);
     };
+    if (raw['cornerRadius'] !== undefined && !takesCornerRadius(kind)) throw new SpecError(`${what}: a ${kind} does not take cornerRadius (only rect, diamond and note do).`);
     const style: Style = { ...styleFor(kind), ...(styleChanges(raw, what) as Partial<Style>) };
     let el: El;
     switch (kind) {
@@ -796,6 +911,7 @@ export function planUpdate(el: El, raw: Record<string, unknown>, what: string): 
   const unset: string[] = [];
   let next: Record<string, unknown> = { ...el };
 
+  if (raw['cornerRadius'] !== undefined && !takesCornerRadius(type)) throw new SpecError(`${what}: a ${type} does not take cornerRadius (only rect, diamond and note do).`);
   const style = styleChanges(raw, what);
   if (Object.keys(style).length > 0) {
     props['style'] = style;

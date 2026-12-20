@@ -5,6 +5,7 @@
  * Geometry conventions are documented on each element type in types.ts.
  */
 import { FONT_SIZES, HIGHLIGHTER_DEFAULT_COLOR, NOTE_DEFAULT_FILL, STROKE_WIDTHS } from './constants';
+import { cornerRadiusValue, labelInset, takesCornerRadius } from './corners';
 import {
   boundsOfPoints,
   curveControlPoint,
@@ -89,10 +90,18 @@ export function defaultPrefs(): Style {
  *                 dash 'solid'.
  *  - text:        fill 'transparent'.
  *  - everything else: prefs as is.
+ *  - cornerRadius (a share, no unit) only for rect / diamond / note.
  */
 export function styleForTool(prefs: Style, zoom: number, tool: ToolId): Style {
   const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const base: Style = { ...prefs, strokeWidth: prefs.strokeWidth / z, fontSize: prefs.fontSize / z };
+  const { cornerRadius: _corners, ...rest } = prefs;
+  const corners = takesCornerRadius(tool) ? cornerRadiusValue(prefs.cornerRadius) : undefined;
+  const base: Style = {
+    ...rest,
+    strokeWidth: prefs.strokeWidth / z,
+    fontSize: prefs.fontSize / z,
+    ...(corners === undefined ? {} : { cornerRadius: corners }),
+  };
   switch (tool) {
     case 'pen':
     case 'text':
@@ -329,7 +338,7 @@ function halfStroke(el: WBElement): number {
 function labelOverflow(el: ShapeElement): number {
   if (el.text === '' || el.type === 'note') return 0;
   const pad = labelPadding(el.style);
-  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
+  const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * (pad + labelInset(el))), { shrink: true });
   return Math.max(0, (layout.height + 2 * pad - el.h) / 2);
 }
 
@@ -872,9 +881,16 @@ export function relayout<T extends WBElement>(el: T): T {
   if (el.type === 'note') {
     if (el.text === '') return el;
     const pad = labelPadding(el.style);
-    const layout = layoutText(el.text, el.style, Math.max(0, el.w - 2 * pad), { shrink: true });
-    const needed = layout.height + 2 * pad;
-    return needed > el.h ? resizeKeepingTopLeft(el, el.w, needed) : el;
+    // Rounded corners narrow the label (labelInset), and growing taller can round them more: a few rounds settle it.
+    let cur: T = el;
+    for (let round = 0; round < 4; round++) {
+      const layout = layoutText(el.text, el.style, Math.max(0, cur.w - 2 * (pad + labelInset(cur))), { shrink: true });
+      const needed = layout.height + 2 * pad;
+      if (!(needed > cur.h)) break;
+      cur = resizeKeepingTopLeft(cur, cur.w, needed);
+      if (el.style.cornerRadius === undefined) break;
+    }
+    return cur;
   }
   return el;
 }

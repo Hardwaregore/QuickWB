@@ -21,7 +21,9 @@ your boards.
 - Lock elements (context menu, style panel or Mod+Shift+L) so they stay put: to annotate an uploaded
   image or PDF page, lock it, then draw on top. Right-click (or long-press) a locked element to unlock it,
   or use "Unlock all" in the main menu (also in the context menu, e.g. opened with Shift+F10)
-- Style panel: stroke and fill colours, stroke width, font size / family / alignment, opacity
+- Style panel: stroke and fill colours, stroke width, font size / family / alignment, opacity, and a
+  corner radius slider for rectangles, diamonds and sticky notes (0 to 50 % of the shorter side, so it
+  keeps its look when the shape is resized; it also becomes the default for the next shape drawn)
 - Insert images (PNG, JPEG, GIF, WebP, SVG, ...), PDFs (pages become images), text files and any other file
   (kept as a downloadable attachment card), through the toolbar, drag and drop, or paste. Text files
   are read as UTF-8, UTF-16 (with a byte-order mark) or Latin / Windows-1252; text in other legacy
@@ -43,14 +45,18 @@ your boards.
   with a crop frame or use auto crop, at 1x / 2x / 4x,
   with or without the background. 1x is the zoom you were at; leaving export mode restores your view
 - Solve tool: draw, write or type a question (an equation, a maths or physics problem, a sketch with
-  labels), pick Solve (S) and drag a highlight over it. The answer is drawn next to the question as
-  ordinary board elements you can move, edit or delete: the problem, the worked steps, a boxed answer,
+  labels), pick Solve (the AI tools button in the toolbar, or S) and drag a highlight over it. The
+  answer is drawn next to the question as ordinary board elements you can move, edit or delete: the
+  problem, the worked steps, a boxed answer,
   and graphs, diagrams and LaTeX figures where they help. It can also write answers and marks onto the
   picture you highlighted. An equation such as `y = x^2 - 4` is graphed. One undo removes the whole
   answer. Also works on a selection (right-click, "Solve selection"). Needs an account and either your
   own Claude API key or an organization's shared key, see [Solve tool](#solve-tool)
-- Turn handwriting into LaTeX: select pen strokes, right-click, "Turn handwriting into LaTeX", and the
-  strokes become a typeset formula of the same size in the same place (see
+- AI tools: the sparkles button in the toolbar. A click picks Solve; its menu (the small caret: click
+  it again, or press the down arrow on it; with pen strokes selected the first click opens it) holds
+  Solve, Turn handwriting into LaTeX and Solve settings…, and says why one cannot be used right now
+- Turn handwriting into LaTeX: select pen strokes, right-click (or open the AI tools menu), "Turn
+  handwriting into LaTeX", and the strokes become a typeset formula of the same size in the same place (see
   [Handwriting to LaTeX](#handwriting-to-latex))
 - Group elements (Ctrl/Cmd+G; Ctrl/Cmd+Shift+G ungroups) to select, move, copy and delete them as one
 - Insert graph with an equation text box selected plots what it says (`y = x^2`, `x^2 + y^2 = 9`, ...)
@@ -409,7 +415,7 @@ there if they were added to it.
   no account menu: the top bar shows "Guest", the board's name and its status, and a **Sign in**
   button (also "Sign in…" in the main menu). Signing in keeps the board: the same link opens again
   and makes them a member with its role. A guest cannot use Solve, handwriting to LaTeX or anything
-  else that needs an account (the Solve button says so; a key kept in this browser is not used, and
+  else that needs an account (the AI tools button and its menu say so; a key kept in this browser is not used, and
   an organization's shared keys and LaTeX figures are not offered). Their view of the board (where
   they are, zoom, theme) is kept in memory only and is gone after a reload or when they leave.
 - A link that was deleted, or was never one, opens a page that says it no longer works; a guest who
@@ -438,7 +444,7 @@ are merged when it is back.
 Viewers can look but not change the board: the server refuses changes from a viewer, and the app
 shows "View only" where the save status would be. A viewer (or a guest with a view link) keeps only
 the select and hand tools, can pan, zoom, select, copy, export and save the board to a file, and
-cannot draw, edit, undo, paste, drop files or use Solve (its button looks unavailable and says why).
+cannot draw, edit, undo, paste, drop files or use Solve (pressing S says why).
 A role changed while the board is open takes effect at once, without a reload. An editor made a viewer
 while changes of theirs had not reached the server yet (offline, say) keeps them on screen and is
 offered to save them to a file first; the board then shows what everyone else sees.
@@ -522,20 +528,22 @@ Solve reads a question off the board and draws the answer beside it. It is made 
 physics, but it will try whatever you highlight.
 
 Solve needs an account (signed out, and as a guest, the Solve tool is disabled): the key and settings
-live there. Its toolbar button also looks unavailable, and its tooltip (or a long press on a touch
-screen) says why, when you can only view the board or when Solve is turned off for the board or for
-the organization's shared keys you use.
+live there. Its toolbar button (AI tools, the sparkles) also looks unavailable, and its tooltip says
+why, when Solve is turned off for the board or for the organization's shared keys you use; pressing it
+then opens the AI tools menu, where Solve is disabled with the reason under it.
 
 1. Draw, write or type the question. Diagrams and labels count: they are read along with the rest.
-2. Pick Solve in the toolbar (or press `S`). The Solve card has a question box, "Add selection", quick
-   settings and Send.
+2. Pick Solve: click the AI tools button in the toolbar (or press `S`). With Solve already picked, a
+   click opens the AI tools menu instead, and with pen strokes selected a click opens the menu first, so
+   the strokes stay selected for "Turn handwriting into LaTeX". The Solve card has a question box, "Add
+   selection", quick settings and Send.
    - Type a question and press Enter (or Send) to ask about what is visible on the screen.
    - Drag over the board to add a selection. Release without a question typed and the card asks for
      one: add it, or press Enter to send the selection alone. With a question already typed, the
      drag sends it straight away. Everything visible inside the selection is sent, including locked
      images and PDF pages, so you can solve a problem straight off a worksheet.
-   - Elements selected when you pick Solve (or "Solve selection" in the context menu) become the
-     selection.
+   - Elements selected when you pick Solve (from the toolbar, the AI tools menu, `S`, or "Solve
+     selection" in the context menu) become the selection.
 3. The highlight stays while the answer is worked out (the card shows progress and a Cancel button),
    and you can keep drawing meanwhile. The answer then appears in free space next to the question.
 
@@ -551,7 +559,15 @@ explanation and its maths aligned), and the answer in a box, plus where they hel
   write answers and short notes beside the parts of the highlighted area they belong to (each problem
   of a worksheet gets its answer next to it), and draw marks: pen strokes, highlights, rectangles,
   ellipses, lines, arrows, text and notes, on the highlighted area or in a sketch box in the answer
-  column. An annotation that finds no free room near its spot goes into the answer column.
+  column. A note sits on a small card, clear of what it is about and of any mark drawn around it; one
+  that finds no free room near its spot goes into the answer column;
+- **the result after an equal sign**: when the question is a line left open (`3 + 4 =`, or an integral
+  ending in `=`), the value is also written straight after the equal sign, in the size of the writing,
+  so the line reads as finished. It needs "Write and draw on the board"; the boxed answer stays under
+  the work either way.
+
+When you ask Solve to make something rather than to work something out ("draw a pie chart of these
+shares"), the reply is the drawing alone, without steps or an answer box.
 
 All of it is ordinary board elements, and one undo removes the whole answer.
 
@@ -598,7 +614,8 @@ of the typed elements that touch it. The rest of the board is not sent.
 
 ### Handwriting to LaTeX
 
-Select pen strokes (other selected elements are left alone), right-click (or long-press) and pick
+Select pen strokes (other selected elements are left alone), right-click (or long-press), or click the
+AI tools button in the toolbar, and pick
 "Turn handwriting into LaTeX". A picture of only those strokes, dark on white, is sent to Claude with
 the key and model of your Solve settings, and the strokes are replaced by a typeset formula of the same
 height in the same place, in the colour most of the ink had. One undo brings the strokes back. If the

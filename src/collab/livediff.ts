@@ -284,8 +284,10 @@ export function setOp(el: WBElement, fields: ReadonlySet<string>): LiveOp {
     if (f.startsWith('style.')) {
       const k = f.slice(6);
       const ls = rec.style;
-      // A style field can only be replaced (sanitised styles always have every field).
+      // The server merges style fields and cannot remove one: an optional field the element lost
+      // (Style.cornerRadius, undone) is sent as null, which every client's sanitiser reads as absent.
       if (isRec(ls) && Object.prototype.hasOwnProperty.call(ls, k)) (style ??= {})[k] = ls[k];
+      else (style ??= {})[k] = null;
     } else if (Object.prototype.hasOwnProperty.call(rec, f)) props[f] = rec[f];
     else unset.push(f);
   }

@@ -19,7 +19,8 @@
  *                STEP_INNER_GAP_PX apart, STEP_GAP_PX between steps           (skipped when [])
  *   3. answer    green text in a light green box (the two grouped), prefixed
  *                "Answer: " unless it already starts with that word           (skipped when '')
- *   4. annotations that found no place on the picture, one line each
+ *   4. notes that found no place on the picture, one line each (a 'result'
+ *      annotation is only ever written after its equal sign)
  *   5. graphs, 6. diagrams (see below), 7. the sketch ('figure' drawings,
  *   FIGURE_BOX units as px), 8. LaTeX figures (an image of the PDF's first
  *   page, at most FIGURE_MAX_W_PX x FIGURE_MAX_H_PX, title above)
@@ -91,6 +92,7 @@ import {
 import { rectContainsRect, rectFromPoints, rectsIntersect, unionRects } from '../core/geometry';
 import { labelPadding, layoutText } from '../core/text';
 import type { ArrowHead, Color, ImageElement, Point, Rect, ShapeElement, Style, TextAlign, TextElement, ToolId, WBElement } from '../core/types';
+import { parseMath } from '../math/segments';
 import { graphContentOf } from './graphspec';
 import { inlineMath } from './latex';
 import type {
@@ -587,13 +589,22 @@ function buildSketch(drawings: readonly SolveDrawing[], skipped: string[]): WBEl
 
 // -------------------------------------------------------------- the picture
 
-/** Gap between an annotation and what it belongs to, and between annotations (px). */
-export const ANNOTATION_GAP_PX = 6;
-const ANNOTATION_PAD_PX = 4;
+/** Gap between an annotation and what it belongs to (a mark drawn around it included), and between annotations (px). */
+export const ANNOTATION_GAP_PX = 12;
+/** Room between an annotation's text and the edge of its card (px): more at the sides, as on a label. */
+export const ANNOTATION_PAD_X_PX = 10;
+export const ANNOTATION_PAD_Y_PX = 6;
 /** Annotation text size: this share of the picture's longer side on screen, within these bounds (px). */
 const ANNOTATION_FONT_SHARE = 0.022;
-export const ANNOTATION_FONT_MIN_PX = 12;
-export const ANNOTATION_FONT_MAX_PX = 20;
+export const ANNOTATION_FONT_MIN_PX = 14;
+export const ANNOTATION_FONT_MAX_PX = 22;
+/** A result after an equal sign that no typed text gives a size for: this share of the height of the writing, within these bounds (px). */
+const RESULT_FONT_SHARE = 0.6;
+export const RESULT_FONT_MAX_PX = 48;
+/** Space between the equal sign and the result written after it, in font sizes. */
+const RESULT_GAP_EM = 0.3;
+/** A result that would cover more than this share of itself in other writing goes on a card instead. */
+const RESULT_COVER_SHARE = 0.25;
 /** Nearly opaque white behind an annotation: readable over a photo, and the picture still shows at its edges. */
 const ANNOTATION_FILL: Color = '#ffffffeb';
 /** Board elements covering more than this share of the picture are what the question sits on (a photo, a page), not content to keep clear. */
@@ -627,13 +638,26 @@ function rectDistance(a: Rect, b: Rect): number {
   return Math.hypot(dx, dy);
 }
 
-/** Top-left corners right next to `box` on each side (start, middle and end of that side), the preferred side first. */
+/**
+ * Top-left corners right next to `box` on each side (start, middle and end of
+ * that side), the preferred side first. Beside something about its own size
+ * (one line of writing, the ellipse round a mistake) the middle comes first, so
+ * the two sit on one line; beside something much larger (a whole problem), the start.
+ */
 function besideBox(box: Rect, w: number, h: number, gap: number, side: AnnotationSide): Point[] {
+  const along = (from: number, length: number, size: number): number[] => {
+    const start = from;
+    const middle = from + (length - size) / 2;
+    const end = from + length - size;
+    return size >= 0.4 * length ? [middle, start, end] : [start, middle, end];
+  };
+  const ys = along(box.y, box.h, h);
+  const xs = along(box.x, box.w, w);
   const sides: Record<AnnotationSide, Point[]> = {
-    right: [box.y, box.y + (box.h - h) / 2, box.y + box.h - h].map((y) => ({ x: box.x + box.w + gap, y })),
-    left: [box.y, box.y + (box.h - h) / 2, box.y + box.h - h].map((y) => ({ x: box.x - gap - w, y })),
-    below: [box.x, box.x + (box.w - w) / 2, box.x + box.w - w].map((x) => ({ x, y: box.y + box.h + gap })),
-    above: [box.x, box.x + (box.w - w) / 2, box.x + box.w - w].map((x) => ({ x, y: box.y - gap - h })),
+    right: ys.map((y) => ({ x: box.x + box.w + gap, y })),
+    left: ys.map((y) => ({ x: box.x - gap - w, y })),
+    below: xs.map((x) => ({ x, y: box.y + box.h + gap })),
+    above: xs.map((x) => ({ x, y: box.y - gap - h })),
   };
   const order: AnnotationSide[] = [side, ...(['right', 'below', 'left', 'above'] as const).filter((s) => s !== side)];
   return order.flatMap((s) => sides[s]);
@@ -696,11 +720,11 @@ function annotationCard(a: SolveAnnotation, fontPx: number, wrapPx: number): WBE
   const text = cleanText(a.text);
   // The card is light in either theme: 'ink' text would turn white on it in the dark one.
   const color = a.color === 'ink' ? NOTE_TEXT_COLOR : solveStrokeColor(a.color);
-  const label = wrappedText(ANNOTATION_PAD_PX, ANNOTATION_PAD_PX, text, textStyle(fontPx, color), wrapPx);
+  const label = wrappedText(ANNOTATION_PAD_X_PX, ANNOTATION_PAD_Y_PX, text, textStyle(fontPx, color), wrapPx);
   const group = newId();
   const card = createShape(
     'rect',
-    { x: 0, y: 0, w: label.w + 2 * ANNOTATION_PAD_PX, h: label.h + 2 * ANNOTATION_PAD_PX },
+    { x: 0, y: 0, w: label.w + 2 * ANNOTATION_PAD_X_PX, h: label.h + 2 * ANNOTATION_PAD_Y_PX },
     { ...strokeStyle(`${color}40`, 1, false), fill: ANNOTATION_FILL },
   );
   return [{ ...card, group }, { ...label, group }];
@@ -719,8 +743,109 @@ function contentOn(picture: Rect, existing: readonly WBElement[]): Rect[] {
   return out;
 }
 
+/**
+ * The box a card is put beside: the content, grown to take in a mark drawn
+ * around it (the ellipse round a mistake), so that the card keeps its gap from
+ * the mark and not only from what the mark is around. A mark much larger than
+ * the content (an arrow across the picture) is not "around" it.
+ */
+function anchorOf(source: Rect, marks: readonly Rect[], gap: number): Rect {
+  const cx = source.x + source.w / 2;
+  const cy = source.y + source.h / 2;
+  let box = source;
+  for (const m of marks) {
+    if (!(m.x <= cx && cx <= m.x + m.w && m.y <= cy && cy <= m.y + m.h)) continue;
+    if (m.w > 2.5 * source.w + 4 * gap || m.h > 2.5 * source.h + 4 * gap) continue;
+    box = unionRects(box, m);
+  }
+  return box;
+}
+
+/** Text that ends in an equal sign (a closing math delimiter or a question mark after it aside). */
+const ENDS_OPEN = /=\s*\??\s*(?:\$\$?|\\\)|\\\])?\s*$/;
+
+/** The typed text on the board that `box` is about and that ends in an equal sign: where a result is written exactly. */
+function openEquation(box: Rect, existing: readonly WBElement[]): TextElement | null {
+  let best: TextElement | null = null;
+  let most = 0;
+  for (const el of existing) {
+    if (el.type !== 'text' || Math.abs(el.rotation) > 1e-9 || !ENDS_OPEN.test(el.text)) continue;
+    const shared = overlapArea({ x: el.x, y: el.y, w: el.w, h: el.h }, box);
+    if (shared > most) {
+      best = el;
+      most = shared;
+    }
+  }
+  return best;
+}
+
+/** Where a result goes: its font size, the x it starts at and the y of its middle (world units), and the font to match. */
+interface ResultSpot {
+  readonly fontSize: number;
+  readonly x: number;
+  readonly middle: number;
+  readonly family?: Style['fontFamily'];
+}
+
+/** After the last line of typed text `el`, in its size. */
+function afterText(el: TextElement): ResultSpot {
+  const lines = layoutText(el.text, el.style, null).lines;
+  const last = lines.length > 1 ? layoutText(lines[lines.length - 1], el.style, null) : null;
+  const lineW = last ? Math.min(last.width, el.w) : el.w;
+  const lineH = last ? Math.min(last.height, el.h) : el.h;
+  // A display formula is centred in the element, whatever the text's alignment.
+  const display = parseMath(lines[lines.length - 1].trim());
+  const align = display.length === 1 && display[0].type === 'math' && display[0].display ? 'center' : el.style.textAlign;
+  const end = el.x + (align === 'center' ? (el.w + lineW) / 2 : align === 'right' ? el.w : lineW);
+  return { fontSize: el.style.fontSize, x: end + RESULT_GAP_EM * el.style.fontSize, middle: el.y + el.h - lineH / 2, family: el.style.fontFamily };
+}
+
+/**
+ * After writing that is not typed text (handwriting, a photo): beside the box
+ * the model gave, its right edge moved to where the board's own content in it
+ * ends (strokes), in a size taken from the height of the writing.
+ */
+function afterBox(box: Rect, content: readonly Rect[], k: number): ResultSpot {
+  let end = box.x + box.w;
+  let found = false;
+  for (const c of content) {
+    const cx = c.x + c.w / 2;
+    const cy = c.y + c.h / 2;
+    if (cx < box.x - 0.2 * box.w || cx > box.x + 1.2 * box.w || cy < box.y - 0.2 * box.h || cy > box.y + 1.2 * box.h) continue;
+    end = found ? Math.max(end, c.x + c.w) : c.x + c.w;
+    found = true;
+  }
+  const fontSize = clamp((box.h / k) * RESULT_FONT_SHARE, ANNOTATION_FONT_MIN_PX, RESULT_FONT_MAX_PX) * k;
+  return { fontSize, x: end + RESULT_GAP_EM * fontSize, middle: box.y + box.h / 2 };
+}
+
+/**
+ * A 'result' annotation as text straight after the equal sign its box ends in,
+ * in the green of the answer box. null when it would run over other writing
+ * there (the line was not left open after all): it then goes on a card.
+ */
+function resultText(a: SolveAnnotation, box: Rect, picture: Rect, existing: readonly WBElement[], k: number): WBElement | null {
+  const typed = openEquation(box, existing);
+  // Everything else that is written there: the line itself is what the value continues.
+  const content = contentOn(picture, typed ? existing.filter((el) => el !== typed) : existing);
+  const spot = typed ? afterText(typed) : afterBox(box, content, k);
+  if (![spot.fontSize, spot.x, spot.middle].every(Number.isFinite) || !(spot.fontSize > 0)) return null;
+  const style = textStyle(spot.fontSize, GREEN);
+  const label = createText({ x: 0, y: 0 }, inlineMath(cleanText(a.text)), spot.family ? { ...style, fontFamily: spot.family } : style);
+  const el = translateElement(label, spot.x, spot.middle - label.h / 2);
+  const b = renderBounds(el);
+  let covered = 0;
+  for (const c of content) covered += overlapArea(c, b);
+  return covered > RESULT_COVER_SHARE * b.w * b.h ? null : el;
+}
+
+/** The annotations that are written in the answer column when they have no place on a picture: a 'result' only belongs after its equal sign. */
+function looseNotes(result: SolveResult): SolveAnnotation[] {
+  return listOf(result.annotations).filter((a) => a.kind !== 'result');
+}
+
 export interface PictureMarks {
-  /** Drawings on the picture, then the annotations (each a grouped card + text), in world units. */
+  /** Drawings on the picture, the results written after an equal sign, then the notes (each a grouped card + text), in world units. */
   readonly elements: WBElement[];
   /** Annotations for which no place was found: they go in the answer column. */
   readonly unplaced: SolveAnnotation[];
@@ -728,10 +853,12 @@ export interface PictureMarks {
 
 /**
  * What the result writes and draws on the picture: 'picture' drawings mapped
- * from pixels to the board (pictureToWorld), then each annotation as a small
- * card next to its content (findSpot: no two cards overlap; they keep clear of
- * the content of every annotation, of the drawings and of what is on the board
- * there when they can). Sizes follow the picture's size on screen.
+ * from pixels to the board (pictureToWorld), each 'result' straight after the
+ * equal sign of its line (resultText), then each note as a small card next to
+ * its content or the mark drawn around it (findSpot: no two cards overlap; they
+ * keep clear of the content of every annotation, of the drawings, of the
+ * results and of what is on the board there when they can). Sizes follow the
+ * picture's size on screen.
  */
 export function markUpPicture(result: SolveResult, picture: SolvePicture, zoom: number, existing: readonly WBElement[]): PictureMarks {
   const k = 1 / zoomOf(zoom);
@@ -742,26 +869,44 @@ export function markUpPicture(result: SolveResult, picture: SolvePicture, zoom: 
     .flatMap((d) => drawingElements(d, at, zoom, fontPx * PICTURE_FONT_SHARE[sizeOf(d.size)]));
 
   const annotations = listOf(result.annotations).filter((a) => cleanText(a.text) !== '');
-  const sources = annotations.map((a) => annotationSource(picture, a));
-  const avoid = [...contentOn(picture.rect, existing), ...drawn.map(renderBounds), ...sources];
-  const wrapPx = clamp(picture.rect.w * zoomOf(zoom) * 0.4, 120, 300);
+  const content = contentOn(picture.rect, existing);
+  const marks = drawn.map(renderBounds);
+  const avoid = [...content, ...marks, ...annotations.map((a) => annotationSource(picture, a))];
+  const wrapPx = clamp(picture.rect.w * zoomOf(zoom) * 0.4, 140, 320);
   const gap = ANNOTATION_GAP_PX * k;
   const taken: Rect[] = [];
+
+  const written: WBElement[] = [];
+  const notes: SolveAnnotation[] = [];
+  for (const a of annotations) {
+    const el = a.kind === 'result' ? resultText(a, annotationSource(picture, a), picture.rect, existing, k) : null;
+    if (!el) {
+      notes.push(a);
+      continue;
+    }
+    const b = renderBounds(el);
+    avoid.push(b);
+    taken.push(b);
+    written.push(el);
+  }
+
   const cards: WBElement[] = [];
   const unplaced: SolveAnnotation[] = [];
-  annotations.forEach((a, i) => {
+  for (const a of notes) {
     const card = annotationCard(a, fontPx, wrapPx);
     const b = contentBounds(card);
-    if (!b) return;
-    const spot = findSpot(sources[i], b.w * k, b.h * k, a.side, picture.rect, avoid, taken, gap);
+    if (!b) continue;
+    const anchor = anchorOf(annotationSource(picture, a), marks, gap);
+    const spot = findSpot(anchor, b.w * k, b.h * k, a.side, picture.rect, avoid, taken, gap);
     if (!spot) {
-      unplaced.push(a);
-      return;
+      // A result that found no place is in the answer box already.
+      if (a.kind !== 'result') unplaced.push(a);
+      continue;
     }
     taken.push(spot);
     cards.push(...card.map((el) => toBoard(el, k, spot.x - b.x * k, spot.y - b.y * k)));
-  });
-  return { elements: [...drawn, ...cards], unplaced };
+  }
+  return { elements: [...drawn, ...written, ...cards], unplaced };
 }
 
 // ------------------------------------------------------------------- figures
@@ -880,7 +1025,7 @@ function withMarks(column: SolveBlock, marks: readonly WBElement[]): SolveBlock 
 /** The marks on the picture of `context` (none without one), and the annotations left for the column. */
 function pictureMarks(result: SolveResult, context: SolveLayoutContext, zoom: number, existing: readonly WBElement[]): PictureMarks {
   const picture = context.picture ?? null;
-  if (!picture) return { elements: [], unplaced: [...listOf(result.annotations)] };
+  if (!picture) return { elements: [], unplaced: looseNotes(result) };
   return markUpPicture(result, picture, zoom, existing);
 }
 
@@ -891,7 +1036,7 @@ function pictureMarks(result: SolveResult, context: SolveLayoutContext, zoom: nu
  * the origin.
  */
 export function buildSolveBlock(result: SolveResult, origin: Point, zoom: number, figures: readonly SolveFigureImage[] = []): SolveBlock {
-  return place(buildStage(result, listOf(result.annotations), figures), origin, zoom);
+  return place(buildStage(result, looseNotes(result), figures), origin, zoom);
 }
 
 /**

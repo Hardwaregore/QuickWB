@@ -60,7 +60,7 @@ const full = (over: Json = {}): Json => ({
     { title: 'Take roots', text: '', math: 'x = \\pm\\sqrt{4} = \\pm 2' },
   ],
   answer: 'x = ±2',
-  annotations: [{ text: '$x = \\pm 2$', color: 'green', left: 10, top: 20, right: 200, bottom: 60, side: 'right' }],
+  annotations: [{ kind: 'note', text: '$x = \\pm 2$', color: 'green', left: 10, top: 20, right: 200, bottom: 60, side: 'right' }],
   drawings: [{ kind: 'pen', frame: 'picture', points: [10, 70, 200, 70], text: '', color: 'red', size: 'medium' }],
   graphs: [graph()],
   diagrams: [diagram()],

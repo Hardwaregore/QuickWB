@@ -23,8 +23,9 @@
  * "thinking", "steps_of_thought"): that can trigger a refusal.
  */
 import { compileExpr } from './expr';
-import { displayMath, mathSafeCut, restoreLatexEscapes, restoreMathEscapes } from './latex';
+import { displayMath, mathSafeCut, restoreLatexEscapes, restoreMathEscapes, spaceBeforeMath } from './latex';
 import {
+  ANNOTATION_KINDS,
   ANNOTATION_SIDES,
   CURVE_KINDS,
   DIAGRAM_ITEM_KINDS,
@@ -144,7 +145,14 @@ const step = object('One numbered step of the worked solution (numbers are added
 });
 
 const annotation = object('A short text written on the board beside the part of the picture it belongs to.', {
-  text: str('A result or a few words, e.g. "$x = 4$" or "units missing"; inline maths between $…$.'),
+  kind: {
+    type: 'string',
+    enum: [...ANNOTATION_KINDS],
+    description:
+      '"note": a text on a small card beside the box. "result": the value of an expression that was left open, written straight after its equal sign; ' +
+      'the box is then that expression as written, from its first symbol to its final equal sign.',
+  },
+  text: str('A result or a few words, e.g. "$x = 4$" or "units missing"; inline maths between $…$. For kind "result" the value alone, e.g. "$7$" or "$\\frac{x^3}{3} + C$": no words and no equal sign.'),
   color,
   left: num('Left edge, in pixels of the picture, of the box around the content this text belongs to.'),
   top: num('Top edge of that box, in pixels from the top of the picture.'),
@@ -273,7 +281,7 @@ function mathText(value: unknown, max: number, multiline = false): string {
   if (typeof value !== 'string') return '';
   // Bounded first: the repairs below are not for a megabyte of junk.
   const raw = value.length > 4 * max ? value.slice(0, 4 * max) : value;
-  return shape(cleanText(restoreLatexEscapes(raw)), max, multiline, mathSafeCut);
+  return shape(spaceBeforeMath(cleanText(restoreLatexEscapes(raw))), max, multiline, mathSafeCut);
 }
 
 /**
@@ -485,14 +493,22 @@ function pixel(value: unknown): number {
   return Math.max(0, Math.min(MAX_PIXEL, finite(value)));
 }
 
+/** The value of a 'result' annotation: it goes after an equal sign, so one it starts with is dropped ("= 7", "$= 7$"). */
+function resultValue(s: string): string {
+  return s.replace(/^(\$?)\s*=\s*/, '$1').trim();
+}
+
 function sanitizeAnnotation(o: Json): SolveAnnotation | null {
-  const body = noMarkdown(mathText(own(o, 'text'), SOLVE_LIMITS.annotationChars, true));
-  if (body === '') return null;
+  const kind = oneOf(own(o, 'kind'), ANNOTATION_KINDS) ?? 'note';
+  const written = noMarkdown(mathText(own(o, 'text'), SOLVE_LIMITS.annotationChars, true));
+  const body = kind === 'result' ? resultValue(written) : written;
+  if (body === '' || body === '$$') return null;
   const x1 = pixel(own(o, 'left'));
   const x2 = pixel(own(o, 'right'));
   const y1 = pixel(own(o, 'top'));
   const y2 = pixel(own(o, 'bottom'));
   return {
+    kind,
     text: body,
     color: colorOf(own(o, 'color')),
     left: Math.min(x1, x2),
@@ -609,7 +625,10 @@ function emptyResult(): SolveResult {
  *    left out when over its limit; a step with nothing in it is dropped. A
  *    `solution` string (the old schema) becomes one step.
  *  - annotations: an empty text drops it; the box is put in order (left <= right,
- *    top <= bottom) and clamped to [0, 1e5] px; an unknown side is 'right'.
+ *    top <= bottom) and clamped to [0, 1e5] px; an unknown side is 'right', an
+ *    unknown kind 'note'; a 'result' loses a leading equal sign.
+ *  - a word written right against an inline formula ("be$0$") gets its space
+ *    (latex.ts spaceBeforeMath).
  *  - drawings: an unknown kind drops it, an unknown frame is 'picture', an unknown
  *    size 'medium'; points are pairs of finite numbers (a pair with a bad half is
  *    dropped), thinned evenly to SOLVE_LIMITS.pointsPerDrawing, clamped into the

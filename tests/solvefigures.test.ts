@@ -173,7 +173,7 @@ describe('gating', () => {
 describe('writing on the picture', () => {
   it('inserts the marks on the picture and the column as one undo step', async () => {
     const answer = result({
-      annotations: [{ text: '$x = 4$', color: 'green', left: 40, top: 40, right: 260, bottom: 100, side: 'right' }],
+      annotations: [{ kind: 'note', text: '$x = 4$', color: 'green', left: 40, top: 40, right: 260, bottom: 100, side: 'right' }],
       drawings: [{ kind: 'ellipse', frame: 'picture', points: [30, 30, 270, 110], text: '', color: 'red', size: 'medium' }],
     });
     const h = setup({ answer });
@@ -198,7 +198,7 @@ describe('writing on the picture', () => {
       deps: {
         request: async (req) => {
           req.onThinking?.('Reading the picture.');
-          return result({ annotations: [{ text: 'here', color: 'blue', left: 0, top: 0, right: 10, bottom: 10, side: 'right' }] });
+          return result({ annotations: [{ kind: 'note', text: 'here', color: 'blue', left: 0, top: 0, right: 10, bottom: 10, side: 'right' }] });
         },
       },
     });

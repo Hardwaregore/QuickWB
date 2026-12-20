@@ -83,6 +83,14 @@ export interface Style {
   /** Only used by 'line' elements. */
   readonly arrowStart: ArrowHead;
   readonly arrowEnd: ArrowHead;
+  /**
+   * Roundness of the corners of rect, diamond and note elements: a SHARE in
+   * 0..0.5, not a length (0 sharp, 0.5 as round as the shape can be; see
+   * core/corners.ts). The same in prefs and on elements. Absent = the look
+   * shapes always had (rect slightly rounded, note a little, diamond sharp).
+   * Other element types never carry it.
+   */
+  readonly cornerRadius?: number;
 }
 
 interface BaseElement {

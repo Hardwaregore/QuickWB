@@ -52,6 +52,7 @@ import {
   HEADS,
   imageElement,
   KINDS,
+  MAX_CORNER_RADIUS,
   MAX_PATH_POINTS,
   newElementId,
   planUpdate,
@@ -129,6 +130,14 @@ const styleProps: Schema = {
   textAlign: { type: 'string', enum: ALIGNS, description: 'For text and notes (shape labels are always centred). Default "left".' },
   arrowStart: { type: 'string', enum: HEADS, description: 'Head at the start of a line. Default "none".' },
   arrowEnd: { type: 'string', enum: HEADS, description: 'Head at the end of a line. Default "none" for line, "arrow" for arrow.' },
+  cornerRadius: {
+    type: 'number',
+    minimum: 0,
+    maximum: MAX_CORNER_RADIUS,
+    description:
+      'rect, diamond and note only: how round the corners are, as a share of the shorter side (0 sharp, 0.5 fully round ends; a diamond\'s rounding reaches that share along each edge). ' +
+      'It scales with the shape. Absent: rects slightly rounded, notes a little, diamonds sharp.',
+  },
 };
 
 const boxOut = {

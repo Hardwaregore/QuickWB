@@ -144,6 +144,14 @@ export type AnnotationSide = 'right' | 'below' | 'left' | 'above';
 export const ANNOTATION_SIDES: readonly AnnotationSide[] = ['right', 'below', 'left', 'above'];
 
 /**
+ * What an annotation is. 'note': a short text on a card beside its content.
+ * 'result': the value the question was left open for ("3 + 4 ="), written
+ * straight after its equal sign in the size of the writing.
+ */
+export type AnnotationKind = 'note' | 'result';
+export const ANNOTATION_KINDS: readonly AnnotationKind[] = ['note', 'result'];
+
+/**
  * A short text written onto the board next to the content it belongs to (the
  * answer beside each of several problems in a photo, a remark at a mistake).
  * The box is in PIXELS OF THE CAPTURED IMAGE as sent (capture.width x
@@ -152,7 +160,9 @@ export const ANNOTATION_SIDES: readonly AnnotationSide[] = ['right', 'below', 'l
  * else sees it.
  */
 export interface SolveAnnotation {
-  /** A result or a few words; inline maths as $…$. */
+  /** A 'result' is written after the equal sign its box ends in (its `side` and `color` are not used). */
+  readonly kind: AnnotationKind;
+  /** A result or a few words; inline maths as $…$. A 'result' is the value alone. */
   readonly text: string;
   readonly color: SolveColor;
   /** Box around the content the text belongs to; left <= right, top <= bottom. */

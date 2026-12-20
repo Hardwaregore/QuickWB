@@ -13,7 +13,23 @@
  * The frame is the content's bounds grown by 4% of its longer side, like the
  * app's automatic export crop (src/io/export.ts autoCrop).
  */
-import { aabb, labelPadding, layoutText, num, pointsOf, styleOf, unionBoxes, worldPoints, type Box, type El, type Style } from './mcp-elements.ts';
+import {
+  aabb,
+  boxCornerRadius,
+  diamondFillets,
+  labelInset,
+  labelPadding,
+  layoutText,
+  num,
+  pointsOf,
+  styleOf,
+  unionBoxes,
+  worldPoints,
+  type Box,
+  type El,
+  type Fillet,
+  type Style,
+} from './mcp-elements.ts';
 
 const INK = '#1b1b1f';
 const BACKGROUND = '#ffffff';
@@ -112,39 +128,50 @@ function roundRect(x: number, y: number, w: number, h: number, r: number): strin
   return `x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}"${rr > 0 ? ` rx="${n(rr)}"` : ''}`;
 }
 
+/** A diamond with rounded corners (box at x, y) as SVG path data: each corner an arc, straight edges between. */
+function roundedDiamond(x: number, y: number, fillets: readonly Fillet[]): string {
+  const at = (c: Fillet, t: number): string => `${n(x + c.cx + c.r * Math.cos(t))} ${n(y + c.cy + c.r * Math.sin(t))}`;
+  let d = '';
+  for (const c of fillets) {
+    d += `${d === '' ? 'M' : ' L'} ${at(c, c.from)} A ${n(c.r)} ${n(c.r)} 0 0 1 ${at(c, c.to)}`;
+  }
+  return `${d} Z`;
+}
+
 function shape(el: El, style: Style): string {
   const type = el['type'];
   const x = num(el, 'x');
   const y = num(el, 'y');
   const w = num(el, 'w');
   const h = num(el, 'h');
-  const m = Math.min(w, h);
   const fill = color(style.fill);
   const stroke = type === 'note' ? ' stroke="none"' : strokeAttrs(style);
   let out: string;
   switch (type) {
-    case 'rect': {
-      const r = style.strokeWidth > 0 ? Math.min(m * 0.08, 12 * style.strokeWidth) : m * 0.08;
-      out = `<rect ${roundRect(x, y, w, h, r)} fill="${fill}"${stroke}/>`;
-      break;
-    }
+    case 'rect':
     case 'note':
-      out = `<rect ${roundRect(x, y, w, h, m * 0.04)} fill="${fill}"${stroke}/>`;
+      out = `<rect ${roundRect(x, y, w, h, boxCornerRadius(type, w, h, style))} fill="${fill}"${stroke}/>`;
       break;
     case 'ellipse':
       out = `<ellipse cx="${n(x + w / 2)}" cy="${n(y + h / 2)}" rx="${n(w / 2)}" ry="${n(h / 2)}" fill="${fill}"${stroke}/>`;
       break;
-    default:
-      out = `<polygon points="${n(x + w / 2)},${n(y)} ${n(x + w)},${n(y + h / 2)} ${n(x + w / 2)},${n(y + h)} ${n(x)},${n(y + h / 2)}" fill="${fill}"${stroke}/>`;
+    default: {
+      const fillets = diamondFillets(w, h, style.cornerRadius ?? 0);
+      out = fillets
+        ? `<path d="${roundedDiamond(x, y, fillets)}" fill="${fill}"${stroke}/>`
+        : `<polygon points="${n(x + w / 2)},${n(y)} ${n(x + w)},${n(y + h / 2)} ${n(x + w / 2)},${n(y + h)} ${n(x)},${n(y + h / 2)}" fill="${fill}"${stroke}/>`;
+    }
   }
   const label = typeof el['text'] === 'string' ? el['text'] : '';
   if (label === '') return out;
   const pad = labelPadding(style);
-  const inner = Math.max(0, w - 2 * pad);
+  // Clear of rounded corners (0 without cornerRadius), as the client's renderer.
+  const side = pad + labelInset(type, w, h, style);
+  const inner = Math.max(0, w - 2 * side);
   const layout = layoutText(label, style, inner);
   const isNote = type === 'note';
   const top = y + (isNote ? pad : (h - layout.height) / 2);
-  return out + textBlock(layout.lines, style, x + pad, top, inner, layout.lineHeight, isNote ? style.textAlign : 'center', textColor(el, style));
+  return out + textBlock(layout.lines, style, x + side, top, inner, layout.lineHeight, isNote ? style.textAlign : 'center', textColor(el, style));
 }
 
 function textElement(el: El, style: Style): string {

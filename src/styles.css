@@ -190,7 +190,8 @@ button {
   cursor: default;
   opacity: 0.6;
 }
-.icon-btn[aria-disabled='true'] {
+.icon-btn[aria-disabled='true'],
+.icon-btn.unavailable:not(.active) {
   color: var(--ink-3);
   opacity: 0.6;
 }
@@ -382,6 +383,16 @@ button {
   background: var(--ink);
   color: var(--surface);
 }
+/* The AI tools flyout: labelled rows, as in the menus; a disabled row's reason sits under its label. */
+.flyout.ai-flyout {
+  flex-direction: column;
+  gap: 0;
+  width: min(272px, calc(100vw - 16px));
+  padding: 4px;
+}
+.ai-flyout .menu-note {
+  padding: 0 8px 6px 36px;
+}
 
 @keyframes pop-in {
   from {
@@ -455,12 +466,14 @@ button {
 .menu-item.danger .icon {
   color: var(--danger);
 }
-.menu-item:disabled {
+.menu-item:disabled,
+.menu-item[aria-disabled='true'] {
   color: var(--ink-3);
   cursor: default;
   background: transparent;
 }
-.menu-item:disabled .icon {
+.menu-item:disabled .icon,
+.menu-item[aria-disabled='true'] .icon {
   color: var(--ink-3);
 }
 .menu-heading,
@@ -735,7 +748,9 @@ button {
   justify-content: space-between;
 }
 .action-row .icon-btn {
-  width: 28px;
+  /* Eight of them (a selection of several elements adds Group) are wider than the panel: they give way. */
+  flex: 0 1 28px;
+  min-width: 0;
   height: 28px;
 }
 .action-sep {

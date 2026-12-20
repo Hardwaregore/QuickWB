@@ -5,16 +5,19 @@
  */
 import { describe, expect, it } from 'vitest';
 import { HIGHLIGHTER_DEFAULT_COLOR, NOTE_DEFAULT_FILL } from '../src/core/constants';
-import { contentBounds, defaultPrefs, renderBounds, styleForTool } from '../src/core/elements';
+import { contentBounds, createText, defaultPrefs, renderBounds, styleForTool } from '../src/core/elements';
 import { rectContainsRect } from '../src/core/geometry';
 import { sanitizeElements } from '../src/core/serialize';
 import type { ImageElement, PathElement, Rect, ShapeElement, TextElement, WBElement } from '../src/core/types';
 import { capturedRect, captureGeometry } from '../src/solve/capture';
 import { applyOptions, buildSolveParams, toCapturePixels } from '../src/solve/client';
-import { displayMath, restoreMathEscapes } from '../src/solve/latex';
+import { displayMath, restoreMathEscapes, spaceBeforeMath } from '../src/solve/latex';
 import {
   ANNOTATION_FONT_MAX_PX,
   ANNOTATION_FONT_MIN_PX,
+  ANNOTATION_GAP_PX,
+  ANNOTATION_PAD_X_PX,
+  ANNOTATION_PAD_Y_PX,
   annotationFontPx,
   annotationSource,
   buildSolveBlock,
@@ -22,8 +25,9 @@ import {
   FIGURE_MAX_W_PX,
   layoutSolveResult,
   markUpPicture,
+  RESULT_FONT_MAX_PX,
 } from '../src/solve/layout';
-import { REPLY_SCHEMA_HEADING } from '../src/solve/prompt';
+import { buildSystemPrompt, REPLY_SCHEMA_HEADING, SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
 import { buildSolveSchema, sanitizeSolveResult } from '../src/solve/schema';
 import {
   DEFAULT_SOLVE_OPTIONS,
@@ -55,7 +59,7 @@ function result(extra: Partial<SolveResult> = {}): SolveResult {
   return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], ...extra };
 }
 function note(text: string, box: [number, number, number, number], extra: Partial<SolveAnnotation> = {}): SolveAnnotation {
-  return { text, color: 'blue', left: box[0], top: box[1], right: box[2], bottom: box[3], side: 'right', ...extra };
+  return { kind: 'note', text, color: 'blue', left: box[0], top: box[1], right: box[2], bottom: box[3], side: 'right', ...extra };
 }
 function drawing(kind: SolveDrawing['kind'], points: number[], extra: Partial<SolveDrawing> = {}): SolveDrawing {
   return { kind, frame: 'picture', points, text: '', color: 'red', size: 'medium', ...extra };
@@ -182,8 +186,8 @@ describe('sanitizing the new fields', () => {
       ],
     });
     expect(r.annotations).toEqual([
-      { text: 'ok', color: 'purple', left: 10, top: 20, right: 90, bottom: 80, side: 'below' },
-      { text: 'far', color: 'ink', left: 0, top: 0, right: 0, bottom: 100_000, side: 'right' },
+      { kind: 'note', text: 'ok', color: 'purple', left: 10, top: 20, right: 90, bottom: 80, side: 'below' },
+      { kind: 'note', text: 'far', color: 'ink', left: 0, top: 0, right: 0, bottom: 100_000, side: 'right' },
     ]);
   });
 
@@ -382,7 +386,7 @@ describe('writing on the picture', () => {
       const card = marks.elements.find((e) => e.type === 'rect' && e.group === label.group) as ShapeElement;
       // Beside its own problem: to the right, top-aligned, a small gap away; inside the picture.
       expect(card.x).toBeGreaterThan(source.x + source.w);
-      expect(card.x - (source.x + source.w)).toBeLessThan(10);
+      expect(card.x - (source.x + source.w)).toBeLessThan(ANNOTATION_GAP_PX + 2);
       expect(Math.abs(card.y - source.y)).toBeLessThan(2);
       expect(rectContainsRect(PICTURE.rect, boxOf(card))).toBe(true);
       // Covers none of the problems.
@@ -559,5 +563,175 @@ describe('LaTeX figures in the column', () => {
     const title = texts(block.elements).find((t) => t.text === 'Triangle') as TextElement;
     expect(title.y + title.h).toBeLessThanOrEqual(images[0].y);
     expect(sanitizeElements(block.elements)).toEqual(block.elements);
+  });
+});
+
+describe('room around what Solve writes on the picture', () => {
+  it('gives a card padding around its text, more at the sides', () => {
+    const marks = markUpPicture(result({ annotations: [note('incorrect: should be $0$', [100, 100, 300, 160], { color: 'red' })] }), PICTURE, 1, []);
+    const label = texts(marks.elements)[0];
+    const card = marks.elements.find((e) => e.type === 'rect' && e.group === label.group) as ShapeElement;
+    expect(label.x - card.x).toBeCloseTo(ANNOTATION_PAD_X_PX, 6);
+    expect(card.x + card.w - (label.x + label.w)).toBeCloseTo(ANNOTATION_PAD_X_PX, 6);
+    expect(label.y - card.y).toBeCloseTo(ANNOTATION_PAD_Y_PX, 6);
+    expect(ANNOTATION_PAD_X_PX).toBeGreaterThanOrEqual(8);
+    expect(ANNOTATION_FONT_MIN_PX).toBeGreaterThanOrEqual(14);
+  });
+
+  it('keeps a card its gap away from the ellipse drawn around the mistake, not only from the mistake', () => {
+    // The mistake, and an ellipse that reaches well beyond its box on every side.
+    const mistake: [number, number, number, number] = [200, 300, 400, 360];
+    const r = result({
+      annotations: [note('incorrect: should be $e^x$', mistake, { color: 'red' })],
+      drawings: [drawing('ellipse', [170, 280, 430, 380])],
+    });
+    const marks = markUpPicture(r, PICTURE, 1, []);
+    const ellipse = marks.elements.find((e) => e.type === 'ellipse') as ShapeElement;
+    const card = marks.elements.find((e) => e.type === 'rect') as ShapeElement;
+    const around = renderBounds(ellipse);
+    expect(overlap(boxOf(card), around)).toBe(false);
+    // To the right of the ellipse, one gap away, on its line: the two are about the same height.
+    expect(card.x - (around.x + around.w)).toBeGreaterThanOrEqual(ANNOTATION_GAP_PX - 1e-6);
+    expect(card.x - (around.x + around.w)).toBeLessThan(ANNOTATION_GAP_PX + 2);
+    expect(card.y + card.h / 2).toBeCloseTo(around.y + around.h / 2, 6);
+    // A mark that is not around the content (a long arrow across the picture) does not move the card away.
+    const far = markUpPicture(result({ annotations: r.annotations, drawings: [drawing('arrow', [0, 330, 1000, 330])] }), PICTURE, 1, []);
+    const beside = far.elements.find((e) => e.type === 'rect') as ShapeElement;
+    const source = annotationSource(PICTURE, r.annotations[0]);
+    expect(rectContainsRect({ x: source.x - 400, y: source.y - 100, w: source.w + 800, h: source.h + 200 }, boxOf(beside))).toBe(true);
+  });
+});
+
+describe('the result after an equal sign', () => {
+  const style = { ...styleForTool(defaultPrefs(), 1, 'text'), fontSize: 40 };
+  /** A typed line that ends in an equal sign, inside the picture. */
+  const typed = (text: string, x = 150, y = 200): TextElement => createText({ x, y }, text, style);
+  const value = (text: string, box: [number, number, number, number], extra: Partial<SolveAnnotation> = {}): SolveAnnotation => note(text, box, { kind: 'result', ...extra });
+  /** The pixel box (picture pixels are half a world unit) of a world rectangle. */
+  const pixels = (b: Rect): [number, number, number, number] => [(b.x - 100) * 2, (b.y - 50) * 2, (b.x + b.w - 100) * 2, (b.y + b.h - 50) * 2];
+
+  it('reads the kind, and drops an equal sign the value starts with', () => {
+    const r = sanitizeSolveResult({
+      annotations: [
+        { kind: 'Result', text: '$= 7$', color: 'ink', left: 0, top: 0, right: 10, bottom: 10, side: 'right' },
+        { kind: 'result', text: '= 12', color: 'ink', left: 0, top: 0, right: 10, bottom: 10, side: 'right' },
+        { kind: 'result', text: '=', color: 'ink', left: 0, top: 0, right: 10, bottom: 10, side: 'right' },
+        { kind: 'sticker', text: '$x = 4$', color: 'ink', left: 0, top: 0, right: 10, bottom: 10, side: 'right' },
+        { text: 'units missing', color: 'red', left: 0, top: 0, right: 10, bottom: 10, side: 'right' },
+      ],
+    });
+    expect(r.annotations.map((a) => [a.kind, a.text])).toEqual([
+      ['result', '$7$'],
+      ['result', '12'],
+      ['note', '$x = 4$'],
+      ['note', 'units missing'],
+    ]);
+  });
+
+  it('is offered with the annotations, and explained', () => {
+    const offered = buildSolveSchema({ annotate: true, figures: false }) as unknown as Json;
+    const kind = (((offered.properties as Json).annotations as Json).items as Json).properties as Json;
+    expect((kind.kind as Json).enum).toEqual(['note', 'result']);
+    expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: true, figures: false })).toContain('kind "result"');
+    expect(buildSystemPrompt(DEFAULT_SOLVE_OPTIONS, { annotate: false, figures: false })).not.toContain('kind "result"');
+  });
+
+  it('is written straight after typed text that ends in an equal sign, in its size, and not on a card', () => {
+    const line = typed('3 + 4 =');
+    // The model's box is a little off: the typed line itself decides.
+    const b = boxOf(line);
+    const r = result({ answer: '$7$', annotations: [value('$7$', pixels({ x: b.x + 6, y: b.y - 5, w: b.w - 20, h: b.h + 8 }))] });
+    const marks = markUpPicture(r, PICTURE, 1, [line]);
+    expect(marks.unplaced).toEqual([]);
+    expect(marks.elements.filter((e) => e.type === 'rect')).toEqual([]);
+    const [written] = texts(marks.elements);
+    expect(written.text).toBe('$7$');
+    expect(written.group).toBeUndefined();
+    expect(written.style.fontSize).toBe(40);
+    expect(written.style.stroke).toBe('#2f9e44');
+    // Just after the equal sign: a third of the font size away, on the same line.
+    expect(written.x - (line.x + line.w)).toBeCloseTo(12, 6);
+    expect(written.y + written.h / 2).toBeCloseTo(line.y + line.h / 2, 6);
+    expect(sanitizeElements(marks.elements)).toEqual(marks.elements);
+  });
+
+  it('follows the last line of typed text with several lines', () => {
+    const line = typed('Work out\n12 x 12 =');
+    const marks = markUpPicture(result({ annotations: [value('144', pixels(boxOf(line)))] }), PICTURE, 1, [line]);
+    const [written] = texts(marks.elements);
+    // On the second line, after its end (which is where the element ends: it is the longer line).
+    expect(written.y + written.h / 2).toBeCloseTo(line.y + (line.h * 3) / 4, 6);
+    expect(written.x - (line.x + line.w)).toBeCloseTo(12, 6);
+    // A shorter last line that is a display formula sits in the middle of the element: the value follows it there.
+    const centred = typed('The sum of the first hundred whole numbers\n$$S =$$');
+    const [after] = texts(markUpPicture(result({ annotations: [value('5050', pixels(boxOf(centred)))] }), PICTURE, 1, [centred]).elements);
+    expect(after.x).toBeLessThan(centred.x + centred.w);
+    expect(after.x).toBeGreaterThan(centred.x + centred.w / 2);
+  });
+
+  it('goes beside handwriting, in a size taken from its height and up against its last stroke', () => {
+    // Strokes of a handwritten "3 + 4 =": the model's box ends short of the equal sign.
+    const strokes = [rect('three', 200, 200, 30, 50), rect('plus', 250, 210, 30, 30), rect('four', 300, 200, 30, 50), rect('equals', 350, 215, 30, 20)];
+    const r = result({ annotations: [value('$7$', pixels({ x: 198, y: 198, w: 160, h: 54 }))] });
+    const marks = markUpPicture(r, PICTURE, 1, strokes);
+    const [written] = texts(marks.elements);
+    // 60 % of the 54 px the writing is high.
+    expect(written.style.fontSize).toBeCloseTo(32.4, 6);
+    expect(written.x).toBeGreaterThan(380);
+    expect(written.x - 380).toBeLessThan(15);
+    expect(written.y + written.h / 2).toBeCloseTo(225, 6);
+    // Never larger than a heading, however tall the box.
+    const tall = markUpPicture(result({ annotations: [value('$7$', [0, 0, 400, 700])] }), PICTURE, 1, []);
+    expect(texts(tall.elements)[0].style.fontSize).toBe(RESULT_FONT_MAX_PX);
+    // The same on screen at any zoom.
+    for (const zoom of [1e-9, 1e9]) {
+      const deep: SolvePicture = { ...PICTURE, rect: { x: 100 / zoom, y: 50 / zoom, w: 500 / zoom, h: 400 / zoom } };
+      const t = texts(markUpPicture(r, deep, zoom, []).elements)[0];
+      expect(t.style.fontSize * zoom).toBeCloseTo(32.4, 6);
+    }
+  });
+
+  it('goes on a card instead when the line was not left open after all', () => {
+    const line = typed('3 + 4 =');
+    const more = rect('more writing', line.x + line.w + 5, line.y, 200, line.h);
+    const marks = markUpPicture(result({ annotations: [value('$7$', pixels(boxOf(line)))] }), PICTURE, 1, [line, more]);
+    const card = marks.elements.find((e) => e.type === 'rect') as ShapeElement;
+    expect(card).toBeDefined();
+    expect(texts(marks.elements)[0].group).toBe(card.group);
+    expect(overlap(boxOf(card), renderBounds(more))).toBe(false);
+  });
+
+  it('keeps the notes clear of it, and stays out of the answer column', () => {
+    const line = typed('3 + 4 =');
+    const box = pixels(boxOf(line));
+    const r = result({ answer: '$7$', annotations: [value('$7$', box), note('check the sign', box)] });
+    const marks = markUpPicture(r, PICTURE, 1, [line]);
+    const written = texts(marks.elements).find((t) => t.group === undefined) as TextElement;
+    const card = marks.elements.find((e) => e.type === 'rect') as ShapeElement;
+    expect(overlap(boxOf(card), renderBounds(written))).toBe(false);
+    // Without a picture the value is in the answer box only: no loose line for it.
+    const column = buildSolveBlock(r, { x: 0, y: 0 }, 1);
+    expect(texts(column.elements).map((t) => t.text)).toEqual(['Answer: $7$', 'check the sign']);
+    // With one, the answer box is still there, under the work.
+    const block = layoutSolveResult(r, PICTURE.rect, [line], 1, { picture: PICTURE });
+    expect(texts(block.elements).map((t) => t.text)).toEqual(expect.arrayContaining(['$7$', 'Answer: $7$']));
+  });
+});
+
+describe('text beside a formula', () => {
+  it('gets the space a reply left out between a word and the formula after it', () => {
+    expect(spaceBeforeMath('incorrect: should be$0$')).toBe('incorrect: should be $0$');
+    expect(spaceBeforeMath('gives$x$. Then substitute$u = 2x$, so')).toBe('gives $x$. Then substitute $u = 2x$, so');
+    expect(spaceBeforeMath('it is$\\frac{1}{2}$')).toBe('it is $\\frac{1}{2}$');
+    // What continues the word stays attached; so does text that already has its space, and text without maths.
+    for (const kept of ['5 cm$^2$', 'H$_2$O', 'f$(x)$', 'should be $0$', '($x$)', '$a$$b$', 'costs $5 and $10', 'no maths', '$$x^2$$']) expect(spaceBeforeMath(kept)).toBe(kept);
+    expect(sanitizeSolveResult({ answer: 'should be$0$', steps: [{ title: '', text: 'gives$x$', math: '' }] })).toMatchObject({ answer: 'should be $0$', steps: [{ text: 'gives $x$' }] });
+  });
+});
+
+describe('a request to make something', () => {
+  it('is told to reply with the thing alone: no steps, no answer', () => {
+    expect(SOLVE_SYSTEM_PROMPT).toContain('the thing you make is the whole reply');
+    expect(SOLVE_SYSTEM_PROMPT).toContain('return "steps": [] and "answer": ""');
   });
 });

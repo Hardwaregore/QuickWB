@@ -230,7 +230,7 @@ async function start(): Promise<void> {
     paste: editing(() => pasteFromMenu(app)),
     reorder: editing((direction: Parameters<Actions['reorder']>[0]) => act.reorderSelection(store, direction)),
     nudge: editing((dx: number, dy: number) => act.nudgeSelection(store, dx, dy)),
-    setStyle: editing((patch: Parameters<Actions['setStyle']>[0]) => act.applyStyle(store, patch)),
+    setStyle: editing((patch: Parameters<Actions['setStyle']>[0], opts?: Parameters<Actions['setStyle']>[1]) => act.applyStyle(store, patch, opts)),
     setTool: (tool) => {
       if (tool !== 'solve') return store.setTool(tool);
       // Solve wiring (solve/availability.ts, the toolbar shows the same): say why instead of arming the tool.

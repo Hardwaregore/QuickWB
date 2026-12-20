@@ -17,6 +17,9 @@
  *   - Fill colour swatches (FILL_COLORS + custom) -- shapes & notes
  *   - Stroke width (STROKE_WIDTHS, shown as S / M / L / XL line samples)
  *   - Stroke style: solid / dashed / dotted -- shapes & lines
+ *   - Corner radius slider, 0..50 % of the shorter side (Style.cornerRadius,
+ *     core/corners.ts) -- rects, diamonds, notes. A drag previews live and is
+ *     one undo step (setStyle with { preview } until 'change').
  *   - Arrowheads start / end -- lines
  *   - Font size (FONT_SIZES as S / M / L / XL), font family, alignment -- text, notes, labelled shapes
  *   - Opacity slider
@@ -42,6 +45,7 @@ import type { App } from '../app';
 import { equationMode, onEquationModeChange, setEquationMode } from '../core/appprefs';
 import { currentStyle } from '../core/actions';
 import { FILL_COLORS, FONT_SIZES, HIGHLIGHTER_DEFAULT_COLOR, STROKE_COLORS, STROKE_WIDTHS } from '../core/constants';
+import { cornerRadiusValue, cornerShare, defaultCornerShare, MAX_CORNER_RADIUS, takesCornerRadius } from '../core/corners';
 import type { ArrowHead, Color, Dash, FontFamily, Style, TextAlign, ToolId, WBElement } from '../core/types';
 import { clear, h } from './dom';
 import { icon, type IconName } from './icons';
@@ -53,6 +57,8 @@ interface Needs {
   fill: boolean;
   width: boolean;
   dash: boolean;
+  /** Rects, diamonds and notes: the corner radius slider. */
+  radius: boolean;
   arrows: boolean;
   font: boolean;
   /** A text box, or the text tool: offer equation mode. */
@@ -102,7 +108,7 @@ function needsFor(app: App): Needs | null {
   const { store } = app;
   // Nothing to style on a view-only board (store.readOnly).
   if (store.mode === 'export' || store.readOnly) return null;
-  const n: Needs = { stroke: false, fill: false, width: false, dash: false, arrows: false, font: false, equation: false, highlighterOnly: false, layers: false };
+  const n: Needs = { stroke: false, fill: false, width: false, dash: false, radius: false, arrows: false, font: false, equation: false, highlighterOnly: false, layers: false };
   if (store.editingId !== null) {
     const el = store.getElement(store.editingId);
     if (!el) return null;
@@ -129,10 +135,11 @@ function addElementNeeds(n: Needs, el: WBElement): void {
     case 'ellipse':
     case 'diamond':
       n.stroke = n.fill = n.width = n.dash = true;
+      if (el.type !== 'ellipse') n.radius = true;
       if (el.text !== '') n.font = true;
       break;
     case 'note':
-      n.fill = n.font = true;
+      n.fill = n.font = n.radius = true;
       break;
     case 'text':
       n.stroke = n.font = n.equation = true;
@@ -162,6 +169,7 @@ function addToolNeeds(n: Needs, tool: ToolId): boolean {
     case 'ellipse':
     case 'diamond':
       n.stroke = n.fill = n.width = n.dash = true;
+      n.radius = tool !== 'ellipse';
       return true;
     case 'line':
       n.stroke = n.width = n.dash = true;
@@ -173,7 +181,7 @@ function addToolNeeds(n: Needs, tool: ToolId): boolean {
       n.stroke = n.font = n.equation = true;
       return true;
     case 'note':
-      n.fill = n.font = true;
+      n.fill = n.font = n.radius = true;
       return true;
     default:
       return false;
@@ -384,12 +392,15 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     toggleDot.classList.toggle('neutral', dot === null);
     if (dot === null || dot === 'ink' || dot === 'transparent') toggleDot.style.removeProperty('--swatch');
     else toggleDot.style.setProperty('--swatch', dot);
-    if (live && live.isConnected && store.editingId !== null) return;
+    // A slider being dragged (or a colour being picked) is previewing: it stays under the pointer.
+    if (live && live.isConnected) return;
+    const radius = needs.radius ? shownCornerShare() : 0;
     // Skip rebuilding when nothing visible changed (drags and pans fire many updates).
     const key = JSON.stringify([
       needs,
       equationMode(),
       { ...shown, strokeWidth: presetIndex(STROKE_WIDTHS, shown.strokeWidth), fontSize: presetIndex(FONT_SIZES, shown.fontSize) },
+      Math.round(radius * 100),
     ]);
     if (key === lastKey) return;
     lastKey = key;
@@ -443,6 +454,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
         ),
       );
     }
+    if (needs.radius) body.append(radiusSection(radius));
     if (needs.arrows) {
       const heads: ArrowHead[] = ['none', 'arrow', 'triangle', 'dot'];
       const headName: Record<ArrowHead, string> = { none: 'None', arrow: 'Arrow', triangle: 'Triangle', dot: 'Dot' };
@@ -613,6 +625,87 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       apply();
     });
     return section('Opacity', h('div', { class: 'range-row' }, range, out));
+  }
+
+  /** The corner radius share shown: the first selected shape that takes one, else what the tool will draw. */
+  function shownCornerShare(): number {
+    const el = store.selectedElements().find((e) => takesCornerRadius(e.type));
+    if (el) return cornerShare(el);
+    const picked = cornerRadiusValue(store.prefs.cornerRadius);
+    if (picked !== undefined) return picked;
+    return takesCornerRadius(store.tool) ? defaultCornerShare(store.tool) : 0;
+  }
+
+  /**
+   * Corner radius in percent of the shorter side (core/corners.ts), 0..50.
+   * Outside text editing a drag previews on every 'input' without committing
+   * and ends as one undo step on 'change' (or, when it ends where it started
+   * and no 'change' comes, the preview is rolled back).
+   */
+  function radiusSection(share: number): HTMLElement {
+    const max = Math.round(MAX_CORNER_RADIUS * 100);
+    let committed = Math.round(Math.max(0, Math.min(MAX_CORNER_RADIUS, share)) * 100);
+    const out = h('span', { class: 'range-value', text: `${committed}%` });
+    const range = h('input', {
+      type: 'range',
+      class: 'range',
+      min: '0',
+      max: String(max),
+      step: '1',
+      value: String(committed),
+      'aria-label': 'Corner radius',
+      dataset: { key: 'radius' },
+    });
+    const paint = (): void => {
+      out.textContent = `${range.value}%`;
+      range.setAttribute('aria-valuetext', `${range.value}% of the shorter side`);
+      range.style.setProperty('--fill', `${(Number(range.value) / max) * 100}%`);
+    };
+    paint();
+    const picked = (): number | null => {
+      const v = Number(range.value);
+      return Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : null;
+    };
+    let previewing = false;
+    range.addEventListener('input', () => {
+      paint();
+      const v = picked();
+      if (v === null) return;
+      live = range;
+      if (store.editingId !== null) {
+        // The editing session commits (or rolls back) everything at its end.
+        actions.setStyle({ cornerRadius: v / 100 });
+        return;
+      }
+      previewing = true;
+      actions.setStyle({ cornerRadius: v / 100 }, { preview: true });
+    });
+    const commit = (): void => {
+      previewing = false;
+      release();
+      const v = picked();
+      if (v === null) return;
+      committed = v;
+      actions.setStyle({ cornerRadius: v / 100 });
+    };
+    range.addEventListener('change', commit);
+    // A drag that ends where it began fires no 'change': drop its preview (after a 'change' that may still follow).
+    const settle = (): void => {
+      setTimeout(() => {
+        if (!previewing || store.editingId !== null) return;
+        if (picked() === committed) {
+          previewing = false;
+          release();
+          store.rollback();
+        } else {
+          commit();
+        }
+      }, 0);
+    };
+    range.addEventListener('pointerup', settle);
+    range.addEventListener('pointercancel', settle);
+    range.addEventListener('blur', settle);
+    return section('Corner radius', h('div', { class: 'range-row' }, range, out));
   }
 
   function layerSection(): HTMLElement {

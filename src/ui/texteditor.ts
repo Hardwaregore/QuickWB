@@ -15,6 +15,7 @@
  *  - text elements: no wrapping (white-space: pre), textarea grows with content.
  *  - rect / ellipse / diamond: wraps to w - 2 * labelPadding, centred, vertically centred.
  *  - note: wraps to w - 2 * labelPadding, starts top-left (respect textAlign).
+ *  (Both less 2 * labelInset when the shape has a cornerRadius: core/corners.ts.)
  *  - On start: focus, caret at end (select all for an existing element is NOT wanted).
  *    If the text would be unreadably small (< 10 px) or absurdly large on
  *    screen (> viewport height / 2), first zoom the camera so the element is
@@ -47,6 +48,7 @@ import type { App } from '../app';
 import { equationMode, onEquationModeChange } from '../core/appprefs';
 import { fitRect } from '../core/camera';
 import { LINE_HEIGHT, REF_FONT_PX } from '../core/constants';
+import { labelInset } from '../core/corners';
 import { relayout } from '../core/elements';
 import { fontCss, labelPadding, layoutText, measureLine } from '../core/text';
 import type { ShapeElement, Style, TextElement, WBElement } from '../core/types';
@@ -227,9 +229,11 @@ export function initTextEditor(app: App, root: HTMLElement): void {
       return;
     }
     const padW = labelPadding(el.style);
-    const innerW = Math.max(0, el.w - 2 * padW);
+    // Clear of rounded corners, as the renderer lays the label out (core/corners.ts).
+    const side = padW + labelInset(el);
+    const innerW = Math.max(0, el.w - 2 * side);
     const layout = layoutText(ta.value, el.style, innerW);
-    ta.style.left = `${padW * u}px`;
+    ta.style.left = `${side * u}px`;
     ta.style.width = `${innerW * u}px`;
     // Measure what the browser actually wrapped so nothing is clipped if it differs from layoutText.
     ta.style.height = '0px';

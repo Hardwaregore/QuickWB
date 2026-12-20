@@ -41,10 +41,14 @@ function getContext(): Ctx | null {
   if (ctx !== undefined) return ctx;
   ctx = null;
   try {
-    if (typeof OffscreenCanvas !== 'undefined') {
-      ctx = new OffscreenCanvas(1, 1).getContext('2d');
-    } else if (typeof document !== 'undefined') {
+    // A canvas of the page first: it resolves `system-ui` exactly as the board's canvas does. An
+    // OffscreenCanvas can fall through to a later font of the stack in some browsers, and its
+    // narrower widths then let the text of a line run into the formula after it.
+    if (typeof document !== 'undefined') {
       ctx = document.createElement('canvas').getContext('2d');
+    }
+    if (!ctx && typeof OffscreenCanvas !== 'undefined') {
+      ctx = new OffscreenCanvas(1, 1).getContext('2d');
     }
   } catch {
     ctx = null;

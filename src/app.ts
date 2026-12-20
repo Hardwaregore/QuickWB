@@ -37,8 +37,11 @@ export interface Actions {
   reorder(direction: ReorderDirection): void;
   /** Screen px delta. */
   nudge(dxScreen: number, dyScreen: number): void;
-  /** Style change from the style panel (strokeWidth / fontSize in screen px). */
-  setStyle(patch: Partial<Style>): void;
+  /**
+   * Style change from the style panel (strokeWidth / fontSize in screen px).
+   * `preview`: a slider still being dragged, not committed yet (core/actions.ts applyStyle).
+   */
+  setStyle(patch: Partial<Style>, opts?: { preview?: boolean }): void;
   setTool(tool: ToolId): void;
   /**
    * Why the Solve tool cannot be used now (view only, signed out, turned off

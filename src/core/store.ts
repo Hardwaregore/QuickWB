@@ -427,7 +427,8 @@ export class Store {
     const next: Record<string, unknown> = { ...this._prefs };
     let changed = false;
     for (const [k, v] of Object.entries(patch)) {
-      if (v === undefined || !(k in next) || next[k] === v) continue;
+      // cornerRadius is the one optional Style field: absent until first picked.
+      if (v === undefined || !(k in next || k === 'cornerRadius') || next[k] === v) continue;
       next[k] = v;
       changed = true;
     }

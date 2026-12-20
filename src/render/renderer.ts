@@ -28,6 +28,7 @@
  */
 import { visibleWorldRect } from '../core/camera';
 import { NOTE_TEXT_COLOR, REF_FONT_PX, THEMES } from '../core/constants';
+import { boxCornerRadius, diamondFillets, labelInset } from '../core/corners';
 import { lineEnds, renderBounds } from '../core/elements';
 import { rectsIntersect } from '../core/geometry';
 import { fontCss, fontStack, labelPadding, layoutText, measureLine, type TextLayout } from '../core/text';
@@ -250,21 +251,22 @@ function shapePath(el: ShapeElement, f: Frame, view: Box, reach = 0): PathBuilde
   const p = new PathBuilder(view, reach);
   const w = finite(el.w);
   const h = finite(el.h);
-  const m = Math.min(w, h);
   switch (el.type) {
-    case 'rect': {
-      const sw = finite(el.style.strokeWidth);
-      const r = sw > 0 ? Math.min(m * 0.08, 12 * sw) : m * 0.08;
-      roundRect(p, f, 0, 0, w, h, r);
-      break;
-    }
+    case 'rect':
     case 'note':
-      roundRect(p, f, 0, 0, w, h, m * 0.04);
+      // core/corners.ts: style.cornerRadius, or the radius these always had.
+      roundRect(p, f, 0, 0, w, h, boxCornerRadius(el.type, w, h, el.style));
       break;
     case 'ellipse':
       p.arc(f.cx, f.cy, f.ux * f.hw, f.uy * f.hw, f.vx * f.hh, f.vy * f.hh, 0, Math.PI * 2).close();
       break;
-    case 'diamond':
+    case 'diamond': {
+      const fillets = diamondFillets(w, h, el.style.cornerRadius ?? 0);
+      if (fillets) {
+        for (const c of fillets) p.arc(sx(f, c.cx, c.cy), sy(f, c.cx, c.cy), f.ux * c.r, f.uy * c.r, f.vx * c.r, f.vy * c.r, c.from, c.to);
+        p.close();
+        break;
+      }
       p.polygon([
         sx(f, w / 2, 0), sy(f, w / 2, 0),
         sx(f, w, h / 2), sy(f, w, h / 2),
@@ -272,6 +274,7 @@ function shapePath(el: ShapeElement, f: Frame, view: Box, reach = 0): PathBuilde
         sx(f, 0, h / 2), sy(f, 0, h / 2),
       ]);
       break;
+    }
   }
   return p;
 }
@@ -448,9 +451,51 @@ function drawTextBlock(ctx: Ctx2D, f: Frame, block: TextBlock, vp: Viewport, pr:
 /** Formula source that is not valid TeX, on light and on dark backgrounds. */
 const MATH_ERROR = { light: '#c92a2a', dark: '#ff8787' } as const;
 
+const DRAWN_WIDTH_LIMIT = 4000;
+const drawnWidthCache = new Map<string, number>();
+
+/**
+ * How wide `text` comes out when this context fills it in `font` (REF units).
+ * The layout's widths come from another canvas (core/text.ts); where a browser
+ * gives the two different fonts for the same stack they disagree by a few
+ * percent, which is enough for a long run of text to swallow the space before
+ * the formula that follows it. What is drawn is therefore placed by what is drawn.
+ */
+function drawnWidth(ctx: Ctx2D, font: string, text: string, fallback: number): number {
+  const key = `${font}\u0000${text}`;
+  const hit = drawnWidthCache.get(key);
+  if (hit !== undefined) return hit;
+  ctx.font = font;
+  const raw = ctx.measureText(text).width;
+  const w = Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  if (drawnWidthCache.size >= DRAWN_WIDTH_LIMIT) {
+    const oldest = drawnWidthCache.keys().next();
+    if (!oldest.done) drawnWidthCache.delete(oldest.value);
+  }
+  drawnWidthCache.set(key, w);
+  return w;
+}
+
+/**
+ * Where each part of a row starts once every run of text takes the width it is
+ * drawn at (`drawn`, per part) and not the width the layout measured: its layout
+ * x plus what the parts before it grew by. `grown` is what the row grew by. Pure.
+ */
+export function drawnStarts(parts: readonly { readonly x: number; readonly width: number }[], drawn: readonly number[]): { starts: number[]; grown: number } {
+  const starts: number[] = [];
+  let grown = 0;
+  parts.forEach((part, i) => {
+    starts.push(part.x + grown);
+    const d = drawn[i];
+    if (Number.isFinite(d)) grown += d - part.width;
+  });
+  return { starts, grown };
+}
+
 /**
  * Text with math: runs of text are filled like plain lines, formulas as paths
  * in the same colour. Invalid TeX shows its source in red over a dashed line.
+ * Each part starts where the parts before it end as drawn (drawnWidth).
  */
 function drawMathRows(ctx: Ctx2D, f: Frame, block: TextBlock, rows: readonly MathRow[], view: Box, pr: number): void {
   const k = block.fontSize / REF_FONT_PX;
@@ -474,8 +519,13 @@ function drawMathRows(ctx: Ctx2D, f: Frame, block: TextBlock, rows: readonly Mat
   for (const row of rows) {
     const top = block.top + row.y * k;
     const h = row.height * k;
-    const w = row.width * k;
     const align = row.baseline !== null ? 'center' : block.align;
+    // Each run of text takes the width it is drawn at here, so the space before a formula is never swallowed.
+    const placed = drawnStarts(
+      row.parts,
+      row.parts.map((part) => ('graphic' in part || screenPx < MIN_TEXT_PX ? part.width : drawnWidth(ctx, font, part.text, part.width))),
+    );
+    const w = (row.width + placed.grown) * k;
     const x0 = block.left + (align === 'center' ? (block.width - w) / 2 : align === 'right' ? block.width - w : 0);
     // A margin for glyphs that overhang their row.
     const m = block.fontSize * 0.2;
@@ -489,8 +539,8 @@ function drawMathRows(ctx: Ctx2D, f: Frame, block: TextBlock, rows: readonly Mat
       continue;
     }
     const baseline = top + (row.baseline ?? row.above + textBase) * k;
-    for (const part of row.parts) {
-      if (!anchor(x0 + part.x * k, baseline)) continue;
+    for (const [i, part] of row.parts.entries()) {
+      if (!anchor(x0 + placed.starts[i] * k, baseline)) continue;
       if ('graphic' in part) {
         ctx.scale(part.scale, part.scale);
         drawGraphic(ctx, part.graphic, block.color);
@@ -534,7 +584,7 @@ function elementLayout(el: ShapeElement | TextElement): TextLayout {
   if (el.type === 'text') {
     layout = layoutText(el.text, el.style, null);
   } else {
-    const pad = labelPadding(el.style);
+    const pad = labelPadding(el.style) + labelInset(el);
     layout = layoutText(el.text, el.style, Math.max(0, finite(el.w) - 2 * pad), { shrink: true });
   }
   layoutCache.set(el, { layout, generation });
@@ -576,6 +626,8 @@ function drawShape(ctx: Ctx2D, el: ShapeElement, f: Frame, vp: Viewport, opts: R
   if (el.text === '' || el.id === opts.editingId) return;
   const layout = elementLayout(el);
   const pad = labelPadding(el.style);
+  // Clear of rounded corners (core/corners.ts; 0 without a cornerRadius).
+  const side = pad + labelInset(el);
   const w = finite(el.w);
   const h = finite(el.h);
   drawTextBlock(
@@ -587,8 +639,8 @@ function drawShape(ctx: Ctx2D, el: ShapeElement, f: Frame, vp: Viewport, opts: R
       fontSize: el.style.fontSize,
       family: el.style.fontFamily,
       align: isNote ? el.style.textAlign : 'center',
-      left: pad,
-      width: Math.max(0, w - 2 * pad),
+      left: side,
+      width: Math.max(0, w - 2 * side),
       top: isNote ? pad : (h - layout.height) / 2,
       lineHeight: layout.lineHeight,
       color: textColor(el, opts.theme),
@@ -1343,6 +1395,7 @@ export function elementScreenOutline(el: WBElement, camera: Camera, viewport: Vi
  * Rendering details:
  *  - rect: rounded corners with radius min(w, h) * 0.08 capped at 12 * strokeWidth... keep it subtle.
  *  - note: rounded card (radius 0.04 * min(w,h)), soft drop shadow, text in NOTE_TEXT_COLOR.
+ *  - style.cornerRadius, when set, replaces those radii (and rounds diamonds): core/corners.ts.
  *  - dashes: dashed = [4, 3] * strokeWidth, dotted = [0.1, 2.2] * strokeWidth with round caps.
  *  - all strokes use round joins and caps, at their true width at every zoom.
  *  - pen paths: smooth quadratic curve through segment midpoints; single point = filled dot.

@@ -4,43 +4,70 @@
  *
  * Buttons, in order: select, hand | pen, highlighter, eraser | rect, ellipse,
  * diamond, arrow, line | text, note, image (calls actions.insertFiles),
- * graph (calls actions.insertGraph) |
- * solve (drag over a question to have it answered, see src/solve/) |
- * tool-lock toggle (a pin icon: padlocks mean element locking). To stay
- * minimal, rect/ellipse/diamond collapse into ONE "shapes" button with a
- * small flyout (shows the last used shape); same for arrow/line. The
- * active tool is highlighted; reflects store.tool and store.toolLocked live.
+ * graph (calls actions.insertGraph) | AI tools | tool-lock toggle (a pin
+ * icon: padlocks mean element locking). To stay minimal, rect/ellipse/diamond
+ * collapse into ONE "shapes" button with a small flyout (shows the last used
+ * shape); same for arrow/line. The active tool is highlighted; reflects
+ * store.tool and store.toolLocked live.
  * Each button has a tooltip with its current shortcut and an aria-label; the
  * toolbar has role="toolbar". Hidden in export mode. On a view-only board
  * (store.readOnly) only select and hand are left (liveboard.css hides the rest).
- * The Solve button looks unavailable (aria-disabled, dimmed) whenever Solve
- * cannot be used here (actions.solveUnavailable: signed out, view only, off
- * for this board or the organization's keys), and its tooltip, focus and a
- * long press on a touch screen say why; pressing it says so too.
- * Also mounts the empty-board hint (emptyhint.ts), which points at it.
+ *
+ * A button with a flyout (the small caret) opens it on click, and on
+ * ArrowDown / ArrowUp, which also moves the focus into it; a click arms the
+ * group's tool first when none of its tools is active. Arrow keys move in the
+ * flyout, Escape and Tab close it, so do a press outside it and a change to a
+ * tool outside the group.
+ *
+ * AI tools (sparkles): its flyout is a labelled menu (aitools.ts): Solve (the
+ * tool: drag over a question, or type one, see src/solve/), Turn handwriting
+ * into LaTeX (the selected pen strokes) and Solve settings…. Like the shapes
+ * button, a click arms its tool, Solve (also S), when it is not on; unlike it,
+ * that click does not open the flyout too (the Solve card shows where it would
+ * go). A click opens the flyout instead when Solve is already on, when it cannot
+ * be used, or with pen strokes selected (arming a tool would drop the selection
+ * handwriting needs). An entry that cannot be used now is shown disabled with
+ * the reason under it (its accessible description). The button itself looks
+ * unavailable (dimmed) whenever Solve cannot be used here
+ * (actions.solveUnavailable: signed out, view only, off for this board or the
+ * organization's keys), and its tooltip and description say why. This flyout
+ * closes on any change of tool or selection: what it offers depends on them.
+ * Also mounts the empty-board hint (emptyhint.ts).
  */
 import type { App } from '../app';
+import { bindingsOf } from '../core/keymap';
 import { VIEW_TOOLS } from '../core/store';
 import type { ToolId } from '../core/types';
 import { solveBlockedTip } from '../solve/availability';
+import { isPenStroke } from '../solve/handwriting';
 import { SOLVE_AVAILABILITY_EVENT, SOLVE_SIGN_IN_NOTE, solveAvailable } from '../solve/settings';
-import { h } from './dom';
+import { AI_TOOLS_LABEL, aiToolEntries, clickArmsSolve, type AiEntryId, type AiToolsState } from './aitools';
+import { formatKeys, h } from './dom';
 import { mountEmptyHint } from './emptyhint';
 import { icon, type IconName } from './icons';
 import { TOOL_LABELS } from './shortcutlist';
 import { iconButton, setButtonIcon, setCommandTip, type TipPos } from './widgets';
 
-/** A touch held this long on an unavailable Solve button says why (touch screens show no tooltips). */
-const LONG_PRESS_MS = 500;
-
 interface Group {
+  readonly kind: 'tools';
   readonly label: string;
   readonly tools: readonly ToolId[];
   last: ToolId;
   readonly button: HTMLButtonElement;
 }
 
+interface AiOwner {
+  readonly kind: 'ai';
+  readonly label: string;
+  readonly button: HTMLButtonElement;
+}
+
+/** What a flyout belongs to. */
+type Owner = Group | AiOwner;
+
 const narrow = window.matchMedia('(max-width: 639.98px)');
+
+let noteSeq = 0;
 
 export function mountToolbar(app: App, root: HTMLElement): void {
   const { store, actions } = app;
@@ -51,10 +78,18 @@ export function mountToolbar(app: App, root: HTMLElement): void {
   bar.append(scroller);
 
   const toolButtons = new Map<ToolId, HTMLButtonElement>();
-  /** Shows whether Solve can be used now (set up with the Solve button). */
-  let refreshSolve = (): void => undefined;
   const groups: Group[] = [];
-  let flyout: { el: HTMLElement; group: Group; close: (focusButton: boolean) => void } | null = null;
+  let flyout: { el: HTMLElement; owner: Owner; close: (focusButton: boolean) => void } | null = null;
+
+  /** Why Solve cannot be used now, or null. */
+  const solveWhy = (): string | null => (actions.solveUnavailable ? actions.solveUnavailable() : solveAvailable() ? null : SOLVE_SIGN_IN_NOTE);
+  const aiState = (): AiToolsState => ({
+    tool: store.tool,
+    solveReason: solveWhy(),
+    handwritingReason: actions.handwritingUnavailable(),
+    penStrokesSelected: store.selectedElements().some(isPenStroke),
+    signedIn: solveAvailable(),
+  });
 
   const toolButton = (tool: ToolId): HTMLButtonElement => {
     const btn = iconButton({
@@ -67,84 +102,74 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     btn.setAttribute('aria-pressed', 'false');
     if (VIEW_TOOLS.has(tool)) btn.classList.add('view-tool');
     toolButtons.set(tool, btn);
-    if (tool === 'solve') {
-      // Not `disabled`: pressing it says why, and a disabled button shows no tooltip.
-      const why = (): string | null => (actions.solveUnavailable ? actions.solveUnavailable() : solveAvailable() ? null : SOLVE_SIGN_IN_NOTE);
-      refreshSolve = (): void => {
-        const reason = why();
-        // Its name stays "Solve"; the tooltip (and the description read with it) gives the reason.
-        setCommandTip(btn, TOOL_LABELS.solve, 'tool.solve');
-        if (reason === null) {
-          btn.removeAttribute('aria-disabled');
-          btn.removeAttribute('aria-description');
-        } else {
-          btn.setAttribute('aria-disabled', 'true');
-          btn.dataset.tip = solveBlockedTip(TOOL_LABELS.solve, reason);
-          btn.setAttribute('aria-description', reason);
-        }
-      };
-      refreshSolve();
-      window.addEventListener(SOLVE_AVAILABILITY_EVENT, refreshSolve);
-      // What decides it can change without an event (the key source of another tab): look again when it is about to be read.
-      btn.addEventListener('pointerenter', refreshSolve);
-      btn.addEventListener('focus', refreshSolve);
-      let press: ReturnType<typeof setTimeout> | undefined;
-      let told = false;
-      btn.addEventListener('pointerdown', (e) => {
-        clearTimeout(press);
-        told = false;
-        if (e.pointerType !== 'touch') return;
-        press = setTimeout(() => {
-          const reason = why();
-          if (reason === null) return;
-          told = true;
-          app.toast(reason);
-        }, LONG_PRESS_MS);
-      });
-      for (const end of ['pointerup', 'pointercancel', 'pointerleave'] as const) btn.addEventListener(end, () => clearTimeout(press));
-      // The long press already said it: its release is no tap as well.
-      btn.addEventListener(
-        'click',
-        (e) => {
-          if (!told) return;
-          told = false;
-          e.stopImmediatePropagation();
-        },
-        { capture: true },
-      );
-      // A long press may open the browser's context menu on the button instead.
-      btn.addEventListener('contextmenu', (e) => {
-        if (btn.getAttribute('aria-disabled') === 'true') e.preventDefault();
-      });
-    }
     return btn;
   };
 
-  const groupButton = (label: string, tools: readonly ToolId[]): HTMLButtonElement => {
-    const btn = iconButton({ icon: tools[0] as IconName, label, tipPos: tipPos(), className: 'has-flyout' });
+  /** A button with a caret that opens a flyout (aria-haspopup="menu"). */
+  const flyoutButton = (iconName: IconName, label: string, className = ''): HTMLButtonElement => {
+    const btn = iconButton({ icon: iconName, label, tipPos: tipPos(), className: `has-flyout${className ? ` ${className}` : ''}` });
     btn.append(h('span', { class: 'flyout-caret', 'aria-hidden': 'true' }));
     btn.setAttribute('aria-pressed', 'false');
     btn.setAttribute('aria-haspopup', 'menu');
     btn.setAttribute('aria-expanded', 'false');
-    const group: Group = { label, tools, last: tools[0], button: btn };
-    groups.push(group);
-    btn.addEventListener('click', () => {
-      if (flyout?.group === group) {
+    return btn;
+  };
+
+  /** Click: `arm`, then toggle the flyout unless `arm` says it did all a click does; ArrowDown / ArrowUp: open it with the focus in it. */
+  const wireFlyout = (owner: Owner, arm: () => 'done' | 'open'): void => {
+    owner.button.addEventListener('click', () => {
+      if (flyout?.owner === owner) {
         flyout.close(false);
         return;
       }
-      if (!tools.includes(store.tool)) actions.setTool(group.last);
-      openFlyout(group);
+      if (arm() === 'open') openFlyout(owner);
     });
-    btn.addEventListener('keydown', (e) => {
+    owner.button.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         e.stopPropagation();
-        openFlyout(group, true);
+        openFlyout(owner, true);
       }
+    });
+  };
+
+  const groupButton = (label: string, tools: readonly ToolId[]): HTMLButtonElement => {
+    const btn = flyoutButton(tools[0] as IconName, label);
+    const group: Group = { kind: 'tools', label, tools, last: tools[0], button: btn };
+    groups.push(group);
+    wireFlyout(group, () => {
+      if (!tools.includes(store.tool)) actions.setTool(group.last);
+      return 'open';
     });
     return btn;
   };
+
+  // AI tools: its press arms Solve (aitools.ts clickArmsSolve), so it is the Solve tool's button too.
+  // Arming shows the Solve card where the flyout would go, so that press does not open the flyout as well.
+  const aiBtn = flyoutButton('solve', AI_TOOLS_LABEL, 'ai-btn');
+  toolButtons.set('solve', aiBtn);
+  const aiOwner: AiOwner = { kind: 'ai', label: AI_TOOLS_LABEL, button: aiBtn };
+  wireFlyout(aiOwner, () => {
+    if (!clickArmsSolve(aiState())) return 'open';
+    actions.setTool('solve');
+    return 'done';
+  });
+  /** Shows whether Solve can be used now. Not `aria-disabled`: the flyout still opens (and says why). */
+  const refreshSolve = (): void => {
+    const reason = solveWhy();
+    setCommandTip(aiBtn, `${AI_TOOLS_LABEL} — ${TOOL_LABELS.solve}`, 'tool.solve');
+    aiBtn.classList.toggle('unavailable', reason !== null);
+    if (reason === null) {
+      aiBtn.removeAttribute('aria-description');
+    } else {
+      aiBtn.dataset.tip = `${AI_TOOLS_LABEL} — ${solveBlockedTip(TOOL_LABELS.solve, reason)}`;
+      aiBtn.setAttribute('aria-description', reason);
+    }
+  };
+  window.addEventListener(SOLVE_AVAILABILITY_EVENT, refreshSolve);
+  // What decides it can change without an event (the key source of another tab): look again when it is about to be read.
+  aiBtn.addEventListener('pointerenter', refreshSolve);
+  aiBtn.addEventListener('focus', refreshSolve);
 
   const sep = (): HTMLElement => h('div', { class: 'toolbar-sep', 'aria-hidden': 'true' });
 
@@ -200,7 +225,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     imageBtn,
     graphBtn,
     sep(),
-    toolButton('solve'),
+    aiBtn,
     sep(),
     lockBtn,
   );
@@ -240,15 +265,15 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     if (!(e.relatedTarget instanceof Node) || !bar.contains(e.relatedTarget)) setRoving();
   });
 
-  function openFlyout(group: Group, focusFirst = false): void {
-    flyout?.close(false);
-    const el = h('div', { class: 'flyout card', role: 'menu', 'aria-label': group.label });
-    const items: HTMLButtonElement[] = group.tools.map((tool) => {
+  /** A tool group's flyout: one icon button per tool. */
+  const toolItems = (group: Group, close: (focusButton: boolean) => void): HTMLButtonElement[] =>
+    group.tools.map((tool) => {
       const item = h(
         'button',
         { type: 'button', class: 'icon-btn', role: 'menuitemradio', tabindex: '-1', 'aria-checked': String(store.tool === tool) },
         icon(tool as IconName),
       );
+      item.dataset.tool = tool;
       setCommandTip(item, TOOL_LABELS[tool], `tool.${tool}`, tipPos());
       item.addEventListener('click', () => {
         actions.setTool(tool);
@@ -256,24 +281,84 @@ export function mountToolbar(app: App, root: HTMLElement): void {
       });
       return item;
     });
-    el.append(...items);
+
+  const runAi = (id: AiEntryId): void => {
+    if (id === 'solve') actions.setTool('solve');
+    else if (id === 'handwriting') actions.handwritingToLatex();
+    else actions.openSolveSettings();
+  };
+
+  /** The AI tools flyout: labelled rows, styled as the menus; a disabled one has its reason under it. */
+  const aiItems = (el: HTMLElement, close: (focusButton: boolean) => void): HTMLButtonElement[] => {
+    const notes = new Map<AiEntryId, string>();
+    return aiToolEntries(aiState()).map((entry) => {
+      const keys = entry.command ? bindingsOf(entry.command)[0] : undefined;
+      const off = entry.reason !== null;
+      const item = h(
+        'button',
+        {
+          type: 'button',
+          class: 'menu-item',
+          role: entry.checked === undefined ? 'menuitem' : 'menuitemradio',
+          tabindex: '-1',
+          // Not `disabled`: it stays reachable with the arrow keys, so its reason is read.
+          'aria-disabled': off ? 'true' : undefined,
+          'aria-checked': entry.checked === undefined ? undefined : String(entry.checked),
+        },
+        icon(entry.icon, 18),
+        h('span', { class: 'menu-label', text: entry.label }),
+        entry.checked === undefined ? null : h('span', { class: 'menu-check', 'aria-hidden': 'true' }, entry.checked ? icon('check', 16) : null),
+        keys ? h('span', { class: 'menu-kbd', text: formatKeys(keys) }) : null,
+      );
+      item.dataset.entry = entry.id;
+      el.append(item);
+      if (entry.reason !== null) {
+        let noteId = entry.sameReasonAs ? notes.get(entry.sameReasonAs) : undefined;
+        if (!noteId) {
+          noteId = `ai-tools-note-${++noteSeq}`;
+          el.append(h('div', { class: 'menu-note', id: noteId, text: entry.reason }));
+          notes.set(entry.id, noteId);
+        }
+        item.setAttribute('aria-describedby', noteId);
+      }
+      item.addEventListener('click', () => {
+        if (off) return;
+        close(true);
+        runAi(entry.id);
+      });
+      // Hover moves focus, so hover and keyboard share one highlight (as in the menus).
+      item.addEventListener('pointermove', () => {
+        if (!off && document.activeElement !== item) item.focus({ preventScroll: true });
+      });
+      return item;
+    });
+  };
+
+  function openFlyout(owner: Owner, focusFirst = false): void {
+    flyout?.close(false);
+    const el = h('div', { class: `flyout card${owner.kind === 'ai' ? ' ai-flyout' : ''}`, role: 'menu', 'aria-label': owner.label });
 
     const close = (focusButton: boolean): void => {
       if (flyout?.el !== el) return;
       flyout = null;
       el.remove();
       document.removeEventListener('pointerdown', onOutside, true);
-      group.button.setAttribute('aria-expanded', 'false');
-      if (focusButton) group.button.focus({ preventScroll: true });
+      owner.button.setAttribute('aria-expanded', 'false');
+      if (focusButton) owner.button.focus({ preventScroll: true });
     };
+    const items = owner.kind === 'ai' ? aiItems(el, close) : toolItems(owner, close);
+    if (owner.kind === 'tools') el.append(...items);
+
     const onOutside = (e: PointerEvent): void => {
-      if (e.target instanceof Node && (el.contains(e.target) || group.button.contains(e.target))) return;
+      if (e.target instanceof Node && (el.contains(e.target) || owner.button.contains(e.target))) return;
       close(false);
     };
     el.addEventListener('keydown', (e) => {
       const cur = items.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') items[(cur + 1) % items.length].focus();
       else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') items[(cur - 1 + items.length) % items.length].focus();
+      else if (e.key === 'Home') items[0].focus();
+      else if (e.key === 'End') items[items.length - 1].focus();
       else if (e.key === 'Escape' || e.key === 'Tab') close(true);
       else return;
       e.preventDefault();
@@ -281,8 +366,8 @@ export function mountToolbar(app: App, root: HTMLElement): void {
     });
 
     root.append(el);
-    flyout = { el, group, close };
-    group.button.setAttribute('aria-expanded', 'true');
+    flyout = { el, owner, close };
+    owner.button.setAttribute('aria-expanded', 'true');
     positionFlyout();
     document.addEventListener('pointerdown', onOutside, true);
     const checked = items.find((i) => i.getAttribute('aria-checked') === 'true');
@@ -291,7 +376,7 @@ export function mountToolbar(app: App, root: HTMLElement): void {
 
   function positionFlyout(): void {
     if (!flyout) return;
-    const b = flyout.group.button.getBoundingClientRect();
+    const b = flyout.owner.button.getBoundingClientRect();
     const w = flyout.el.offsetWidth;
     const hgt = flyout.el.offsetHeight;
     const left = Math.max(8, Math.min(b.left + b.width / 2 - w / 2, window.innerWidth - w - 8));
@@ -320,9 +405,8 @@ export function mountToolbar(app: App, root: HTMLElement): void {
       g.button.classList.toggle('active', on);
     }
     if (flyout) {
-      for (const item of Array.from(flyout.el.querySelectorAll('button'))) {
-        const t = flyout.group.tools[Array.from(flyout.el.children).indexOf(item)];
-        item.setAttribute('aria-checked', String(t === tool));
+      for (const item of Array.from(flyout.el.querySelectorAll<HTMLButtonElement>('button[data-tool]'))) {
+        item.setAttribute('aria-checked', String(item.dataset.tool === tool));
       }
     }
     lockBtn.setAttribute('aria-pressed', String(store.toolLocked));
@@ -344,6 +428,11 @@ export function mountToolbar(app: App, root: HTMLElement): void {
 
   sync();
   store.subscribe((changed) => {
+    // A tool group's flyout stays while one of its tools is active; the AI one shows what the tool and the selection allow.
+    const owner = flyout?.owner;
+    if (owner && (changed.has('tool') || changed.has('selection'))) {
+      if (owner.kind === 'ai' || (changed.has('tool') && !owner.tools.includes(store.tool))) flyout?.close(false);
+    }
     if (changed.has('tool') || changed.has('mode') || changed.has('access')) sync();
   });
 }

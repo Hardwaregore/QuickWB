@@ -2,7 +2,7 @@
  * Repairs for the LaTeX in the solver's text. What counts as a formula is
  * decided by math/segments.ts, which also draws it. Pure string functions.
  */
-import { parseMath } from '../math/segments';
+import { hasMathMarkup, parseMath } from '../math/segments';
 
 /**
  * Undo JSON escapes that ate the start of a LaTeX command: a model that writes
@@ -40,6 +40,24 @@ export function inlineMath(source: string): string {
   return parseMath(source)
     .map((segment) => (segment.type === 'math' && segment.display ? `$${segment.tex.trim()}$` : segment.src))
     .join('');
+}
+
+/**
+ * `source` with a space between a word and an inline formula written right
+ * against it ("should be$0$" reads "should be0" on the board). Left alone when
+ * the formula continues the word: an exponent or index (cm$^2$, H$_2$O), an
+ * argument (f$(x)$), a prime.
+ */
+export function spaceBeforeMath(source: string): string {
+  if (!hasMathMarkup(source)) return source;
+  let out = '';
+  let prose = false;
+  for (const segment of parseMath(source)) {
+    if (segment.type === 'math' && !segment.display && prose && /[\p{L}\p{N}]$/u.test(out) && /^\s*[\p{L}\p{N}\\]/u.test(segment.tex)) out += ' ';
+    out += segment.src;
+    prose = segment.type === 'text';
+  }
+  return out;
 }
 
 /**
