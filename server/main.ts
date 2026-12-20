@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { createApi } from './api.ts';
 import { optionsFromEnv, REPO_ROOT } from './config.ts';
 import { createStaticHandler } from './static.ts';
+import { renderService } from './render/service.ts';
 
 const SHUTDOWN_GRACE_MS = 10_000;
 /** Time to receive one whole request: a large upload over a slow link. */
@@ -48,6 +49,7 @@ function main(): void {
 
   const options = optionsFromEnv(env);
   const api = createApi(options);
+  renderService.log = api.ctx.log;
   const files = createStaticHandler(dist);
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
     if (api.handle(req, res) === false) void files(req, res);
@@ -83,6 +85,7 @@ function main(): void {
     stopping = true;
     console.log(`[quickwb] ${signal}: shutting down`);
     api.close();
+    renderService.shutdown();
     const done = (): void => {
       api.close();
       process.exit(0);

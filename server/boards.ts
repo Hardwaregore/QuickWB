@@ -140,13 +140,18 @@ function holdUntilSent(res: ServerResponse, release: () => void): void {
 
 async function readName(req: IncomingMessage): Promise<{ name: string; body: Record<string, unknown> }> {
   const body = await readJson(req, NAME_BYTES);
-  const trimmed = typeof body['name'] === 'string' ? body['name'].trim() : '';
+  return { name: boardName(body['name']), body };
+}
+
+/** A board name as it is stored: trimmed, 1 to BOARD_NAME_MAX characters, on one line. 400 otherwise. */
+export function boardName(value: unknown): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
   if (trimmed.length === 0 || trimmed.length > BOARD_NAME_MAX) {
     throw invalid(`A board name is 1 to ${BOARD_NAME_MAX} characters.`);
   }
   // Other people see it (sharing): no line breaks or text-reordering characters, as for every such name.
   if (NAME_CONTROL.test(trimmed)) throw invalid('The board name has characters that cannot be used.');
-  return { name: trimmed, body };
+  return trimmed;
 }
 
 /**
@@ -185,8 +190,17 @@ export async function createBoard(ctx: Ctx, r: RouteRequest): Promise<void> {
   const { name, body } = await readName(r.req);
   const orgId = body['orgId'];
   if (orgId !== undefined && orgId !== null && (typeof orgId !== 'string' || !ID_PATTERN.test(orgId))) throw invalid();
+  sendJson(r.res, 201, toMeta(ctx, newBoard(ctx, auth, name, typeof orgId === 'string' ? orgId : null), name));
+}
+
+/**
+ * A new, empty board of `auth`, in the organization `orgId` when given (404
+ * unless they are an active member of it, 403 when its policy keeps members
+ * from adding boards). Also used by the MCP tool create_board.
+ */
+export function newBoard(ctx: Ctx, auth: UserPrincipal, name: string, orgId: string | null): BoardAccess {
   const id = randomId();
-  const created = ctx.db.transaction((): BoardMeta => {
+  return ctx.db.transaction((): BoardAccess => {
     ctx.sessions.stillValid(auth);
     if (ctx.db.boardCount(auth.userId) >= ctx.maxBoards) {
       throw new HttpError(413, 'quota', `You already have ${ctx.maxBoards} boards, the most this server keeps.`);
@@ -209,9 +223,8 @@ export async function createBoard(ctx: Ctx, r: RouteRequest): Promise<void> {
     ctx.db.insertBoard(id, auth.userId, key.seal('name', Buffer.from(name, 'utf8')), now, sealBoardKeyForOwner(auth.dek, bk, id, auth.userId), org);
     const access = openBoard(ctx, auth, id);
     if (!access) throw new Error('The new board cannot be opened.');
-    return toMeta(ctx, access, name);
+    return access;
   });
-  sendJson(r.res, 201, created);
 }
 
 function readView(ctx: Ctx, access: BoardAccess): BoardView | null {
@@ -307,6 +320,12 @@ export async function saveBoard(ctx: Ctx, r: RouteRequest, boardId: string): Pro
 export async function renameBoard(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void> {
   const access = await open(ctx, r, boardId, 'manage', false);
   const { name } = await readName(r.req);
+  sendJson(r.res, 200, renameTo(ctx, access, name));
+}
+
+/** Renames the board `access` opened ('manage' is checked again); people on it live hear of it. */
+export function renameTo(ctx: Ctx, access: BoardAccess, name: string): BoardMeta {
+  const boardId = access.row.id;
   const renamed = ctx.db.transaction((): BoardMeta => {
     stillValid(ctx, access.principal);
     const current = recheck(ctx, access, 'manage');
@@ -314,18 +333,23 @@ export async function renameBoard(ctx: Ctx, r: RouteRequest, boardId: string): P
     return toMeta(ctx, current, name);
   });
   ctx.live.renamed(boardId, name);
-  sendJson(r.res, 200, renamed);
+  return renamed;
 }
 
 /** Its room (if open) is closed without saving and every stream on it ends ('gone'). */
 export async function deleteBoard(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void> {
-  const access = boardFromRequest(ctx, r, boardId, 'manage', false);
+  removeBoard(ctx, boardFromRequest(ctx, r, boardId, 'manage', false));
+  sendEmpty(r.res);
+}
+
+/** Deletes the board `access` opened ('manage' is checked again), with its files; its room closes unsaved. */
+export function removeBoard(ctx: Ctx, access: BoardAccess): void {
+  const boardId = access.row.id;
   ctx.db.transaction(() => {
     recheck(ctx, access, 'manage');
     ctx.db.deleteBoard(boardId);
   });
   ctx.live.revalidate({ boardId });
-  sendEmpty(r.res);
 }
 
 /** Throws unless an asset costing `cost` bytes fits under this id (replacing what is there). */

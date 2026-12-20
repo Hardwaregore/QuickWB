@@ -125,7 +125,7 @@ export class Sessions {
     const now = this.now();
     if (now - row.last_used >= LAST_SEEN_EVERY_MS) this.db.setTokenUsed(tokenHash, now);
     this.touch(row, dek);
-    const scope: TokenScope = row.scope === 'write' ? 'write' : 'read';
+    const scope: TokenScope = row.scope === 'write' || row.scope === 'full' ? row.scope : 'read';
     return principal(row, dek, 'token', scope, tokenHash);
   }
 
@@ -241,13 +241,14 @@ const TOKEN_ROUTES: readonly (readonly [RegExp, readonly string[]])[] = [
  * May an access token use this route? Exactly the table in protocol-mcp.ts:
  * no sharing, links, organizations, AI proxy, profile, views, board deletion
  * or token routes. A 'read' token only GETs, plus POST /api/mcp (whose
- * changing tools answer a tool error).
+ * changing tools answer a tool error). A 'full' token uses the same routes as
+ * a 'write' one: what it adds are MCP tools (protocol-mcp.ts MCP_FULL_TOOLS).
  */
 export function tokenRouteAllowed(r: Pick<RouteRequest, 'segments' | 'method'>, scope: TokenScope): boolean {
   const path = r.segments.join('/');
   const methods = TOKEN_ROUTES.find(([pattern]) => pattern.test(path))?.[1];
   if (!methods || !methods.includes(r.method)) return false;
-  return scope === 'write' || r.method === 'GET' || path === 'mcp';
+  return scope !== 'read' || r.method === 'GET' || path === 'mcp';
 }
 
 // ---- share links

@@ -610,11 +610,15 @@ class Parser {
   ambiguousBars = 0;
   readonly used = new Set<string>();
 
-  constructor(
-    private readonly tokens: readonly Token[],
-    /** Bit k set: read the k-th ambiguous bar the other way round (see parseProduct). */
-    private readonly barChoices: number,
-  ) {}
+  // Fields assigned by hand (no parameter properties): the server loads this file with Node's type stripping.
+  private readonly tokens: readonly Token[];
+  /** Bit k set: read the k-th ambiguous bar the other way round (see parseProduct). */
+  private readonly barChoices: number;
+
+  constructor(tokens: readonly Token[], barChoices: number) {
+    this.tokens = tokens;
+    this.barChoices = barChoices;
+  }
 
   parse(): Node {
     if (this.peek().type === 'end') throw new ExprError('Empty expression', 0);

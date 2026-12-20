@@ -696,7 +696,7 @@ export class Database {
 
   /** Does the user hold a token that may change boards? (Then their boards count as shared: edits arrive live.) */
   hasWriteToken(userId: string): boolean {
-    return this.prepare("SELECT 1 FROM api_tokens WHERE user_id = ? AND scope = 'write'").get(userId) !== undefined;
+    return this.prepare("SELECT 1 FROM api_tokens WHERE user_id = ? AND scope IN ('write', 'full')").get(userId) !== undefined;
   }
 
   // ---- boards (callers check access: access.ts)

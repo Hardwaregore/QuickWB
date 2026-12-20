@@ -631,8 +631,8 @@ A coding agent such as Claude Code can list, read and create your boards and dra
 QuickWB's Model Context Protocol endpoint at `<the app's address>/api/mcp` (for example
 `https://board.example.com/api/mcp`). It signs in with an **access token** instead of your password.
 
-1. In Account > Connections, make a token: a name (to tell tokens apart) and **Read and write** or
-   **Read only**. Copy it: it is shown once and cannot be shown again.
+1. In Account > Connections, make a token: a name (to tell tokens apart) and **Read and write**,
+   **Read only** or **Full access**. Copy it: it is shown once and cannot be shown again.
 2. Point the agent at the endpoint with the header `Authorization: Bearer <your token>`. With Claude
    Code one command does both (the Connections page shows it with your token and address filled in):
 
@@ -644,19 +644,39 @@ QuickWB's Model Context Protocol endpoint at `<the app's address>/api/mcp` (for 
    block. It never holds the token itself, since such files are often committed: its header reads
    `Bearer ${QUICKWB_TOKEN}`, so set `QUICKWB_TOKEN` in your shell or your own settings.
 
-The tools: `list_boards`, `get_board` (the elements, in board coordinates), `export_svg` (a picture
-of a board), `create_board`, `add_elements` (shapes, lines, arrows, text, notes, pen strokes),
-`update_elements`, `delete_elements` and `render_latex` (compiles a TikZ / pgfplots figure on the
-server and places it on the board; needs [LaTeX figures](#latex-figures-on-the-server)). The agent
-works with your own access: boards you can only view, it can only read. Its changes go through the
-board's live room, so they appear at once for everyone who has the board open.
+The tools:
 
-- A **read-only** token can use `list_boards`, `get_board` and `export_svg`; the other tools answer
-  with an error.
-- While you have a read and write token, all your boards are [edited live](#live-editing) (so that
-  the agent's changes and yours merge).
-- **What a token cannot do:** share boards, make or delete links, anything with organizations, use
-  shared API keys, change your profile, settings or password, delete a board, or see, make or delete
+- **Boards:** `list_boards` (also your organizations), `create_board` (personal, or in an
+  organization), `rename_board`, `delete_board`, `share_board` (members and share links).
+- **Reading:** `get_board` (the elements in board coordinates; all of them, or the part an area, a
+  text, types, a group or ids pick out), `render_board` (a PNG of the board or of an area, drawn the
+  way the app draws it: formulas, images, PDF pages and graphs included), `export_svg`, `view_asset`
+  (a picture, a PDF page or a text file that is on the board).
+- **Drawing:** `add_elements` (shapes, lines, arrows, text, notes, pen strokes, function graphs),
+  `update_elements`, `move_elements` and `duplicate_elements` (single elements or whole groups),
+  `reorder_elements` (what is in front), `delete_elements`, `undo` (takes back the agent's own last
+  changes; kept in memory for a day), `add_image` (SVG text, or a PNG, JPEG, WebP, GIF or PDF) and
+  `render_latex` (compiles a TikZ / pgfplots figure on the server and places it on the board; needs
+  [LaTeX figures](#latex-figures-on-the-server)).
+
+The sizes the tools return for text, notes and formulas are the app's own layout, and pictures come
+from the app's own renderer: the server runs both in a separate drawing process
+(`server/render/`, with [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas) and bundled Inter,
+Gelasio and Roboto Mono fonts in place of each device's system fonts, so sizes are close to, not
+identical with, what a given device shows). Without that library the server still runs; boards are
+then not drawn and prose is measured by estimate.
+
+The agent works with your own access: boards you can only view, it can only read. Its changes go
+through the board's live room, so they appear at once for everyone who has the board open.
+
+- A **read-only** token can use `list_boards`, `get_board`, `render_board`, `export_svg` and
+  `view_asset`; the other tools answer with an error.
+- Only a **full access** token can use `delete_board` (which also asks for the board's exact name) and
+  `share_board`. Give one only to an agent you trust with that.
+- While you have a token that can change boards, all your boards are [edited live](#live-editing) (so
+  that the agent's changes and yours merge).
+- **What no token can do:** anything with organizations beyond listing yours and adding a board to
+  one, use shared API keys, change your profile, settings or password, or see, make or delete
   tokens. It never sees your Claude API key.
 - Tokens do not expire. Up to 20 per account. Each shows when it was last used. Revoking a token cuts
   it off at once, also from boards it has open; changing your password, being banned, or an admin
@@ -754,7 +774,9 @@ unknown or malformed data is dropped rather than trusted.
   `protocol-*.ts` are the contracts shared with the browser; `liveops.ts` applies live operations, in
   the server's rooms and in the browser alike. `access.ts` decides who may open a board and with which
   key; `sharing.ts`, `orgs.ts`, `live.ts`, `aipool.ts` (shared keys and the AI proxy), `latex.ts`,
-  `tokens.ts`, `mcp*.ts` and `admin.ts` are the features
+  `tokens.ts`, `mcp*.ts` and `admin.ts` are the features; `render/` is the drawing process of the MCP
+  tools, which runs the browser's own layout and renderer from `src/` (so the modules it loads must
+  stay free of syntax Node cannot strip, such as constructor parameter properties)
 - `tests/` unit tests (Vitest, Node environment)
 - `e2e/` end-to-end suites (`run.mjs` runs all: the local app there, `accounts.mjs`, `collab.mjs`; shared helpers in `harness.mjs`)
 

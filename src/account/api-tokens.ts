@@ -12,7 +12,7 @@ export interface TokensClient {
   remove(tokenId: string): Promise<void>;
 }
 
-const SCOPES: readonly TokenScope[] = ['read', 'write'];
+const SCOPES: readonly TokenScope[] = ['read', 'write', 'full'];
 
 export function toToken(v: unknown): AccessToken | null {
   if (!isRec(v)) return null;

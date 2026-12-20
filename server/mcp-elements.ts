@@ -135,8 +135,8 @@ export function defaultStyle(): Style {
   };
 }
 
-export type Kind = 'rect' | 'ellipse' | 'diamond' | 'note' | 'text' | 'line' | 'arrow' | 'path' | 'highlighter';
-export const KINDS: readonly Kind[] = ['rect', 'ellipse', 'diamond', 'note', 'text', 'line', 'arrow', 'path', 'highlighter'];
+export type Kind = 'rect' | 'ellipse' | 'diamond' | 'note' | 'text' | 'line' | 'arrow' | 'path' | 'highlighter' | 'graph';
+export const KINDS: readonly Kind[] = ['rect', 'ellipse', 'diamond', 'note', 'text', 'line', 'arrow', 'path', 'highlighter', 'graph'];
 
 /** core/elements.ts styleForTool(defaultPrefs(), 1, tool). */
 export function styleFor(kind: Kind | 'image'): Style {
@@ -144,6 +144,7 @@ export function styleFor(kind: Kind | 'image'): Style {
   switch (kind) {
     case 'path':
     case 'text':
+    case 'graph':
       return { ...base, fill: 'transparent' };
     case 'highlighter':
       return { ...base, fill: 'transparent', stroke: HIGHLIGHTER_DEFAULT_COLOR, strokeWidth: base.strokeWidth * 5 };
@@ -333,6 +334,21 @@ export function labelInset(type: unknown, w: number, h: number, style: Pick<Styl
   return r > 0 ? DIAGONAL_INSET * r : 0;
 }
 
+/**
+ * How a build or an update measures text and makes graph content. The defaults
+ * (ESTIMATE) need nothing but this file: text by the estimate above, and no
+ * graphs. mcp-prepare.ts supplies the real ones, measured and checked by the
+ * drawing process (the client's own layout and graph model).
+ */
+export interface BuildHooks {
+  /** core/elements.ts relayout(). */
+  readonly relayout: (el: Record<string, unknown>) => Record<string, unknown>;
+  /** The content fields of a graph (title, curves, params, window, ...) for a spec, over `base` when one is being changed. Throws SpecError. */
+  readonly graph: (base: El | null, spec: Record<string, unknown>, what: string) => Record<string, unknown>;
+  /** Does the element's label fit inside it? undefined when not known. */
+  readonly fits: (el: El) => boolean | undefined;
+}
+
 /** core/elements.ts relayout(): text gets its layout size, a note grows to fit its label. Rotation-free elements only move nothing. */
 export function relayout(el: Record<string, unknown>): Record<string, unknown> {
   const style = el['style'] as Style;
@@ -358,7 +374,15 @@ export function relayout(el: Record<string, unknown>): Record<string, unknown> {
   return el;
 }
 
-function resizeKeepingTopLeft(el: Record<string, unknown>, w: number, h: number): Record<string, unknown> {
+export const ESTIMATE: BuildHooks = {
+  relayout,
+  graph: () => {
+    throw new SpecError('Graphs cannot be made right now: the server\u2019s drawing service is not available.');
+  },
+  fits: () => undefined,
+};
+
+export function resizeKeepingTopLeft(el: Record<string, unknown>, w: number, h: number): Record<string, unknown> {
   if (w === el['w'] && h === el['h']) return el;
   const rotation = (el['rotation'] as number) || 0;
   if (!rotation) return { ...el, w, h };
@@ -371,7 +395,7 @@ function resizeKeepingTopLeft(el: Record<string, unknown>, w: number, h: number)
   return { ...el, w, h, x: c.x - w / 2, y: c.y - h / 2 };
 }
 
-function rotate(p: Point, c: Point, angle: number): Point {
+export function rotate(p: Point, c: Point, angle: number): Point {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
   const dx = p.x - c.x;
@@ -399,13 +423,18 @@ function packPoints(world: readonly Point[]): { box: Box; points: number[] } {
   return { box, points };
 }
 
-export function shapeElement(type: 'rect' | 'ellipse' | 'diamond' | 'note', box: Box, style: Style, text: string): El {
+export function shapeElement(type: 'rect' | 'ellipse' | 'diamond' | 'note', box: Box, style: Style, text: string, hooks: BuildHooks = ESTIMATE): El {
   const el = { id: newElementId(), type, x: box.x, y: box.y, w: Math.max(0, box.w), h: Math.max(0, box.h), rotation: 0, style, text };
-  return relayout(el);
+  return hooks.relayout(el);
 }
 
-export function textElement(pos: Point, text: string, style: Style): El {
-  return relayout({ id: newElementId(), type: 'text', x: pos.x, y: pos.y, w: 0, h: 0, rotation: 0, style, text });
+export function textElement(pos: Point, text: string, style: Style, hooks: BuildHooks = ESTIMATE): El {
+  return hooks.relayout({ id: newElementId(), type: 'text', x: pos.x, y: pos.y, w: 0, h: 0, rotation: 0, style, text });
+}
+
+/** core/elements.ts createGraph: `content` is the graph's own fields (hooks.graph). */
+export function graphElement(box: Box, content: Record<string, unknown>, style: Style): El {
+  return { ...content, id: newElementId(), type: 'graph', x: box.x, y: box.y, w: Math.max(0, box.w), h: Math.max(0, box.h), rotation: 0, style };
 }
 
 export function pathElement(world: readonly Point[], style: Style, highlighter: boolean): El {
@@ -528,17 +557,46 @@ export const roundBox = (b: Box): { x: number; y: number; width: number; height:
 
 const TEXT_SHOWN = 500;
 
+/** What the drawing process found out about an element (render/protocol.ts Inspected). */
+export interface Measured {
+  readonly w?: number;
+  readonly h?: number;
+  readonly fits?: boolean;
+  readonly equations?: readonly string[];
+  readonly problems?: readonly string[];
+}
+
+export interface DescribeOptions {
+  readonly withPoints?: boolean;
+  /** The whole text, however long. */
+  readonly fullText?: boolean;
+  /** The element's place in the drawing order (0 = bottom). */
+  readonly z?: number;
+  readonly measured?: Measured;
+}
+
+/** Degrees clockwise, as tools give and read a rotation. */
+export const toDegrees = (rad: number): number => r2((rad * 180) / Math.PI);
+
 /** One element as get_board lists it. */
-export function describe(el: El, withPoints: boolean): Record<string, unknown> {
+export function describe(el: El, options: DescribeOptions | boolean = {}): Record<string, unknown> {
+  const opts: DescribeOptions = typeof options === 'boolean' ? { withPoints: options } : options;
+  const withPoints = opts.withPoints === true;
+  const measured = opts.measured;
   const type = String(el['type']);
   const style = styleOf(el);
-  const out: Record<string, unknown> = { id: el['id'], type, ...roundBox({ x: num(el, 'x'), y: num(el, 'y'), w: num(el, 'w'), h: num(el, 'h') }) };
+  // Text and notes: the size the app gives them now (a stored size may come from another machine's fonts, or from an estimate).
+  const sized = measured?.w !== undefined && measured.h !== undefined ? resizeKeepingTopLeft({ ...el }, measured.w, measured.h) : el;
+  const out: Record<string, unknown> = { id: el['id'], type, ...roundBox({ x: num(sized, 'x'), y: num(sized, 'y'), w: num(sized, 'w'), h: num(sized, 'h') }) };
+  if (opts.z !== undefined) out['z'] = opts.z;
   const rot = num(el, 'rotation');
-  if (rot) out['rotationDeg'] = r2((rot * 180) / Math.PI);
+  if (rot) out['rotation'] = toDegrees(rot);
   if (typeof el['text'] === 'string' && el['text'] !== '') {
     const text = el['text'];
-    out['text'] = text.length > TEXT_SHOWN ? `${text.slice(0, TEXT_SHOWN)}…` : text;
-    if (text.length > TEXT_SHOWN) out['textLength'] = text.length;
+    const cut = opts.fullText !== true && text.length > TEXT_SHOWN;
+    out['text'] = cut ? `${text.slice(0, TEXT_SHOWN)}…` : text;
+    if (cut) out['textLength'] = text.length;
+    if (measured?.fits === false) out['textFits'] = false;
   }
   out['stroke'] = style.stroke;
   if (style.fill !== 'transparent' || type === 'rect' || type === 'ellipse' || type === 'diamond' || type === 'note') out['fill'] = style.fill;
@@ -572,10 +630,20 @@ export function describe(el: El, withPoints: boolean): Record<string, unknown> {
     if (typeof el['page'] === 'number') out['page'] = el['page'];
   }
   if (type === 'file') {
+    out['assetId'] = el['assetId'];
     out['name'] = el['name'];
     out['mime'] = el['mime'];
+    if (isFiniteNumber(el['size'])) out['size'] = el['size'];
   }
-  if (type === 'graph' && typeof el['title'] === 'string' && el['title'] !== '') out['title'] = el['title'];
+  if (type === 'graph') {
+    for (const key of ['title', 'xLabel', 'yLabel']) if (typeof el[key] === 'string' && el[key] !== '') out[key] = el[key];
+    if (measured?.equations) out['equations'] = measured.equations;
+    else if (Array.isArray(el['curves'])) out['curveCount'] = el['curves'].length;
+    if (measured?.problems) out['equationProblems'] = measured.problems;
+    if (Array.isArray(el['params']) && el['params'].length > 0) out['sliders'] = el['params'];
+    if (Array.isArray(el['points']) && el['points'].length > 0) out['points'] = el['points'];
+    if (isRecord(el['window'])) out['window'] = el['window'];
+  }
   if (typeof el['group'] === 'string') out['group'] = el['group'];
   if (el['locked'] === true) out['locked'] = true;
   return out;
@@ -690,10 +758,37 @@ export function styleChanges(raw: Record<string, unknown>, what: string): Partia
 const GROUP_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const REF_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
+/** The fields of a graph a tool may give (the drawing process reads them: render/worker.ts graphContent). */
+export const GRAPH_KEYS = ['title', 'xLabel', 'yLabel', 'equations', 'points', 'sliders', 'window', 'yawDeg', 'pitchDeg'] as const;
+/** A new graph's size when none is given. */
+export const GRAPH_SIZE = { w: 420, h: 320 } as const;
+
 const SPEC_KEYS = new Set([
-  'type', 'id', 'x', 'y', 'width', 'height', 'text', 'points', 'bend', 'through', 'connect', 'group', 'highlighter',
+  'type', 'id', 'x', 'y', 'width', 'height', 'text', 'points', 'bend', 'through', 'connect', 'group', 'highlighter', 'rotation',
+  ...GRAPH_KEYS,
   ...STYLE_KEYS,
 ]);
+
+/** A rotation in degrees (clockwise on screen) as radians. */
+function rotationOf(value: unknown, what: string): number {
+  if (!isFiniteNumber(value) || Math.abs(value) > 36_000) throw new SpecError(`${what} must be a number of degrees (clockwise).`);
+  return (value * Math.PI) / 180;
+}
+
+/** The graph fields `raw` names. */
+function graphSpec(raw: Record<string, unknown>): Record<string, unknown> {
+  const spec: Record<string, unknown> = {};
+  for (const key of GRAPH_KEYS) if (raw[key] !== undefined) spec[key] = raw[key];
+  return spec;
+}
+
+/** World points turned by `angle` about the middle of their bounding box. */
+function turned(world: readonly Point[], angle: number): Point[] {
+  if (!angle || world.length === 0) return [...world];
+  const { box } = packPoints(world);
+  const c = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+  return world.map((p) => rotate(p, c, angle));
+}
 
 /** What add_elements reports for each element it made. */
 export interface Created {
@@ -704,6 +799,8 @@ export interface Created {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  /** Only when the label is known not to fit inside its shape. */
+  readonly textFits?: false;
 }
 
 /**
@@ -711,7 +808,7 @@ export interface Created {
  * `connect` to earlier ones by their `id` reference, or to elements already on
  * the board by their real id). Throws SpecError naming the first bad spec.
  */
-export function buildElements(specs: readonly unknown[], board: ReadonlyMap<string, El>): { elements: El[]; created: Created[] } {
+export function buildElements(specs: readonly unknown[], board: ReadonlyMap<string, El>, hooks: BuildHooks = ESTIMATE): { elements: El[]; created: Created[] } {
   const refs = new Map<string, El>();
   const groups = new Map<string, string>();
   const boardGroups = new Set<string>();
@@ -730,7 +827,7 @@ export function buildElements(specs: readonly unknown[], board: ReadonlyMap<stri
     }
     if (typeof ref === 'string' && refs.has(ref)) throw new SpecError(`${what}.id "${ref}" is used twice in this call.`);
     const allowed = (keys: readonly string[]): void => {
-      const extra = ['text', 'points', 'bend', 'through', 'connect', 'highlighter', 'width', 'height', 'x', 'y'].filter(
+      const extra = ['text', 'points', 'bend', 'through', 'connect', 'highlighter', 'width', 'height', 'x', 'y', ...GRAPH_KEYS].filter(
         (k) => raw[k] !== undefined && !keys.includes(k),
       );
       if (extra.length > 0) throw new SpecError(`${what}: a ${kind} does not take ${extra.join(', ')}.`);
@@ -752,14 +849,23 @@ export function buildElements(specs: readonly unknown[], board: ReadonlyMap<stri
         }
         const w = raw['width'] === undefined ? fallback! : size(raw['width'], `${what}.width`);
         const h = raw['height'] === undefined ? fallback! : size(raw['height'], `${what}.height`);
-        el = shapeElement(kind, { x, y, w, h }, style, raw['text'] === undefined ? '' : text(raw['text'], `${what}.text`));
+        el = shapeElement(kind, { x, y, w, h }, style, raw['text'] === undefined ? '' : text(raw['text'], `${what}.text`), hooks);
+        break;
+      }
+      case 'graph': {
+        allowed(['x', 'y', 'width', 'height', ...GRAPH_KEYS]);
+        const x = coordinate(raw['x'], `${what}.x`);
+        const y = coordinate(raw['y'], `${what}.y`);
+        const w = raw['width'] === undefined ? GRAPH_SIZE.w : positive(raw['width'], `${what}.width`);
+        const h = raw['height'] === undefined ? GRAPH_SIZE.h : positive(raw['height'], `${what}.height`);
+        el = graphElement({ x, y, w, h }, hooks.graph(null, graphSpec(raw), what), style);
         break;
       }
       case 'text': {
         allowed(['x', 'y', 'text']);
         const value = text(raw['text'], `${what}.text`);
         if (value.trim() === '') throw new SpecError(`${what}.text must not be empty.`);
-        el = textElement({ x: coordinate(raw['x'], `${what}.x`), y: coordinate(raw['y'], `${what}.y`) }, value, style);
+        el = textElement({ x: coordinate(raw['x'], `${what}.x`), y: coordinate(raw['y'], `${what}.y`) }, value, style, hooks);
         break;
       }
       case 'path':
@@ -775,10 +881,13 @@ export function buildElements(specs: readonly unknown[], board: ReadonlyMap<stri
       case 'line':
       case 'arrow': {
         allowed(['points', 'bend', 'through', 'connect']);
-        el = lineElement(linePoints(raw, what, style, refs, board), style);
+        // A line carries no rotation of its own (core/types.ts): its points are turned.
+        const angle = raw['rotation'] === undefined ? 0 : rotationOf(raw['rotation'], `${what}.rotation`);
+        el = lineElement(turned(linePoints(raw, what, style, refs, board), angle), style);
         break;
       }
     }
+    if (raw['rotation'] !== undefined && el['type'] !== 'line') el = { ...el, rotation: rotationOf(raw['rotation'], `${what}.rotation`) };
     const group = raw['group'];
     if (group !== undefined) {
       if (typeof group !== 'string' || !GROUP_RE.test(group)) throw new SpecError(`${what}.group must be a short name (letters, digits, _ and -).`);
@@ -793,6 +902,7 @@ export function buildElements(specs: readonly unknown[], board: ReadonlyMap<stri
       ...(typeof ref === 'string' ? { ref } : {}),
       type: el['type'] as string,
       ...roundBox({ x: num(el, 'x'), y: num(el, 'y'), w: num(el, 'w'), h: num(el, 'h') }),
+      ...(hooks.fits(el) === false ? { textFits: false } : {}),
     });
   });
   return { elements, created };
@@ -884,7 +994,7 @@ export function edgePoint(el: El, toward: Point, gap: number): Point {
 
 // ---------------------------------------------------------------- updates
 
-const UPDATE_KEYS = new Set(['id', 'x', 'y', 'width', 'height', 'text', 'points', 'group', 'locked', ...STYLE_KEYS]);
+const UPDATE_KEYS = new Set(['id', 'x', 'y', 'width', 'height', 'text', 'points', 'group', 'locked', 'rotation', ...GRAPH_KEYS, ...STYLE_KEYS]);
 
 /** One 'set': only the named fields, plus what the live rules require alongside (protocol-live.ts 'set'). */
 export interface Planned {
@@ -900,13 +1010,16 @@ export interface Planned {
  * of x, y, w, h, rotation, points sends all of those the element has; one that
  * changes text sends w and h too.
  */
-export function planUpdate(el: El, raw: Record<string, unknown>, what: string): Planned {
+export function planUpdate(el: El, raw: Record<string, unknown>, what: string, hooks: BuildHooks = ESTIMATE): Planned {
   const unknown = Object.keys(raw).filter((k) => !UPDATE_KEYS.has(k));
   if (unknown.length > 0) throw new SpecError(`${what} has fields this tool does not know: ${unknown.join(', ')}.`);
   const type = String(el['type']);
   const id = el['id'] as string;
   const hasText = typeof el['text'] === 'string';
   const hasPoints = type === 'line' || type === 'path';
+  const isGraph = type === 'graph';
+  const graphKeys = GRAPH_KEYS.filter((k) => raw[k] !== undefined && !(k === 'points' && !isGraph));
+  if (!isGraph && graphKeys.length > 0) throw new SpecError(`${what}: a ${type} does not take ${graphKeys.join(', ')} (only a graph does).`);
   const props: Record<string, unknown> = {};
   const unset: string[] = [];
   let next: Record<string, unknown> = { ...el };
@@ -927,7 +1040,12 @@ export function planUpdate(el: El, raw: Record<string, unknown>, what: string): 
   if (moves && type === 'text' && (raw['width'] !== undefined || raw['height'] !== undefined)) {
     throw new SpecError(`${what}: the size of text follows from its text and fontSize; change those instead.`);
   }
-  if (raw['points'] !== undefined) {
+  if (isGraph && graphKeys.length > 0) {
+    const content = hooks.graph(el, graphSpec(raw), what);
+    Object.assign(props, content);
+    next = { ...next, ...content };
+  }
+  if (raw['points'] !== undefined && !isGraph) {
     if (!hasPoints) throw new SpecError(`${what}: a ${type} has no points.`);
     if (moves) throw new SpecError(`${what}: give either points or x / y / width / height, not both.`);
     const pts = type === 'line' ? pointList(raw['points'], `${what}.points`, 2, 3) : pointList(raw['points'], `${what}.points`, 1, MAX_PATH_POINTS);
@@ -946,8 +1064,19 @@ export function planUpdate(el: El, raw: Record<string, unknown>, what: string): 
       next['points'] = pts.map((v, i) => (i % 2 === 0 ? (ow > 0 ? (v * w) / ow : v) : oh > 0 ? (v * h) / oh : v));
     }
   }
-  const relaid = hasText ? relayout(next) : next;
-  const geometryChanged = moves || raw['points'] !== undefined || relaid['w'] !== el['w'] || relaid['h'] !== el['h'] || relaid['x'] !== el['x'] || relaid['y'] !== el['y'];
+  let turns = false;
+  if (raw['rotation'] !== undefined) {
+    const angle = rotationOf(raw['rotation'], `${what}.rotation`);
+    turns = true;
+    if (type === 'line') {
+      // A line carries no rotation of its own: its points are turned by this much.
+      const { box, points } = packPoints(turned(worldPoints(next), angle));
+      next = { ...next, ...box, rotation: 0, points };
+    } else next = { ...next, rotation: angle };
+  }
+  const relaid = hasText ? hooks.relayout(next) : next;
+  const geometryChanged =
+    moves || turns || (raw['points'] !== undefined && !isGraph) || relaid['w'] !== el['w'] || relaid['h'] !== el['h'] || relaid['x'] !== el['x'] || relaid['y'] !== el['y'];
   next = relaid;
   if (geometryChanged) {
     for (const key of ['x', 'y', 'w', 'h', 'rotation', ...(hasPoints ? ['points'] : [])]) props[key] = next[key];
@@ -979,4 +1108,33 @@ export function planUpdate(el: El, raw: Record<string, unknown>, what: string): 
   }
   if (Object.keys(props).length === 0 && unset.length === 0) throw new SpecError(`${what} names nothing to change.`);
   return { id, props, unset, after: next };
+}
+
+// ---------------------------------------------------------------- moving and copying
+
+/** The 'set' that moves an element by (dx, dy): all the geometry it has, as the live rules ask. */
+export function planMove(el: El, dx: number, dy: number): Planned {
+  const next: Record<string, unknown> = { ...el, x: num(el, 'x') + dx, y: num(el, 'y') + dy };
+  const props: Record<string, unknown> = { x: next['x'], y: next['y'], w: num(el, 'w'), h: num(el, 'h'), rotation: num(el, 'rotation') };
+  if (el['type'] === 'line' || el['type'] === 'path') props['points'] = pointsOf(el);
+  return { id: el['id'] as string, props, unset: [], after: next };
+}
+
+/**
+ * Copies of `els` (in their order) moved by (dx, dy): new ids, and elements
+ * that shared a group share a new one. Copies are never locked
+ * (core/elements.ts cloneElements).
+ */
+export function copyElements(els: readonly El[], dx: number, dy: number): El[] {
+  const groups = new Map<string, string>();
+  return els.map((el) => {
+    const { locked: _locked, ...rest } = el as Record<string, unknown>;
+    const copy: Record<string, unknown> = { ...rest, id: newElementId(), x: num(el, 'x') + dx, y: num(el, 'y') + dy };
+    if (typeof el['group'] === 'string') {
+      let id = groups.get(el['group']);
+      if (id === undefined) groups.set(el['group'], (id = newElementId()));
+      copy['group'] = id;
+    }
+    return copy;
+  });
 }

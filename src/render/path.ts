@@ -33,10 +33,14 @@ export class PathBuilder {
    * half-width that will be outlined with `fillStrokeOutline` (curves are then
    * refined where the stroke EDGES are near the view, see clip.flattenQuad).
    */
-  constructor(
-    readonly view: Box,
-    readonly reach = 0,
-  ) {}
+  // Fields assigned by hand (no parameter properties): the server loads this file with Node's type stripping.
+  readonly view: Box;
+  readonly reach: number;
+
+  constructor(view: Box, reach = 0) {
+    this.view = view;
+    this.reach = reach;
+  }
 
   moveTo(x: number, y: number): this {
     this.cur = { pts: [x, y], lens: [], closed: false };

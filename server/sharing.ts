@@ -147,13 +147,14 @@ function owner(ctx: Ctx, access: BoardAccess): PublicUser {
 // ---- GET boards/:id/sharing
 
 function getSharing(ctx: Ctx, r: RouteRequest, boardId: string): void {
-  const auth = requireUser(ctx, r);
+  sendJson(r.res, 200, sharingOf(ctx, requireUser(ctx, r), boardId));
+}
+
+/** Who has the board (managers; others only `you`). Also used by the MCP tool share_board. */
+export function sharingOf(ctx: Ctx, auth: UserPrincipal, boardId: string): BoardSharing {
   const access = requireBoard(ctx, auth, boardId, 'view');
   const base = { you: access.role, owner: owner(ctx, access), outsideSharing: outsideSharing(ctx, access.orgId) };
-  if (!access.manage) {
-    const reply: BoardSharing = { ...base, members: [], links: [], overrides: [] };
-    return sendJson(r.res, 200, reply);
-  }
+  if (!access.manage) return { ...base, members: [], links: [], overrides: [] };
   const members = (ctx.db.prepare(`${MEMBER_SELECT} WHERE m.board_id = ? ORDER BY m.added_at, m.user_id`).all(boardId) as unknown as MemberRow[]).map(
     toMember,
   );
@@ -181,24 +182,40 @@ function getSharing(ctx: Ctx, r: RouteRequest, boardId: string): void {
         )
           .filter((row) => ACCESS_VALUES.has(row.access))
           .map((row) => ({ user: publicUser(row), access: row.access as MemberAccess }));
-  const reply: BoardSharing = { ...base, members, links, overrides };
-  sendJson(r.res, 200, reply);
+  return { ...base, members, links, overrides };
 }
 
 // ---- members
 
 async function invite(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void> {
   const auth = requireUser(ctx, r);
-  const first = requireBoard(ctx, auth, boardId, 'manage');
+  requireBoard(ctx, auth, boardId, 'manage');
+  const address = clientAddress(r.req);
+  inviteAllowed(ctx, auth, address);
+  const body = await readJson(r.req, BODY_BYTES);
+  sendJson(r.res, 200, await inviteMember(ctx, auth, boardId, body['username'], body['role'], null));
+}
+
+/** Invitations are rate limited per manager and per address: like username lookups, they tell whether a name exists. */
+function inviteAllowed(ctx: Ctx, auth: UserPrincipal, address: string): void {
   const wait =
-    ctx.limiter.take(`invite ${rateLimitKey(clientAddress(r.req))}`, INVITES_PER_ADDRESS, INVITE_WINDOW_MS) ||
+    ctx.limiter.take(`invite ${rateLimitKey(address)}`, INVITES_PER_ADDRESS, INVITE_WINDOW_MS) ||
     ctx.limiter.take(`invite user ${auth.userId}`, INVITES_PER_USER, INVITE_WINDOW_MS);
   if (wait > 0) {
     throw new HttpError(429, 'rate_limited', 'Too many invitations. Try again in a moment.', { retryAfterS: Math.ceil(wait / 1000) });
   }
-  const body = await readJson(r.req, BODY_BYTES);
-  const role = readRole(body['role']);
-  const name = typeof body['username'] === 'string' ? body['username'].trim().toLowerCase() : '';
+}
+
+/**
+ * Makes `username` a member with `role`. `address` not null: the rate limits
+ * are taken here (the MCP tool share_board; the route takes them before it
+ * reads its body).
+ */
+export async function inviteMember(ctx: Ctx, auth: UserPrincipal, boardId: string, username: unknown, roleValue: unknown, address: string | null): Promise<BoardMember> {
+  const first = requireBoard(ctx, auth, boardId, 'manage');
+  if (address !== null) inviteAllowed(ctx, auth, address);
+  const role = readRole(roleValue);
+  const name = typeof username === 'string' ? username.trim().toLowerCase() : '';
   if (!USERNAME_PATTERN.test(name)) throw userNotFound();
   stillValid(ctx, auth);
 
@@ -226,7 +243,7 @@ async function invite(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void>
     return added;
   });
   ctx.live.revalidate({ boardId });
-  sendJson(r.res, 200, member);
+  return member;
 }
 
 async function changeRole(ctx: Ctx, r: RouteRequest, boardId: string, userId: string): Promise<void> {
@@ -234,7 +251,13 @@ async function changeRole(ctx: Ctx, r: RouteRequest, boardId: string, userId: st
   requireBoard(ctx, auth, boardId, 'manage');
   if (!memberOf(ctx, boardId, userId)) throw notFound();
   const body = await readJson(r.req, BODY_BYTES);
-  const role = readRole(body['role']);
+  sendJson(r.res, 200, setMemberRole(ctx, auth, boardId, userId, body['role']));
+}
+
+export function setMemberRole(ctx: Ctx, auth: UserPrincipal, boardId: string, userId: string, roleValue: unknown): BoardMember {
+  requireBoard(ctx, auth, boardId, 'manage');
+  if (!memberOf(ctx, boardId, userId)) throw notFound();
+  const role = readRole(roleValue);
   const member = ctx.db.transaction((): BoardMember => {
     recheck(ctx, auth, boardId, 'manage');
     if (!memberOf(ctx, boardId, userId)) throw notFound();
@@ -243,12 +266,16 @@ async function changeRole(ctx: Ctx, r: RouteRequest, boardId: string, userId: st
     return memberOf(ctx, boardId, userId)!;
   });
   ctx.live.revalidate({ boardId });
-  sendJson(r.res, 200, member);
+  return member;
 }
 
 /** Kick (a manager) or leave (the member themselves). */
 function removeMember(ctx: Ctx, r: RouteRequest, boardId: string, userId: string): void {
-  const auth = requireUser(ctx, r);
+  dropMember(ctx, requireUser(ctx, r), boardId, userId);
+  sendEmpty(r.res);
+}
+
+export function dropMember(ctx: Ctx, auth: UserPrincipal, boardId: string, userId: string): void {
   ctx.db.transaction(() => {
     const access = recheck(ctx, auth, boardId, 'view');
     if (userId !== auth.userId) checkNeed(access, 'manage');
@@ -256,16 +283,20 @@ function removeMember(ctx: Ctx, r: RouteRequest, boardId: string, userId: string
     if (Number(gone.changes) === 0) throw notFound();
   });
   ctx.live.revalidate({ boardId });
-  sendEmpty(r.res);
 }
 
 // ---- links
 
 async function addLink(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void> {
   const auth = requireUser(ctx, r);
-  const first = requireBoard(ctx, auth, boardId, 'manage');
+  requireBoard(ctx, auth, boardId, 'manage');
   const body = await readJson(r.req, BODY_BYTES);
-  const role = readRole(body['role']);
+  sendJson(r.res, 201, await newLink(ctx, auth, boardId, body['role']));
+}
+
+export async function newLink(ctx: Ctx, auth: UserPrincipal, boardId: string, roleValue: unknown): Promise<BoardLink> {
+  const first = requireBoard(ctx, auth, boardId, 'manage');
+  const role = readRole(roleValue);
   stillValid(ctx, auth);
   const allowed = (access: BoardAccess): void => {
     if (!outsideSharing(ctx, access.orgId)) throw outsideForbidden();
@@ -281,7 +312,7 @@ async function addLink(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void
     return { id: made.id, role, token: made.token, createdAt: made.createdAt };
   });
   ctx.live.revalidate({ boardId });
-  sendJson(r.res, 201, link);
+  return link;
 }
 
 /**
@@ -290,8 +321,11 @@ async function addLink(ctx: Ctx, r: RouteRequest, boardId: string): Promise<void
  * putMember records the raising link), is removed.
  */
 function removeLink(ctx: Ctx, r: RouteRequest, boardId: string, linkId: string): void {
-  const auth = requireUser(ctx, r);
-  const keep = r.query.get('members') === 'keep';
+  dropLink(ctx, requireUser(ctx, r), boardId, linkId, r.query.get('members') === 'keep');
+  sendEmpty(r.res);
+}
+
+export function dropLink(ctx: Ctx, auth: UserPrincipal, boardId: string, linkId: string, keep: boolean): void {
   ctx.db.transaction(() => {
     recheck(ctx, auth, boardId, 'manage');
     const gone = ctx.db.prepare('DELETE FROM board_links WHERE id = ? AND board_id = ?').run(linkId, boardId);
@@ -300,7 +334,6 @@ function removeLink(ctx: Ctx, r: RouteRequest, boardId: string, linkId: string):
     ctx.db.prepare('DELETE FROM board_members WHERE board_id = ? AND via_link = ?').run(boardId, linkId);
   });
   ctx.live.revalidate({ boardId });
-  sendEmpty(r.res);
 }
 
 // ---- PUT boards/:id/access/:userId

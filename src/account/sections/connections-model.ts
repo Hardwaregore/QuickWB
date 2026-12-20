@@ -6,7 +6,7 @@
  *
  * Contract: server/protocol-mcp.ts. Tested in tests/connectionsui.test.ts.
  */
-import { MAX_TOKENS_PER_USER, MCP_READ_TOOLS, MCP_TOKEN_PLACEHOLDER, MCP_TOOLS, TOKEN_NAME_MAX, type AccessToken, type TokenScope } from '../../../server/protocol-mcp';
+import { MAX_TOKENS_PER_USER, MCP_FULL_TOOLS, MCP_READ_TOOLS, MCP_TOKEN_PLACEHOLDER, MCP_TOOLS, TOKEN_NAME_MAX, type AccessToken, type TokenScope } from '../../../server/protocol-mcp';
 import { calendarDays, formatDay } from '../page/format';
 
 /** What the snippets say where the secret goes when it is not known (after it was shown once): the server's own how-to uses the same. */
@@ -63,13 +63,16 @@ export function mcpJson(url: string): string {
 
 /** What a scope is called on the page. */
 export function scopeLabel(scope: TokenScope): string {
-  return scope === 'write' ? 'Read and write' : 'Read only';
+  return scope === 'full' ? 'Full access' : scope === 'write' ? 'Read and write' : 'Read only';
 }
 
 /** One sentence on what a scope allows: the hint under the choice. */
 export function scopeHint(scope: TokenScope): string {
+  if (scope === 'full') {
+    return 'Everything read and write allows, and the agent can also delete whole boards for good and share them: invite people and make share links. Only for an agent you trust with that.';
+  }
   return scope === 'write'
-    ? 'The agent can read your boards, make new ones and change what is on them. It cannot delete whole boards.'
+    ? 'The agent can read your boards, make new ones and change what is on them. It cannot delete whole boards or share them.'
     : 'The agent can look at your boards but cannot change anything.';
 }
 
@@ -185,17 +188,29 @@ export interface ToolText {
   readonly text: string;
   /** True for the tools a read-only token cannot use (not in MCP_READ_TOOLS): they change something. */
   readonly changes: boolean;
+  /** True for the tools only a full-access token can use (MCP_FULL_TOOLS): deleting a board, sharing it. */
+  readonly full: boolean;
 }
 
 const TOOL_TEXT: Readonly<Record<string, string>> = {
-  list_boards: 'See the list of your boards',
+  list_boards: 'See the list of your boards and organizations',
   get_board: 'Read what is on a board',
-  export_svg: 'Save a picture of a board',
-  create_board: 'Make new boards',
-  add_elements: 'Draw shapes, arrows, text, notes and pictures',
-  update_elements: 'Move, resize, restyle or rewrite what is on a board',
+  render_board: 'Look at a board as a picture',
+  export_svg: 'Save a board as an SVG drawing',
+  view_asset: 'Open the pictures, PDFs and text files on a board',
+  create_board: 'Make new boards, also in your organizations',
+  rename_board: 'Rename boards',
+  add_elements: 'Draw shapes, arrows, text, notes and graphs',
+  update_elements: 'Resize, rotate, restyle or rewrite what is on a board',
+  move_elements: 'Move things, alone or as a group',
+  duplicate_elements: 'Copy things on a board',
+  reorder_elements: 'Change what is in front',
   delete_elements: 'Remove things from a board',
+  undo: 'Take back its own changes',
+  add_image: 'Put pictures and PDFs on a board',
   render_latex: 'Place figures written in LaTeX (TikZ, pgfplots) on a board',
+  delete_board: 'Delete whole boards, for good',
+  share_board: 'Share boards: invite people, make and remove share links',
 };
 /** "export_svg" -> "Export svg": for a tool this page has no words for yet. */
 function plainName(name: string): string {
@@ -205,14 +220,15 @@ function plainName(name: string): string {
 
 /**
  * What an agent can do, one line per tool of MCP_TOOLS: what reads first,
- * then what changes, each in the server's order. A tool without words here
+ * then what changes, then what only a full-access token can do, each in the
+ * server's order. A tool without words here
  * is still listed by its name; one the server does not list as reading only
  * counts as one that changes something.
  */
 export function toolTexts(tools: readonly string[] = MCP_TOOLS): ToolText[] {
   const all = tools.map((name) => {
     // Whether a read-only token may use it is the server's list (protocol-mcp.ts), not this page's.
-    return { name, text: TOOL_TEXT[name] ?? plainName(name), changes: !MCP_READ_TOOLS.includes(name) };
+    return { name, text: TOOL_TEXT[name] ?? plainName(name), changes: !MCP_READ_TOOLS.includes(name), full: MCP_FULL_TOOLS.includes(name) };
   });
-  return [...all.filter((t) => !t.changes), ...all.filter((t) => t.changes)];
+  return [...all.filter((t) => !t.changes), ...all.filter((t) => t.changes && !t.full), ...all.filter((t) => t.full)];
 }

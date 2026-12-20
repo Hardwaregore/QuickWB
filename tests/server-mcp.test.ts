@@ -11,12 +11,14 @@ import { describe, expect, it } from 'vitest';
 import { findPdflatex } from '../server/context.ts';
 import { configureLatex } from '../server/latex.ts';
 import { LIVE_MCP_PEER_PREFIX } from '../server/protocol-live.ts';
-import { MAX_TOKENS_PER_USER, MCP_PROTOCOL_VERSIONS, MCP_READ_TOOLS, MCP_TOOLS, TOKEN_PREFIX, mcpHowTo } from '../server/protocol-mcp.ts';
+import { MAX_TOKENS_PER_USER, MCP_FULL_TOOLS, MCP_PROTOCOL_VERSIONS, MCP_READ_TOOLS, MCP_TOOLS, TOKEN_PREFIX, mcpHowTo } from '../server/protocol-mcp.ts';
+import { layoutRequest } from '../server/mcp-prepare.ts';
 import { TOOLS } from '../server/mcp-tools.ts';
+import { renderService } from '../server/render/service.ts';
 import { createShape, createText, relayout, styleForTool, defaultPrefs } from '../src/core/elements';
 import { sanitizeElements } from '../src/core/serialize';
 import type { ShapeElement } from '../src/core/types';
-import { accessOf, addMember, Client, code, makeTempDir, onCleanup, PASSWORD, signedIn, start, tokenClient, type Harness, type Reply } from './serverhelpers';
+import { accessOf, addMember, addOrgMember, Client, code, createOrg, makeTempDir, onCleanup, PASSWORD, signedIn, start, tokenClient, type Harness, type Reply } from './serverhelpers';
 
 const MODERN = '2026-07-28';
 const META = {
@@ -117,6 +119,12 @@ function schemaErrors(schema: any, value: unknown, path = '$'): string[] {
   }
   if (Array.isArray(value) && schema.items) value.forEach((v, i) => errors.push(...schemaErrors(schema.items, v, `${path}[${i}]`)));
   return errors;
+}
+
+/** The element with the size the app's own layout gives it (the server's drawing process measures with real fonts). */
+async function sized<T extends { w: number; h: number }>(el: T): Promise<T> {
+  const reply = await renderService.prepare({ layouts: [layoutRequest(el as any)!], graphs: [] });
+  return { ...el, w: reply.layouts[0]!.w, h: reply.layouts[0]!.h };
 }
 
 // ---- setup
@@ -382,7 +390,7 @@ describe('MCP 2026-07-28 (stateless requests)', () => {
       expect(JSON.stringify(tool).length).toBeLessThan(12_000);
     }
     const readOnly = result.tools.filter((t: any) => t.annotations.readOnlyHint).map((t: any) => t.name);
-    expect(readOnly).toEqual(['list_boards', 'get_board', 'export_svg']);
+    expect(readOnly).toEqual(['list_boards', 'get_board', 'render_board', 'export_svg', 'view_asset']);
   });
 });
 
@@ -423,10 +431,10 @@ describe('MCP handshake revisions (2025-11-25 and earlier)', () => {
     expect(oldest.body.result.tools[0].annotations).toBeUndefined();
 
     const withData = await legacy(agent, 'tools/call', { name: 'list_boards', arguments: {} }, '2025-06-18');
-    expect(withData.body.result.structuredContent).toEqual({ boards: [] });
+    expect(withData.body.result.structuredContent).toEqual({ boards: [], organizations: [] });
     const without = await legacy(agent, 'tools/call', { name: 'list_boards', arguments: {} });
     expect(without.body.result.structuredContent).toBeUndefined();
-    expect(JSON.parse(without.body.result.content[0].text.split('\n').slice(1).join('\n'))).toEqual({ boards: [] });
+    expect(JSON.parse(without.body.result.content[0].text.split('\n').slice(1).join('\n'))).toEqual({ boards: [], organizations: [] });
 
     const unsupported = await legacy(agent, 'tools/list', {}, '1999-01-01');
     expect(unsupported.status).toBe(400);
@@ -465,7 +473,7 @@ describe('MCP handshake revisions (2025-11-25 and earlier)', () => {
 describe('MCP tools', () => {
   it('lists and creates boards', async () => {
     const { alice, agent } = await world();
-    expect(await ok(agent, 'list_boards')).toEqual({ boards: [] });
+    expect(await ok(agent, 'list_boards')).toEqual({ boards: [], organizations: [] });
     const made = await ok(agent, 'create_board', { name: '  Plans  ' });
     expect(made).toMatchObject({ name: 'Plans', role: 'owner', canEdit: true, owner: 'alice', organization: null });
     const listed = await ok(agent, 'list_boards');
@@ -514,11 +522,11 @@ describe('MCP tools', () => {
     expect(byRef(0).group).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(byRef(1).style).toEqual({ ...style, stroke: '#e03131', dash: 'dashed' });
     // The note grew as the client's relayout makes it grow; the text measures as the client measures it.
-    const note = relayout({ ...createShape('note', { x: 300, y: 300, w: 200, h: 200 }, styleForTool(style, 1, 'note')), text: byRef(3).text } as ShapeElement);
+    const note = await sized({ ...createShape('note', { x: 300, y: 300, w: 200, h: 200 }, styleForTool(style, 1, 'note')), text: byRef(3).text } as ShapeElement);
     expect(byRef(3)).toEqual({ ...note, id: byRef(3).id });
     expect(byRef(3).h).toBeGreaterThan(200);
     const textStyle = { ...styleForTool(style, 1, 'text'), fontSize: 32, fontFamily: 'serif' as const, textAlign: 'center' as const, stroke: '#2f9e44' };
-    expect(byRef(4)).toEqual({ ...createText({ x: 0, y: 600 }, 'Hello\nworld', textStyle), id: byRef(4).id });
+    expect(byRef(4)).toEqual({ ...(await sized(createText({ x: 0, y: 600 }, 'Hello\nworld', textStyle))), id: byRef(4).id });
     // Lines: tight box, local points, rotation 0, arrows per tool.
     const arrow = byRef(5);
     expect(arrow.style.arrowEnd).toBe('arrow');
@@ -587,7 +595,7 @@ describe('MCP tools', () => {
     expect('group' in after[0]!).toBe(false);
     expect(after[0]!['style']).toMatchObject({ stroke: '#1971c2' });
     const textStyle = { ...styleForTool(defaultPrefs(), 1, 'text'), fontSize: 48 };
-    expect(after[1]).toEqual({ ...createText({ x: 0, y: 100 }, 'Hello there', textStyle), id: text });
+    expect(after[1]).toEqual({ ...(await sized(createText({ x: 0, y: 100 }, 'Hello there', textStyle))), id: text });
     expect(after[2]).toMatchObject({ x: 50, y: 50, w: 30, h: 40, points: [0, 0, 10, 20, 30, 40], rotation: 0 });
     expect(after[3]).toMatchObject({ x: 0, y: 400, w: 20, h: 40, points: [0, 0, 20, 40] });
 
@@ -726,11 +734,24 @@ describe('MCP tools', () => {
       ['update_elements', { board_id: own, elements: [{ id: 'a', x: 1 }] }],
       ['delete_elements', { board_id: own, ids: ['a'] }],
       ['render_latex', { board_id: own, source: 'x', x: 0, y: 0 }],
+      ['rename_board', { board_id: own, name: 'x' }],
+      ['move_elements', { board_id: own, ids: ['a'], dx: 1, dy: 1 }],
+      ['duplicate_elements', { board_id: own, ids: ['a'], dx: 1, dy: 1 }],
+      ['reorder_elements', { board_id: own, ids: ['a'], to: 'front' }],
+      ['undo', { board_id: own }],
+      ['add_image', { board_id: own, svg: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>', x: 0, y: 0 }],
     ];
     for (const [name, args] of writes) expect(await fails(reader, name, args)).toMatch(/can only read/);
+    // Deleting a board and sharing it are closed to read and to write tokens alike.
+    const full: [string, Record<string, unknown>][] = [
+      ['delete_board', { board_id: own, confirm_name: 'Mine' }],
+      ['share_board', { board_id: own, action: 'show' }],
+    ];
+    for (const who of [reader, agent]) for (const [name, args] of full) expect(await fails(who, name, args)).toMatch(/full access/);
+    expect(full.map(([name]) => name)).toEqual(MCP_FULL_TOOLS);
     // Those are exactly the tools outside MCP_READ_TOOLS, the list the account page describes tokens from,
     // and the tools' own annotations agree.
-    expect(writes.map(([name]) => name).sort()).toEqual(MCP_TOOLS.filter((name) => !MCP_READ_TOOLS.includes(name)).sort());
+    expect([...writes, ...full].map(([name]) => name).sort()).toEqual(MCP_TOOLS.filter((name) => !MCP_READ_TOOLS.includes(name)).sort());
     for (const tool of TOOLS) expect([tool.name, tool.annotations.readOnlyHint]).toEqual([tool.name, MCP_READ_TOOLS.includes(tool.name)]);
     expect((await alice.get('/api/boards')).body.boards.map((b: any) => b.name).sort()).toEqual(['Mine', 'Shared']);
   });
@@ -803,6 +824,442 @@ describe.skipIf(PDFLATEX === null)('render_latex with pdflatex', { timeout: 60_0
 
 // ================================================================ tokens
 
+// ================================================================ seeing, measuring, undoing, arranging, managing
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
+const TINY_PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n' +
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R>>endobj\n' +
+    '4 0 obj<</Length 27>>stream\n1 0 0 rg 10 10 100 50 re f\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+  'latin1',
+);
+
+/** A successful call that answers with a picture: [structuredContent, the PNG]. */
+async function picture(client: Client, name: string, args: Record<string, unknown>): Promise<[any, Buffer]> {
+  const result = await call(client, name, args);
+  expect(result.isError, result.content[0].text).toBe(false);
+  expect(schemaErrors(outputSchemas.get(name), result.structuredContent)).toEqual([]);
+  expect(result.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  const png = Buffer.from(result.content[1].data, 'base64');
+  expect([...png.subarray(0, 4)]).toEqual(PNG_MAGIC);
+  // IHDR: the size the result names.
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([result.structuredContent.width, result.structuredContent.height]);
+  return [result.structuredContent, png];
+}
+
+describe('MCP tools: real sizes and pictures', { timeout: 30_000 }, () => {
+  it('returns the size the app lays text and formulas out at, and says when a label does not fit', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Sizes');
+    const formula = '$\\frac{a^2 + b^2}{\\sqrt{c}}$';
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        { type: 'text', x: 0, y: 0, text: formula },
+        { type: 'text', x: 0, y: 200, text: 'Plain words' },
+        { type: 'rect', x: 0, y: 400, width: 40, height: 30, text: 'A label far too long for this little box' },
+        { type: 'rect', x: 0, y: 600, width: 300, height: 100, text: 'Fits' },
+      ],
+    });
+    const [math, plain, tight, roomy] = added.created;
+    // A formula is as wide as it is typeset, not as its LaTeX source is long.
+    expect(math.width).toBeGreaterThan(20);
+    expect(math.width).toBeLessThan(140);
+    expect(math.height).toBeGreaterThan(30);
+    expect(plain.width).toBeGreaterThan(90);
+    expect(plain.width).toBeLessThan(170);
+    expect(tight.textFits).toBe(false);
+    expect('textFits' in roomy).toBe(false);
+    // What is stored is what was returned, and get_board reports the same.
+    const els = await elementsOf(alice, boardId);
+    expect(els[0]).toMatchObject({ w: expect.closeTo(math.width, 1), h: expect.closeTo(math.height, 1) });
+    const read = await ok(agent, 'get_board', { board_id: boardId });
+    expect(read.elements[0]).toMatchObject({ width: math.width, height: math.height, z: 0 });
+    expect(read.elements[2]).toMatchObject({ textFits: false, z: 2 });
+    // A new text is measured again.
+    const changed = await ok(agent, 'update_elements', { board_id: boardId, elements: [{ id: math.id, text: '$x$' }] });
+    expect(changed.updated[0].width).toBeLessThan(math.width / 2);
+  });
+
+  it('get_board reads part of a board: by area, text, types, group and ids', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Filters');
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        { type: 'rect', x: 0, y: 0, width: 100, height: 100, text: 'Alpha', group: 'g' },
+        { type: 'ellipse', x: 200, y: 0, width: 100, height: 100, group: 'g' },
+        { type: 'text', x: 0, y: 1000, text: 'Far away alpha' },
+        { type: 'arrow', points: [[0, 2000], [100, 2000]] },
+        { type: 'line', points: [[0, 2100], [100, 2100]] },
+        { type: 'highlighter', points: [[0, 2200], [100, 2200]] },
+      ],
+    });
+    const idOf = (i: number): string => added.created[i].id;
+    const pick = async (filter: Record<string, unknown>) => {
+      const out = await ok(agent, 'get_board', { board_id: boardId, ...filter });
+      expect(out.elementCount).toBe(6);
+      expect(out.matched).toBe(out.elements.length);
+      return out;
+    };
+    expect((await pick({ area: { x: -10, y: -10, width: 150, height: 150 } })).elements.map((e: any) => e.id)).toEqual([idOf(0)]);
+    expect((await pick({ text: 'ALPHA' })).elements.map((e: any) => e.id)).toEqual([idOf(0), idOf(2)]);
+    expect((await pick({ types: ['arrow'] })).elements.map((e: any) => e.id)).toEqual([idOf(3)]);
+    expect((await pick({ types: ['line'] })).elements.map((e: any) => e.id)).toEqual([idOf(3), idOf(4)]);
+    expect((await pick({ types: ['highlighter', 'ellipse'] })).elements.map((e: any) => e.z)).toEqual([1, 5]);
+    const group = (await elementsOf(alice, boardId))[0]!['group'] as string;
+    const grouped = await pick({ group });
+    expect(grouped.elements.map((e: any) => e.id)).toEqual([idOf(0), idOf(1)]);
+    expect(grouped.matchedBounds).toEqual({ x: 0, y: 0, width: 300, height: 100 });
+    expect((await pick({ ids: [idOf(4), 'nope'], text: 'alpha' })).elements).toEqual([]);
+    expect((await pick({ text: 'alpha', area: { x: 0, y: 900, width: 500, height: 500 } })).elements.map((e: any) => e.id)).toEqual([idOf(2)]);
+    const paged = await ok(agent, 'get_board', { board_id: boardId, types: ['line'], limit: 1 });
+    expect([paged.matched, paged.elements.length, paged.nextOffset]).toEqual([2, 1, 1]);
+    expect(await fails(agent, 'get_board', { board_id: boardId, types: ['circle'] })).toMatch(/types takes/);
+    expect(await fails(agent, 'get_board', { board_id: boardId, area: { x: 0, y: 0, width: 0, height: 5 } })).toMatch(/above 0/);
+  });
+
+  it('render_board draws the board as a PNG: everything, an area, or framed on elements', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Picture');
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        { type: 'rect', x: 0, y: 0, width: 400, height: 200, fill: 'light-blue', text: 'Energy $E = mc^2$' },
+        { type: 'ellipse', x: 1000, y: 1000, width: 100, height: 100, fill: 'red' },
+        { type: 'graph', x: 0, y: 400, equations: ['y = sin(x)'] },
+      ],
+    });
+    const [whole, wholePng] = await picture(agent, 'render_board', { board_id: boardId });
+    expect(whole.elementCount).toBe(3);
+    expect(whole.boardElementCount).toBe(3);
+    expect(Math.max(whole.width, whole.height)).toBe(1200);
+    expect(whole.frame.x).toBeLessThan(0);
+    expect(wholePng.length).toBeGreaterThan(2000);
+
+    const [part] = await picture(agent, 'render_board', { board_id: boardId, area: { x: 0, y: 0, width: 400, height: 200 }, max_size: 400 });
+    expect(part).toMatchObject({ frame: { x: 0, y: 0, width: 400, height: 200 }, width: 400, height: 200, scale: 1, elementCount: 1 });
+
+    const [framed] = await picture(agent, 'render_board', { board_id: boardId, ids: [added.created[1].id, 'gone'], margin: 0, theme: 'dark', background: false });
+    expect(framed.missing).toEqual(['gone']);
+    expect(framed.elementCount).toBe(1);
+    // A small area is enlarged, but only so far.
+    expect(framed.scale).toBe(4);
+
+    // A read-only token may look too.
+    const { client: reader } = tokenClient(alice, 'read', 'reader');
+    await picture(reader, 'render_board', { board_id: boardId, max_size: 200 });
+    expect(await fails(agent, 'render_board', { board_id: boardId, area: { x: 0, y: 0, width: 1, height: 1 }, ids: ['a'] })).toMatch(/not both/);
+    expect(await fails(agent, 'render_board', { board_id: boardId, max_size: 99999 })).toMatch(/max_size/);
+    // An empty board still gives a picture.
+    const [empty] = await picture(agent, 'render_board', { board_id: await alice.board('Empty') });
+    expect(empty.elementCount).toBe(0);
+  });
+
+  it('adds pictures (SVG text, PNG, PDF) and opens the files on a board', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Files');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><script>alert(1)</script><rect width="120" height="60" fill="#e03131"/></svg>';
+    const placed = await ok(agent, 'add_image', { board_id: boardId, svg, x: 10, y: 20, name: 'red.svg' });
+    expect(placed).toMatchObject({ type: 'image', x: 10, y: 20, width: 120, height: 60, mime: 'image/svg+xml', naturalWidth: 120, naturalHeight: 60 });
+    const wide = await ok(agent, 'add_image', { board_id: boardId, svg, x: 0, y: 200, width: 240, rotation: 90 });
+    expect(wide).toMatchObject({ width: 240, height: 120 });
+    const els = await elementsOf(alice, boardId);
+    expect(sanitizeElements(els)).toEqual(els);
+    expect(els[0]).toMatchObject({ type: 'image', assetId: placed.assetId, w: 120, h: 60 });
+    expect(els[1]!['rotation']).toBeCloseTo(Math.PI / 2, 6);
+    // The app can fetch the file.
+    const fetched = await alice.send('GET', `/api/boards/${boardId}/assets/${placed.assetId}`);
+    expect(fetched.status).toBe(200);
+
+    // view_asset shows it as a PNG at the size asked for; render_board draws it in place.
+    const [seen] = await picture(agent, 'view_asset', { board_id: boardId, element_id: placed.id, max_size: 240 });
+    expect(seen).toMatchObject({ kind: 'image', name: 'red.svg', naturalWidth: 120, naturalHeight: 60, width: 120, height: 60 });
+    const [drawn, png] = await picture(agent, 'render_board', { board_id: boardId, ids: [placed.id], margin: 0, max_size: 120 });
+    expect(drawn.notShown).toEqual([]);
+    // The middle pixel row of a red picture is not blank: the PNG is far from the size of an empty one.
+    const [, blank] = await picture(agent, 'render_board', { board_id: boardId, area: { x: 5000, y: 5000, width: 120, height: 60 }, max_size: 120 });
+    expect(png.equals(blank)).toBe(false);
+
+    // A PDF: placed at its page size (1 pt = 4/3 units), viewable by page.
+    const pdf = await ok(agent, 'add_image', { board_id: boardId, data: TINY_PDF.toString('base64'), x: 0, y: 600 });
+    expect(pdf).toMatchObject({ mime: 'application/pdf', pages: 1 });
+    expect(pdf.width).toBeCloseTo(200 * (4 / 3), 1);
+    expect(pdf.height).toBeCloseTo(100 * (4 / 3), 1);
+    expect((await elementsOf(alice, boardId))[2]).toMatchObject({ type: 'image', page: 1 });
+    const [page] = await picture(agent, 'view_asset', { board_id: boardId, asset_id: pdf.assetId, max_size: 400 });
+    expect(page).toMatchObject({ kind: 'pdf', page: 1, pages: 1, naturalWidth: 200, naturalHeight: 100, width: 400, height: 200 });
+    expect(await fails(agent, 'view_asset', { board_id: boardId, asset_id: pdf.assetId, page: 3 })).toMatch(/no page 3/);
+    const [withPdf] = await picture(agent, 'render_board', { board_id: boardId, ids: [pdf.id] });
+    expect(withPdf.notShown).toEqual([]);
+
+    // A text file comes back as text, in pieces.
+    const text = `first line\n${'x'.repeat(25_000)}`;
+    const put = await alice.send('PUT', `/api/boards/${boardId}/assets/notes1`, Buffer.from(text), { 'x-asset-name': 'notes.md', 'x-asset-mime': 'text/markdown' });
+    expect(put.status).toBe(204);
+    const first = await ok(agent, 'view_asset', { board_id: boardId, asset_id: 'notes1' });
+    expect(first).toMatchObject({ kind: 'text', name: 'notes.md', textLength: text.length, nextOffset: 20_000 });
+    expect(first.text.startsWith('first line\nxxx')).toBe(true);
+    const rest = await ok(agent, 'view_asset', { board_id: boardId, asset_id: 'notes1', offset: first.nextOffset });
+    expect([rest.text.length, rest.nextOffset]).toEqual([text.length - 20_000, null]);
+    // Anything else: what it is, not what is in it.
+    await alice.send('PUT', `/api/boards/${boardId}/assets/blob1`, Buffer.from([0, 1, 2, 3, 0, 255]), { 'x-asset-name': 'data.bin', 'x-asset-mime': 'application/octet-stream' });
+    expect(await ok(agent, 'view_asset', { board_id: boardId, asset_id: 'blob1' })).toMatchObject({ kind: 'other', name: 'data.bin', size: 6 });
+
+    expect(await fails(agent, 'view_asset', { board_id: boardId, asset_id: 'none' })).toMatch(/no file/);
+    expect(await fails(agent, 'view_asset', { board_id: boardId })).toMatch(/element_id or asset_id/);
+    expect(await fails(agent, 'add_image', { board_id: boardId, x: 0, y: 0 })).toMatch(/svg .* or as data/);
+    expect(await fails(agent, 'add_image', { board_id: boardId, data: Buffer.from('hello').toString('base64'), x: 0, y: 0 })).toMatch(/not a picture/);
+    expect(await fails(agent, 'add_image', { board_id: boardId, svg: 'just words', x: 0, y: 0 })).toMatch(/no <svg>/);
+  });
+});
+
+describe('MCP tools: graphs, arranging and undo', { timeout: 30_000 }, () => {
+  it('makes and changes the app\'s function graphs', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Graphs');
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        {
+          type: 'graph',
+          x: 0,
+          y: 0,
+          title: 'Waves',
+          equations: ['y = a*sin(x)', { equation: 'x^2 + y^2 = 9', color: 'red', dashed: true, label: 'circle' }],
+          sliders: [{ name: 'a', value: 2, min: 0, max: 4 }],
+          points: [{ x: 0, y: 0, label: 'O' }],
+          window: { xMin: -5, xMax: 5, yMin: -4, yMax: 4 },
+        },
+      ],
+    });
+    expect(added.created[0]).toMatchObject({ type: 'graph', width: 420, height: 320 });
+    const [stored] = (await elementsOf(alice, boardId)) as any[];
+    expect(sanitizeElements([stored])).toEqual([stored]);
+    expect(stored).toMatchObject({ type: 'graph', title: 'Waves', window: { xMin: -5, xMax: 5, yMin: -4, yMax: 4 } });
+    expect(stored.curves.map((c: any) => c.kind)).toEqual(['function', 'implicit']);
+    expect(stored.curves[1]).toMatchObject({ color: '#e03131', dashed: true, label: 'circle' });
+    expect(stored.params).toEqual([{ name: 'a', value: 2, min: 0, max: 4, step: 0.1 }]);
+    expect(stored.points).toHaveLength(1);
+
+    const read = (await ok(agent, 'get_board', { board_id: boardId })).elements[0];
+    expect(read.title).toBe('Waves');
+    expect(read.equations).toHaveLength(2);
+    expect(read.equations[0]).toMatch(/sin/);
+    expect(read.sliders[0]).toMatchObject({ name: 'a', value: 2 });
+    expect((await ok(agent, 'get_board', { board_id: boardId, text: 'sin(' })).matched).toBe(1);
+
+    await ok(agent, 'update_elements', { board_id: boardId, elements: [{ id: stored.id, equations: ['y = x^2'], title: 'Parabola', width: 500 }] });
+    const [changed] = (await elementsOf(alice, boardId)) as any[];
+    expect(changed).toMatchObject({ title: 'Parabola', w: 500 });
+    expect(changed.curves).toHaveLength(1);
+    expect(changed.params).toEqual([]);
+    // The window the call did not name stays.
+    expect(changed.window).toEqual(stored.window);
+
+    expect(await fails(agent, 'add_elements', { board_id: boardId, elements: [{ type: 'graph', x: 0, y: 0, equations: ['y = sin(x'] }] })).toMatch(/equations\[0\]/);
+    expect(await fails(agent, 'add_elements', { board_id: boardId, elements: [{ type: 'rect', x: 0, y: 0, width: 5, height: 5, equations: ['y = x'] }] })).toMatch(/equations/);
+    expect(await elementsOf(alice, boardId)).toHaveLength(1);
+  });
+
+  it('rotates, moves, copies and reorders elements and groups', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Arrange');
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        { type: 'rect', id: 'a', x: 0, y: 0, width: 100, height: 50, rotation: 90, group: 'g' },
+        { type: 'arrow', points: [[0, 100], [100, 100]], group: 'g' },
+        { type: 'ellipse', x: 500, y: 500, width: 50, height: 50 },
+        { type: 'text', x: 700, y: 700, text: 'top' },
+      ],
+    });
+    const ids: string[] = added.created.map((c: any) => c.id);
+    let els = (await elementsOf(alice, boardId)) as any[];
+    expect(els[0].rotation).toBeCloseTo(Math.PI / 2, 6);
+    expect((await ok(agent, 'get_board', { board_id: boardId })).elements[0].rotation).toBe(90);
+    await ok(agent, 'update_elements', { board_id: boardId, elements: [{ id: ids[0], rotation: 0 }] });
+    expect(((await elementsOf(alice, boardId)) as any[])[0].rotation).toBe(0);
+
+    // The whole group moves as one, shapes and line points alike.
+    const group = els[0].group as string;
+    const moved = await ok(agent, 'move_elements', { board_id: boardId, group, dx: 1000, dy: -10 });
+    expect(moved.moved.map((m: any) => [m.id, m.x, m.y])).toEqual([[ids[0], 1000, -10], [ids[1], 1000, 90]]);
+    els = (await elementsOf(alice, boardId)) as any[];
+    expect(els[1]).toMatchObject({ x: 1000, y: 90, points: [0, 0, 100, 0] });
+    expect(els[2]).toMatchObject({ x: 500, y: 500 });
+
+    // A copy of the group is a group of its own, on top, in the same order.
+    const copied = await ok(agent, 'duplicate_elements', { board_id: boardId, group, dx: 0, dy: 300 });
+    expect(copied.created.map((c: any) => [c.from, c.type, c.y])).toEqual([[ids[0], 'rect', 290], [ids[1], 'line', 390]]);
+    els = (await elementsOf(alice, boardId)) as any[];
+    expect(els).toHaveLength(6);
+    expect(sanitizeElements(els)).toEqual(els);
+    expect(els[4].group).toBe(els[5].group);
+    expect(els[4].group).not.toBe(group);
+    expect(new Set(els.map((e) => e.id)).size).toBe(6);
+
+    // Order: front, back, one step, and next to another element.
+    const order = async (): Promise<string[]> => ((await elementsOf(alice, boardId)) as any[]).map((e) => e.id).filter((id) => ids.includes(id));
+    expect(await order()).toEqual([ids[0], ids[1], ids[2], ids[3]]);
+    const back = await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[3]], to: 'back' });
+    expect(back.moved).toEqual([{ id: ids[3], z: 0 }]);
+    expect(await order()).toEqual([ids[3], ids[0], ids[1], ids[2]]);
+    await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[3]], to: 'forward' });
+    expect(await order()).toEqual([ids[0], ids[3], ids[1], ids[2]]);
+    await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[2]], to: 'backward' });
+    expect(await order()).toEqual([ids[0], ids[3], ids[2], ids[1]]);
+    await ok(agent, 'reorder_elements', { board_id: boardId, group, to: 'above', relative_to: ids[2] });
+    expect(await order()).toEqual([ids[3], ids[2], ids[0], ids[1]]);
+    await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[1]], to: 'below', relative_to: ids[3] });
+    expect(await order()).toEqual([ids[1], ids[3], ids[2], ids[0]]);
+    const front = await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[1], ids[3]], to: 'front' });
+    expect(front.moved).toEqual([{ id: ids[1], z: 4 }, { id: ids[3], z: 5 }]);
+    expect(await fails(agent, 'reorder_elements', { board_id: boardId, ids: [ids[0]], to: 'above' })).toMatch(/relative_to is required/);
+    expect(await fails(agent, 'reorder_elements', { board_id: boardId, ids: [ids[0]], to: 'above', relative_to: ids[0] })).toMatch(/must not be one of/);
+    expect(await fails(agent, 'move_elements', { board_id: boardId, dx: 1, dy: 1 })).toMatch(/Say which elements/);
+    expect(await fails(agent, 'move_elements', { board_id: boardId, group: 'nope', dx: 1, dy: 1 })).toMatch(/no group/);
+  });
+
+  it('undo takes back the token\'s own changes, newest first', async () => {
+    const { alice, agent } = await world();
+    const boardId = await alice.board('Undo');
+    const added = await ok(agent, 'add_elements', {
+      board_id: boardId,
+      elements: [
+        { type: 'rect', x: 0, y: 0, width: 100, height: 100, text: 'one', group: 'g' },
+        { type: 'ellipse', x: 200, y: 0, width: 100, height: 100, group: 'g' },
+        { type: 'text', x: 0, y: 300, text: 'three' },
+      ],
+    });
+    const original = await elementsOf(alice, boardId);
+    const ids: string[] = added.created.map((c: any) => c.id);
+
+    // A deletion comes back whole and in its place in the order.
+    const group = original[0]!['group'] as string;
+    expect((await ok(agent, 'delete_elements', { board_id: boardId, group })).deleted).toEqual([ids[0], ids[1]]);
+    expect(await elementsOf(alice, boardId)).toHaveLength(1);
+    const undone = await ok(agent, 'undo', { board_id: boardId });
+    expect(undone.undone.map((u: any) => u.tool)).toEqual(['delete_elements']);
+    expect(undone.available.map((u: any) => u.tool)).toEqual(['add_elements']);
+    expect(await elementsOf(alice, boardId)).toEqual(original);
+
+    // Changes, moves and reorders return to how things were; several steps at once.
+    await ok(agent, 'update_elements', { board_id: boardId, elements: [{ id: ids[0], fill: 'red', text: 'changed', group: null }] });
+    await ok(agent, 'move_elements', { board_id: boardId, ids: [ids[1], ids[2]], dx: 50, dy: 50 });
+    await ok(agent, 'reorder_elements', { board_id: boardId, ids: [ids[2]], to: 'back' });
+    await ok(agent, 'duplicate_elements', { board_id: boardId, ids: [ids[0]], dx: 10, dy: 10 });
+    expect(await elementsOf(alice, boardId)).not.toEqual(original);
+    const listed = await ok(agent, 'undo', { board_id: boardId, list: true });
+    expect(listed.undone).toEqual([]);
+    expect(listed.available.map((u: any) => u.tool)).toEqual(['duplicate_elements', 'reorder_elements', 'move_elements', 'update_elements', 'add_elements']);
+    const back = await ok(agent, 'undo', { board_id: boardId, steps: 4 });
+    expect(back.undone).toHaveLength(4);
+    expect(await elementsOf(alice, boardId)).toEqual(original);
+
+    // Another token's log is its own; what a person changed meanwhile is left alone.
+    const { client: other } = tokenClient(alice, 'write', 'other');
+    expect(await fails(other, 'undo', { board_id: boardId })).toMatch(/nothing to undo/);
+    // The first change of all goes too, and then there is nothing left.
+    expect((await ok(agent, 'undo', { board_id: boardId })).available).toEqual([]);
+    expect(await elementsOf(alice, boardId)).toEqual([]);
+    expect(await fails(agent, 'undo', { board_id: boardId })).toMatch(/nothing to undo/);
+    expect(await fails(agent, 'undo', { board_id: boardId, steps: 0 })).toMatch(/steps/);
+  });
+});
+
+describe('MCP tools: managing boards', () => {
+  it('creates boards in an organization, by id or name', async () => {
+    const { server, alice, agent } = await world();
+    const org = createOrg(alice, 'Maths Dept');
+    const listed = await ok(agent, 'list_boards');
+    expect(listed.organizations).toEqual([{ id: org.id, name: 'Maths Dept', role: 'owner', canAddBoards: true }]);
+    const byName = await ok(agent, 'create_board', { name: 'Shared plans', organization: 'maths dept' });
+    expect(byName).toMatchObject({ name: 'Shared plans', organization: 'Maths Dept', role: 'owner' });
+    const byId = await ok(agent, 'create_board', { name: 'More', organization: org.id });
+    expect(byId.organization).toBe('Maths Dept');
+    expect(accessOf(alice, byName.id)!.orgId).toBe(org.id);
+    expect(await fails(agent, 'create_board', { name: 'x', organization: 'Physics' })).toMatch(/no organization "Physics".*Maths Dept/);
+
+    // A plain member of an organization whose policy keeps boards to admins cannot add one.
+    const bob = await signedIn(server, 'bob');
+    const closed = createOrg(alice, 'Closed', { membersCreateBoards: false });
+    addOrgMember(alice, closed, bob, 'member');
+    const { client: bobAgent } = tokenClient(bob, 'write', 'bob agent');
+    expect((await ok(bobAgent, 'list_boards')).organizations).toEqual([{ id: closed.id, name: 'Closed', role: 'member', canAddBoards: false }]);
+    expect(await fails(bobAgent, 'create_board', { name: 'x', organization: 'Closed' })).toMatch(/admins/);
+  });
+
+  it('renames a board the caller manages', async () => {
+    const { server, alice, agent } = await world();
+    const boardId = await alice.board('Old name');
+    const renamed = await ok(agent, 'rename_board', { board_id: boardId, name: '  New name ' });
+    expect(renamed).toMatchObject({ id: boardId, name: 'New name' });
+    expect((await alice.get('/api/boards')).body.boards[0].name).toBe('New name');
+    expect(await fails(agent, 'rename_board', { board_id: boardId, name: '' })).toMatch(/1 to 120/);
+    // An editor of someone else's board cannot.
+    const bob = await signedIn(server, 'bob');
+    const bobs = await bob.board('Bobs');
+    addMember(bob, bobs, alice, 'editor');
+    expect(await fails(agent, 'rename_board', { board_id: bobs, name: 'Mine now' })).toMatch(/owner/);
+  });
+
+  it('deletes a board only with a full token and the exact name', async () => {
+    const { alice, agent } = await world();
+    const { client: full } = tokenClient(alice, 'full', 'full');
+    const boardId = await alice.board('Doomed');
+    const keep = await alice.board('Keep');
+    expect(await fails(agent, 'delete_board', { board_id: boardId, confirm_name: 'Doomed' })).toMatch(/full access/);
+    expect(await fails(full, 'delete_board', { board_id: boardId, confirm_name: 'doomed' })).toMatch(/does not match.*"Doomed".*nothing was deleted/);
+    expect(await fails(full, 'delete_board', { board_id: boardId })).toMatch(/does not match/);
+    expect((await alice.get('/api/boards')).body.boards).toHaveLength(2);
+    expect(await ok(full, 'delete_board', { board_id: boardId, confirm_name: 'Doomed' })).toEqual({ deleted: boardId, name: 'Doomed' });
+    expect((await alice.get('/api/boards')).body.boards.map((b: any) => b.id)).toEqual([keep]);
+    expect(await fails(full, 'get_board', { board_id: boardId })).toMatch(/no board/);
+    // A full token still draws like a write token.
+    await ok(full, 'add_elements', { board_id: keep, elements: [{ type: 'text', x: 0, y: 0, text: 'hi' }] });
+    expect((await ok(full, 'list_boards')).boards[0].canEdit).toBe(true);
+  });
+
+  it('shares a board: members by username, links, and their removal', async () => {
+    const { server, alice } = await world();
+    const { client: full } = tokenClient(alice, 'full', 'full');
+    const bob = await signedIn(server, 'bob');
+    const boardId = await alice.board('Team');
+    const start = await ok(full, 'share_board', { board_id: boardId, action: 'show' });
+    expect(start).toMatchObject({ board: boardId, owner: 'alice', outsideSharing: true, members: [], links: [] });
+
+    const invited = await ok(full, 'share_board', { board_id: boardId, action: 'invite', username: '@Bob', role: 'viewer' });
+    expect(invited.members).toEqual([{ username: 'bob', role: 'viewer' }]);
+    expect(accessOf(bob, boardId)!.role).toBe('viewer');
+    expect((await ok(full, 'share_board', { board_id: boardId, action: 'set_role', username: 'bob', role: 'editor' })).members[0].role).toBe('editor');
+    expect(accessOf(bob, boardId)!.role).toBe('editor');
+
+    const linked = await ok(full, 'share_board', { board_id: boardId, action: 'create_link', role: 'viewer' });
+    expect(linked.links).toHaveLength(1);
+    expect(linked.link).toMatchObject({ id: linked.links[0].id, role: 'viewer' });
+    // The link opens the board on this server.
+    expect(linked.link.url.startsWith(`${server.base}/#s/`)).toBe(true);
+    const guest = new Client(server, { link: linked.link.url.split('#s/')[1] });
+    expect((await guest.get(`/api/boards/${boardId}`)).status).toBe(200);
+
+    expect((await ok(full, 'share_board', { board_id: boardId, action: 'remove_link', link_id: linked.link.id })).links).toEqual([]);
+    expect((await guest.get(`/api/boards/${boardId}`)).status).not.toBe(200);
+    expect((await ok(full, 'share_board', { board_id: boardId, action: 'remove_member', username: 'bob' })).members).toEqual([]);
+    expect(accessOf(bob, boardId)).toBeNull();
+
+    expect(await fails(full, 'share_board', { board_id: boardId, action: 'invite', username: 'nobody', role: 'viewer' })).toMatch(/nobody with that username/);
+    expect(await fails(full, 'share_board', { board_id: boardId, action: 'invite', username: 'bob' })).toMatch(/needs role/);
+    expect(await fails(full, 'share_board', { board_id: boardId, action: 'remove_member', username: 'bob' })).toMatch(/not a member/);
+    expect(await fails(full, 'share_board', { board_id: boardId, action: 'show', role: 'viewer' })).toMatch(/does not take role/);
+    expect(await fails(full, 'share_board', { board_id: boardId, action: 'remove_link', link_id: 'nope' })).toMatch(/no link/);
+    // Somebody else's board, even one they may edit, is not theirs to share.
+    const bobs = await bob.board('Bobs');
+    addMember(bob, bobs, alice, 'editor');
+    expect(await fails(full, 'share_board', { board_id: bobs, action: 'create_link', role: 'viewer' })).toMatch(/owner/);
+  });
+});
+
 describe('/api/tokens', () => {
   it('makes, lists and deletes tokens; the secret is shown once; a deleted token stops working', async () => {
     const server = await start();
@@ -853,6 +1310,22 @@ describe('/api/tokens', () => {
     expect(code(await alice.send('POST', '/api/tokens', { name: 'one more', scope: 'read' }))).toEqual([413, 'quota']);
     const names = (await alice.get('/api/tokens')).body.tokens.map((t: any) => t.name);
     expect(names).toEqual(Array.from({ length: MAX_TOKENS_PER_USER }, (_, i) => `t${i}`));
+  });
+
+  it('makes full-access tokens: outside /api/mcp they reach what a write token reaches, no more', async () => {
+    const server = await start();
+    const alice = await signedIn(server);
+    const made = await alice.send('POST', '/api/tokens', { name: 'trusted', scope: 'full' });
+    expect(made.status).toBe(201);
+    expect(made.body.token.scope).toBe('full');
+    expect((await alice.get('/api/tokens')).body.tokens.map((t: any) => t.scope)).toEqual(['full']);
+    const agent = new Client(server, { bearer: made.body.secret });
+    const boardId = await alice.board('Kept');
+    expect((await agent.send('PATCH', `/api/boards/${boardId}`, { name: 'Renamed' })).status).toBe(200);
+    // Deleting and sharing stay inside the MCP tools, where they ask for the board's name and say what they did.
+    expect(code(await agent.send('DELETE', `/api/boards/${boardId}`))).toEqual([403, 'token_not_allowed']);
+    expect(code(await agent.get(`/api/boards/${boardId}/sharing`))).toEqual([403, 'token_not_allowed']);
+    expect(code(await agent.send('POST', '/api/tokens', { name: 'more', scope: 'full' }))).toEqual([403, 'token_not_allowed']);
   });
 
   it('end with a password change and with a ban', async () => {

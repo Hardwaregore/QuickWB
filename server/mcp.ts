@@ -42,7 +42,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Ctx, Methods, RouteRequest, UserPrincipal } from './context.ts';
-import { header, HttpError, readBody } from './http.ts';
+import { clientAddress, header, HttpError, isSecure, readBody } from './http.ts';
 import { SERVER_INSTRUCTIONS, ToolError, TOOLS, type ToolDefinition } from './mcp-tools.ts';
 import { MCP_PROTOCOL_VERSIONS } from './protocol-mcp.ts';
 import { bearerSecret, findUser, stillValid } from './sessions.ts';
@@ -54,7 +54,7 @@ const UNNAMED_VERSION = '2025-03-26';
 /** Revisions that allow JSON-RPC batches. */
 const BATCH_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
 
-const SERVER_INFO = { name: 'quickwb', version: '2.0.0' };
+const SERVER_INFO = { name: 'quickwb', version: '3.0.0' };
 const SERVER_TITLE = 'QuickWB';
 const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
 const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
@@ -62,8 +62,8 @@ const META_SERVER = 'io.modelcontextprotocol/serverInfo';
 /** How long a client may keep the tool list and the discovery answer. */
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
-/** Largest request body (an add_elements call with many long paths fits). */
-export const MCP_MAX_BODY = 4 * 1024 * 1024;
+/** Largest request body: an add_image call with a picture of mcp-tools-draw.ts IMAGE_MAX_BYTES in base64 fits. */
+export const MCP_MAX_BODY = 16 * 1024 * 1024;
 /** Requests per user per minute. */
 export const MCP_RATE = { max: 300, windowMs: 60_000 } as const;
 const BATCH_MAX = 50;
@@ -404,6 +404,17 @@ function toolEntry(tool: ToolDefinition, version: string): Json {
   };
 }
 
+/**
+ * Where the caller reached this server ("https://board.example.com"), for the
+ * links share_board hands out; '' when the request names no usable host. The
+ * host is the caller's own claim: it only ever goes back to that caller.
+ */
+function originOf(req: IncomingMessage): string {
+  const host = (header(req, 'x-forwarded-host')?.split(',')[0]?.trim() || header(req, 'host') || header(req, ':authority') || '').toLowerCase();
+  if (!/^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/.test(host)) return '';
+  return `${isSecure(req) ? 'https' : 'http'}://${host}`;
+}
+
 async function callTool(s: Session, p: Json, version: string): Promise<{ result: Json } | { error: { code: number; message: string } }> {
   const name = p['name'];
   if (typeof name !== 'string') return { error: { code: INVALID_PARAMS, message: 'Invalid params: name (the tool) is required.' } };
@@ -412,10 +423,13 @@ async function callTool(s: Session, p: Json, version: string): Promise<{ result:
   const args = p['arguments'] ?? {};
   if (!isRecord(args)) return { error: { code: INVALID_PARAMS, message: 'Invalid params: arguments must be an object.' } };
   try {
-    const out = await tool.run({ ctx: s.ctx, user: s.user, tokenId: s.tokenId, signal: s.signal }, args);
+    const out = await tool.run({ ctx: s.ctx, user: s.user, tokenId: s.tokenId, signal: s.signal, origin: originOf(s.req), address: clientAddress(s.req) }, args);
     return {
       result: {
-        content: [{ type: 'text', text: out.text }],
+        content: [
+          { type: 'text', text: out.text },
+          ...(out.images ?? []).map((image) => ({ type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mimeType })),
+        ],
         ...(hasStructured(version) ? { structuredContent: out.data } : {}),
         isError: false,
       },
