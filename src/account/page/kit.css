@@ -1,0 +1,1248 @@
+/*
+ * Styles of the account page's kit (page/kit.ts). Built on the tokens of
+ * styles.css: quiet hairline surfaces without shadows (the page is not
+ * floating over a board), one accent for the primary action and focus, the
+ * danger colour only where something is destroyed or wrong.
+ *
+ * Class names start with `acct-`. Sections reuse these; they do not restyle
+ * them. Controls are 36 px high, 44 px where the pointer is a finger.
+ *
+ * A few parts (the confirm dialog, a row's menu) are put into the #ui layer
+ * beside the page, so nothing here depends on being inside the page element.
+ */
+
+:root {
+  /* Fields and buttons of the account page. */
+  --acct-control: 36px;
+  /* Space inside cards. */
+  --acct-pad: 20px;
+  /* The outline of a field: a hairline would be too faint to find it by. */
+  --acct-field-line: color-mix(in srgb, var(--ink) 26%, var(--surface));
+  --acct-field-line-hover: color-mix(in srgb, var(--ink) 46%, var(--surface));
+  --acct-focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+  /* Links: the accent, a little darker in the light theme so small text has 4.5:1. */
+  --acct-link: color-mix(in srgb, var(--accent) 84%, var(--ink));
+}
+@media (pointer: coarse) {
+  :root {
+    --acct-control: 44px;
+  }
+}
+@media (max-width: 479.98px) {
+  :root {
+    --acct-pad: 16px;
+  }
+}
+
+/* ---------- section header ---------- */
+
+.acct-head {
+  margin: 0 0 20px;
+}
+.acct-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.acct-head-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.acct-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  /* Focused by the page when the section opens: a place to read on from, not a control. */
+  outline: none;
+}
+.acct-lead {
+  max-width: 60ch;
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.acct-head-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.acct-up {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  margin: 0 0 6px -6px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.acct-up:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* Under a finger it is 44 px tall without pushing the title down. */
+@media (pointer: coarse) {
+  .acct-up {
+    position: relative;
+  }
+  .acct-up::before {
+    content: '';
+    position: absolute;
+    inset: -8px 0;
+  }
+}
+
+/* ---------- card ---------- */
+
+.acct-card {
+  min-width: 0;
+  margin: 0 0 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.acct-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 16px var(--acct-pad) 0;
+}
+.acct-card-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.acct-card-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.acct-card-desc {
+  max-width: 60ch;
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.acct-card-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+}
+.acct-card-body {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 16px var(--acct-pad) var(--acct-pad);
+}
+.acct-card-body > * {
+  min-width: 0;
+}
+/* Rows reach the edges; the head is set off with a line. */
+.acct-card.flush {
+  overflow: hidden;
+}
+.acct-card.flush > .acct-card-body {
+  gap: 0;
+  padding: 0;
+}
+.acct-card.flush > .acct-card-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+/* What is not a row needs its room back inside a flush card. */
+.acct-pad,
+.acct-card.flush .acct-empty,
+.acct-card.flush .acct-skeleton {
+  padding: 16px var(--acct-pad);
+}
+.acct-card.danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+.acct-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.acct-card-foot > .acct-status {
+  margin-right: auto;
+}
+
+/* ---------- text ---------- */
+
+.acct-note {
+  max-width: 68ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* A note between cards, not in one. */
+.acct-section-body > .acct-note {
+  margin: 0 2px 16px;
+}
+.acct-link {
+  color: var(--acct-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+}
+.acct-link:hover {
+  text-decoration-color: currentColor;
+}
+.acct-facts {
+  display: grid;
+  margin: 0;
+}
+.acct-fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+}
+.acct-fact:first-child {
+  padding-top: 0;
+}
+.acct-fact:last-child {
+  padding-bottom: 0;
+}
+.acct-fact + .acct-fact {
+  border-top: 1px solid var(--border);
+}
+.acct-fact dt {
+  flex: none;
+  color: var(--ink-2);
+}
+.acct-fact dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+/* Things in a line that wraps: buttons, badges. */
+.acct-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* Things under each other that belong together (a field and a note about it). */
+.acct-stack {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* ---------- fields ---------- */
+
+.acct-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+}
+.acct-form > * {
+  min-width: 0;
+}
+.acct-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+/* A short value: the control does not stretch across a wide card. */
+.acct-field.narrow > :not(.acct-hint):not(.acct-error) {
+  max-width: 360px;
+}
+.acct-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.acct-label {
+  justify-self: start;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.acct-optional {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.acct-hint {
+  max-width: 68ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.acct-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.acct-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--acct-control);
+  margin: 0;
+  padding: 0 11px;
+  border: 1px solid var(--acct-field-line);
+  border-radius: var(--radius-sm);
+  /* The page's colour: in the dark theme a field sits a step below its card. */
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.acct-input::placeholder {
+  color: color-mix(in srgb, var(--ink-2) 78%, var(--bg));
+  opacity: 1;
+}
+.acct-input:hover {
+  border-color: var(--acct-field-line-hover);
+}
+.acct-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--acct-focus-ring);
+}
+.acct-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.acct-input[aria-invalid='true']:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+.acct-input[readonly] {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.acct-input:disabled {
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.acct-textarea {
+  display: block;
+  height: auto;
+  min-height: 96px;
+  padding: 8px 11px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.acct-mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+/* iOS zooms into fields with smaller text. */
+@media (pointer: coarse) {
+  .acct-input,
+  .acct-mono {
+    font-size: 16px;
+  }
+}
+
+.acct-select {
+  position: relative;
+  min-width: 0;
+}
+.acct-select-input {
+  padding-right: 32px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.acct-select > .icon {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.acct-reveal {
+  position: relative;
+  min-width: 0;
+}
+.acct-reveal > .acct-input {
+  padding-right: 64px;
+}
+.acct-reveal-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  bottom: 3px;
+  min-width: 52px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.acct-reveal-btn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* Under a finger: the whole height of the field. */
+@media (pointer: coarse) {
+  .acct-reveal-btn::before {
+    content: '';
+    position: absolute;
+    inset: -3px;
+  }
+}
+
+/* ---------- switch ---------- */
+
+.acct-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 12px 0;
+  cursor: pointer;
+}
+.acct-card.flush .acct-switch-row {
+  padding-inline: var(--acct-pad);
+}
+.acct-switch-row + .acct-switch-row {
+  border-top: 1px solid var(--border);
+}
+.acct-switch-row.disabled {
+  cursor: default;
+}
+.acct-switch-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.acct-switch-label {
+  font-weight: 500;
+}
+.acct-switch-hint {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.acct-switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+/* A finger gets more to hit than the eye sees. */
+.acct-switch::before {
+  content: '';
+  position: absolute;
+  inset: -10px -8px;
+}
+.acct-switch-track {
+  display: block;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 30%, var(--surface));
+  transition: background-color 0.15s;
+}
+.acct-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 0.16s var(--ease);
+}
+.acct-switch[aria-checked='true'] .acct-switch-track {
+  background: var(--ink);
+}
+.acct-switch[aria-checked='true'] .acct-switch-thumb {
+  transform: translateX(16px);
+}
+.acct-switch:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+@media (forced-colors: active) {
+  .acct-switch-track {
+    border: 1px solid ButtonText;
+  }
+  .acct-switch-thumb {
+    background: ButtonText;
+  }
+  .acct-switch[aria-checked='true'] .acct-switch-track {
+    background: Highlight;
+  }
+}
+
+/* ---------- segmented ---------- */
+
+.acct-seg {
+  display: inline-flex;
+  max-width: 100%;
+  justify-self: start;
+}
+.acct-seg-btn {
+  flex: 1 1 auto;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .acct-seg-btn {
+    position: relative;
+    height: 40px;
+  }
+  /* With the frame around the choices: 44 px for a finger. */
+  .acct-seg-btn::before {
+    content: '';
+    position: absolute;
+    inset: -2px 0;
+  }
+}
+@media (max-width: 479.98px) {
+  .acct-seg {
+    display: flex;
+  }
+  .acct-seg-btn {
+    padding: 0 8px;
+  }
+}
+
+/* ---------- buttons ---------- */
+
+.acct-btn {
+  position: relative;
+  flex: none;
+  height: var(--acct-control);
+  font-size: 14px;
+}
+.acct-btn.small {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+@media (pointer: coarse) {
+  .acct-btn.small {
+    height: 36px;
+  }
+  /* Small to the eye, still 44 px to a finger. */
+  .acct-btn.small::after {
+    content: '';
+    position: absolute;
+    inset: -5px -2px;
+  }
+}
+.acct-btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-2);
+}
+.acct-btn.quiet:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.acct-btn.quiet-danger {
+  color: var(--danger);
+}
+.acct-btn.quiet-danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.acct-btn:disabled {
+  cursor: default;
+  filter: none;
+}
+.acct-btn:disabled:not(.busy) {
+  opacity: 0.5;
+}
+.acct-btn:disabled:not(.primary):not(.danger):not(.quiet-danger) {
+  background: var(--surface);
+  color: var(--ink-2);
+}
+.acct-btn.quiet:disabled {
+  background: transparent;
+}
+/* Busy: the request is running. Looks alive, cannot be pressed. */
+.acct-btn.busy {
+  cursor: progress;
+}
+.acct-btn.busy:not(.primary):not(.danger):not(.quiet-danger) {
+  color: var(--ink);
+}
+.acct-btn.busy > .icon {
+  display: none;
+}
+.acct-btn.busy::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: acct-spin 0.7s linear infinite;
+}
+@keyframes acct-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The label says "Saving…"; a still ring is enough. */
+  .acct-btn.busy::before {
+    animation: none;
+  }
+}
+
+/* ---------- list and rows ---------- */
+
+.acct-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.acct-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 0;
+}
+.acct-card.flush .acct-row {
+  padding-inline: var(--acct-pad);
+}
+.acct-row + .acct-row {
+  border-top: 1px solid var(--border);
+}
+.acct-row-lead {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  color: var(--ink-2);
+}
+.acct-row-body {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px 16px;
+  min-width: 0;
+}
+.acct-row-main {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 1px;
+  min-width: 0;
+}
+.acct-row-title {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.acct-row-title {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+/* The whole row opens it; the controls at its end stay their own targets. */
+.acct-row-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.acct-row-open:focus-visible {
+  outline: none;
+}
+.acct-row-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.acct-row.opens:hover {
+  background: var(--surface-2);
+}
+.acct-row-sub {
+  color: var(--ink-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.acct-row-meta {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.acct-row-fact {
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.acct-row-end {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.acct-row-end > .acct-row-more:last-child {
+  margin-right: -8px;
+}
+.acct-row-chev {
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.acct-row-more[aria-expanded='true'] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+/* Where a row is narrow (a phone; beside the navigation on a tablet), its facts go under its text. */
+@media (max-width: 599.98px), (min-width: 760px) and (max-width: 919.98px) {
+  .acct-row-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .acct-row-meta {
+    gap: 4px 10px;
+    white-space: normal;
+  }
+  /* Under the name of a person(), not under their picture (32 px and the gap). */
+  .acct-row-main:has(> .acct-row-title > .acct-person) + .acct-row-meta {
+    padding-left: 42px;
+  }
+}
+/* A row's menu is the board's menu: taller entries for fingers. */
+@media (pointer: coarse) {
+  .qwb-account-page ~ .menu .menu-item {
+    height: 44px;
+    font-size: 15px;
+  }
+}
+
+/* ---------- badge, person ---------- */
+
+.acct-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.acct-badge[data-tone='accent'] {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--acct-link);
+}
+.acct-badge[data-tone='danger'] {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: color-mix(in srgb, var(--danger) 86%, var(--ink));
+}
+.acct-badge[data-tone='strong'] {
+  background: var(--ink);
+  color: var(--surface);
+}
+@media (forced-colors: active) {
+  .acct-badge {
+    border: 1px solid CanvasText;
+  }
+}
+
+.acct-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.acct-person-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+.acct-person-name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acct-person-sub {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- meter, status ---------- */
+
+.acct-meter {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--surface-3);
+}
+.acct-meter-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ink);
+  transition: width 0.3s var(--ease);
+}
+.acct-meter[data-level='near'] .acct-meter-fill,
+.acct-meter[data-level='full'] .acct-meter-fill {
+  background: var(--danger);
+}
+@media (forced-colors: active) {
+  .acct-meter {
+    border: 1px solid CanvasText;
+  }
+  .acct-meter-fill {
+    background: Highlight;
+  }
+}
+
+.acct-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+.acct-status-mark {
+  display: inline-flex;
+  flex: none;
+}
+.acct-status-mark:empty {
+  display: none;
+}
+.acct-status[data-tone='ok'] {
+  color: var(--ink);
+}
+.acct-status.problem {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+/* ---------- empty, failed, loading ---------- */
+
+.acct-empty {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 14px;
+}
+.acct-empty-icon {
+  display: grid;
+  grid-row: 1 / span 3;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.acct-empty-title {
+  grid-column: 2;
+  margin: 0;
+  font-weight: 600;
+  line-height: 20px;
+}
+.acct-empty-text {
+  grid-column: 2;
+  max-width: 58ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.acct-empty-action {
+  grid-column: 2;
+  margin-top: 10px;
+}
+/* A title alone sits level with its icon. */
+.acct-empty-title:last-child {
+  align-self: center;
+  grid-row: 1 / span 3;
+}
+.acct-failed .acct-empty-icon {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.acct-loader {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.acct-loader > * {
+  min-width: 0;
+}
+.acct-skeleton {
+  display: grid;
+  gap: 10px;
+}
+.acct-skel-line {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  animation: acct-pulse 1.5s ease-in-out infinite;
+}
+.acct-skel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+}
+.acct-skel-dot {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  animation: acct-pulse 1.5s ease-in-out infinite;
+}
+.acct-skel-lines {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  max-width: 320px;
+}
+@keyframes acct-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .acct-skel-line,
+  .acct-skel-dot {
+    animation: none;
+  }
+}
+
+/* ---------- confirm dialog ---------- */
+
+.acct-confirm-form {
+  display: grid;
+  gap: 16px;
+  margin: 16px 0 0;
+}
+.acct-confirm .acct-label {
+  font-weight: 400;
+}
+.acct-typed-word {
+  font-weight: 650;
+  user-select: all;
+  -webkit-user-select: all;
+  overflow-wrap: anywhere;
+}
+.acct-dialog-actions {
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+/* ---------- copy field, number with unit ---------- */
+
+.acct-copy {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.acct-copy-input {
+  flex: 1 1 auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.acct-copy-btn {
+  min-width: 96px;
+}
+.acct-copy-btn.done {
+  border-color: var(--ink);
+}
+
+/* copyBlock(): a command or a settings file. Wraps instead of scrolling, so a phone never scrolls sideways. */
+.acct-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.acct-code-head > .acct-label {
+  min-width: 0;
+}
+.acct-code-copy {
+  flex: none;
+}
+.acct-code {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.acct-code-text {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: inherit;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.acct-code-text:focus-visible {
+  outline: none;
+  box-shadow: var(--acct-focus-ring);
+}
+
+.acct-num {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.acct-num-input {
+  flex: 1 1 auto;
+  font-variant-numeric: tabular-nums;
+}
+.acct-num > .acct-select {
+  flex: none;
+  width: 84px;
+}
+.acct-num-unit {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+  font-size: 13px;
+  pointer-events: none;
+}
+.acct-num.suffixed > .acct-num-input {
+  padding-right: 44px;
+}
+.acct-num.prefixed > .acct-num-unit {
+  right: auto;
+  left: 12px;
+  font-size: 14px;
+}
+.acct-num.prefixed > .acct-num-input {
+  padding-left: 26px;
+}
+
+/* ---------- tabs ---------- */
+
+.acct-tabs {
+  min-width: 0;
+}
+.acct-tablist {
+  display: flex;
+  gap: 22px;
+  margin: 0 0 16px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+.acct-tablist::-webkit-scrollbar {
+  display: none;
+}
+.acct-tab {
+  position: relative;
+  flex: none;
+  height: 40px;
+  padding: 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .acct-tab {
+    height: 44px;
+  }
+  /* A short word ("All") is still 44 px wide for a finger: it reaches into the gaps beside it. */
+  .acct-tab::before {
+    content: '';
+    position: absolute;
+    inset: 0 -6px;
+  }
+}
+.acct-tab:hover {
+  color: var(--ink);
+}
+.acct-tab[aria-selected='true'] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.acct-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 1px 1px 0 0;
+  background: var(--ink);
+}
+.acct-tab:focus-visible {
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+.acct-tabpanel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.acct-tabpanel > * {
+  min-width: 0;
+}
+.acct-tabpanel > .acct-card {
+  margin-bottom: 0;
+}
+.acct-tabpanel:focus-visible {
+  outline-offset: 4px;
+  border-radius: var(--radius);
+}
+/* Tabs inside a card: the strip reaches the card's edges. */
+.acct-card-body > .acct-tabs > .acct-tablist {
+  margin-inline: calc(-1 * var(--acct-pad));
+  padding-inline: var(--acct-pad);
+}
+
+/* ---------- figures (stats), form dialog ---------- */
+
+.acct-stats {
+  display: grid;
+  /* Four across in a card, two on a phone: rows of figures stay even (give it four or eight). */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+@media (max-width: 479.98px) {
+  .acct-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.acct-stat {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.acct-stat-label {
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.acct-stat-value {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 26px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.acct-stat-detail {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.acct-stat[data-tone='accent'] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.acct-stat[data-tone='accent'] .acct-stat-value {
+  color: var(--acct-link);
+}
+.acct-stat[data-tone='danger'] .acct-stat-value {
+  color: var(--danger);
+}
+@media (forced-colors: active) {
+  .acct-stat {
+    border: 1px solid CanvasText;
+  }
+}
+.acct-form-dialog .acct-label {
+  font-weight: 600;
+}
+/* row({ wrap: true }): a title that is a sentence wraps instead of being cut off. */
+.acct-row.wraps .acct-row-title {
+  overflow: visible;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

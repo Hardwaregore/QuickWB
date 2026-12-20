@@ -8,14 +8,15 @@
  *  2. normalizeRegion; unusable -> clear a 'selecting' / 'ready' highlight, return.
  *  3. Nothing in the region (elementsInRegion is empty) -> clear the highlight,
  *     toast "Nothing to solve there. Write or draw a question, then drag over it." and return.
- *  4. settings = deps.loadSettings(). No API key -> clear the highlight, error toast
- *     "Add your Claude API key in the Solve settings of your account." and return (the settings
- *     are on the account page; nothing is opened).
+ *  4. settings = deps.loadSettings(). No key source (keysource.ts: no own API key and no
+ *     organization's shared keys) -> clear the highlight, error toast "Add your Claude API key
+ *     in the Solve settings of your account." (or why the chosen organization's keys are gone)
+ *     and return (the settings are on the account page; nothing is opened).
  *  5. store.setSolve({ rect, phase: 'working', message: 'Reading the board…' });
  *     remember zoom = store.camera.z (epoch = store.documentEpoch is remembered
  *     from step 4 on).
  *  6. capture = await deps.capture(app, rect); result = await deps.request({ capture,
- *     settings, signal, onStage }) -- stages update the message:
+ *     settings, offer, signal, onStage }) -- stages update the message:
  *     sending 'Sending…', thinking 'Thinking…', writing 'Writing the answer…'.
  *  7. Wait until the board can take the answer: no pointer gesture running
  *     (app.tools.isBusy()) and no text being edited (store.editingId === null),
@@ -27,7 +28,7 @@
  *     the moment the board is replaced (the request is aborted, the highlight
  *     cleared), not only when the answer arrives; while still at step 4 the
  *     solve is dropped without a toast (there is no answer yet).
- *  9. block = deps.layout(result, rect, store.elements, zoom). Insert as ONE undo step:
+ *  9. block = deps.layout(result, rect, store.elements, zoom, { picture, figures }). Insert as ONE undo step:
  *     - if store.mode === 'board' and the tool is 'solve' or 'select': setTool('select'),
  *       addElements(block.elements, { select: true }), commit(), then reveal the block
  *       (if it is not fully inside chromeFreeArea of the viewport: fitRect on the union of
@@ -64,6 +65,22 @@
  * (deps.layoutInView, at the current zoom).
  * The typed question is cleared once it is answered.
  *
+ * GATING: deps.disabledTools() is read at the start of every run. 'solve' in it
+ * refuses the run (toast "Solve is turned off for this board.", or offReason('solve')
+ * when the caller has a better one); 'annotate' in it,
+ * or the annotate setting off, or no picture, and the model is not offered the
+ * picture (no annotations, no marks on it); 'figures' in it, visuals off, or no
+ * deps.renderLatex, and no LaTeX figures are offered (SolveRequest.offer).
+ *
+ * FIGURES: after the answer arrives (before step 7) each figure is compiled with
+ * deps.renderLatex (message 'Drawing the figures…'); a compile error goes back to
+ * the model once (deps.repairFigure) and the repaired figure is compiled again;
+ * one that still fails is dropped, and "Solved." says how many ("Solved. One
+ * figure could not be drawn."). A compiled figure's PDF becomes an asset, put in
+ * the store only with the answer, shown as an image of its first page.
+ * Annotations and marks on the picture, the column and the figures are all
+ * inserted as the same ONE undo step.
+ *
  * THINKING (thinking.ts): from step 5 the log takes the streamed summary (not
  * with "show thinking" off). It stays after the run, unless nothing had arrived
  * when the run failed or was cancelled; a replaced board drops it.
@@ -82,38 +99,69 @@
  * AbortController fires, so start() resolves promptly after cancel() even when
  * a dependency ignores the signal.
  */
+import type { AiTool } from '../../server/protocol';
 import type { App } from '../app';
+import { assetFromBlob } from '../core/assets';
 import { clampZoom, fitRect, screenToWorld, worldRectToScreen } from '../core/camera';
 import { unionRects } from '../core/geometry';
 import type { Store } from '../core/store';
-import type { Camera, Rect, WBElement } from '../core/types';
+import type { Asset, Camera, Rect, WBElement } from '../core/types';
 import { loadMath, mathReady } from '../math/engine';
 import { hasMathMarkup } from '../math/segments';
 import { chromeFreeArea } from '../ui/dom';
 import { captureRegion, elementsInRegion, normalizeRegion } from './capture';
-import type { SolveRequest } from './client';
+import type { FigureRepairRequest, SolveRequest } from './client';
 import { layoutSolveResult, layoutSolveResultInView } from './layout';
-import type { SolveBlock } from './layout';
+import type { SolveBlock, SolveFigureImage, SolveLayoutContext } from './layout';
 import { registerAsker, settleQuestion, takeArmedQuestion } from './question';
+import { keySourceOf, keySourceProblem } from './keysource';
 import { loadSolveSettings } from './settings';
 import { thinkingLog, type ThinkingLog } from './thinking';
-import type { SolveCapture, SolveResult, SolveSettings, SolveStage } from './types';
-import { SolveError, solveOptions } from './types';
+import type { SolveCapture, SolveFigure, SolveOffer, SolveResult, SolveSettings, SolveStage } from './types';
+import { SOLVE_LIMITS, SolveError, solveOptions } from './types';
+import { solvePicture } from './vision';
 
 export interface SolveDeps {
   capture(app: App, region: Rect): Promise<SolveCapture>;
   /** Default: lazily `import('./client')` and call requestSolve. */
   request(req: SolveRequest): Promise<SolveResult>;
   loadSettings(): SolveSettings;
-  /** Default: layoutSolveResult. */
-  layout(result: SolveResult, region: Rect, existing: readonly WBElement[], zoom: number): SolveBlock;
+  /** Default: layoutSolveResult. `context` carries the picture (for writing on it) and the compiled figures. */
+  layout(result: SolveResult, region: Rect, existing: readonly WBElement[], zoom: number, context?: SolveLayoutContext): SolveBlock;
   /** For a question without a region. Default: layoutSolveResultInView. */
-  layoutInView(result: SolveResult, view: Rect, zoom: number, existing: readonly WBElement[]): SolveBlock;
+  layoutInView(result: SolveResult, view: Rect, zoom: number, existing: readonly WBElement[], context?: SolveLayoutContext): SolveBlock;
+  /**
+   * AI tools switched off where the solve runs (the board's aiOff, the
+   * organization's policy), read at the start of every run. Default: none.
+   * 'solve' refuses the run, 'annotate' keeps the model off the picture,
+   * 'figures' offers no LaTeX figures.
+   */
+  disabledTools(): readonly AiTool[];
+  /**
+   * Compiles a LaTeX figure (LatexRequest.source) to a PDF (POST /api/latex).
+   * Absent: no figures are offered. A compile error should reject with an error
+   * whose `code` is 'latex_error' (or that has no code) and whose message is
+   * pdflatex's error: that figure is then sent back to the model once for repair.
+   * Other failures (code 'latex_unavailable', 'rate_limited', 'network' ...) drop the figure.
+   */
+  renderLatex?: (source: string) => Promise<Blob>;
+  /** Asks the model once for a corrected figure. Default: lazily `import('./client')` and call requestFigureRepair. */
+  repairFigure(req: FigureRepairRequest): Promise<string>;
+  /** Size of a PDF's first page in points. Default: pdf.js (lazily loaded). */
+  measurePdf(pdf: Blob): Promise<{ width: number; height: number }>;
 }
 
 export interface SolveSessionOptions {
   /** Where the thinking summary goes. Default: the app's thinkingLog. */
   readonly thinking?: ThinkingLog;
+  /** The board being solved on (told to the AI proxy with an organization's keys). Default: none. */
+  readonly boardId?: () => string | null;
+  /**
+   * Why a disabled tool is off, when "Solve is turned off for this board." is
+   * not the reason (keysource.ts boardAi: off for an organization's keys).
+   * null = the default wording.
+   */
+  readonly offReason?: (tool: AiTool) => string | null;
   /** Overrides for tests. */
   readonly deps?: Partial<SolveDeps>;
 }
@@ -125,6 +173,9 @@ const REVEAL_PADDING_PX = 48;
 /** Revealing an answer never zooms out below this share of the current zoom just to show more of it: it must stay readable. */
 export const REVEAL_MIN_ZOOM_SHARE = 0.7;
 
+/** Said when 'solve' is off for the board (deps.disabledTools) and the caller has no other reason. */
+export const SOLVE_OFF_NOTE = 'Solve is turned off for this board.';
+
 const MSG = {
   busy: 'Still solving the previous question.',
   nothing: 'Nothing to solve there. Write or draw a question, then drag over it.',
@@ -135,12 +186,51 @@ const MSG = {
   empty: 'There was nothing to draw for that.',
   failed: 'Something went wrong while solving.',
   offline: 'Could not load the solver. Check your connection and try again.',
+  solveOff: SOLVE_OFF_NOTE,
 } as const;
 
 const PROGRESS = {
   reading: 'Reading the board…',
+  figures: 'Drawing the figures…',
   waiting: 'Answer ready. Finish what you are doing…',
 } as const;
+
+/** Said after "Solved." when figures had to be left out. */
+function figureNote(dropped: number): string {
+  return dropped === 1 ? 'One figure could not be drawn.' : `${dropped} figures could not be drawn.`;
+}
+
+/** Longest LaTeX error text kept for the repair request. */
+const LATEX_ERROR_MAX_CHARS = 2000;
+
+/**
+ * Is a renderLatex failure a compile error, worth one repair? A failure that
+ * says so ('latex_error', 422), or one that says nothing (a plain Error). Not:
+ * no LaTeX on the server, a rate limit, a time-out, no connection.
+ */
+function isCompileError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return true;
+  const { code, status } = err as { code?: unknown; status?: unknown };
+  if (typeof code === 'string') return code === 'latex_error';
+  if (typeof status === 'number') return status === 422;
+  return true;
+}
+
+function errorText(err: unknown): string {
+  const text = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return text.slice(0, LATEX_ERROR_MAX_CHARS);
+}
+
+/** Every string of a result that is drawn as text, to see whether the math engine is needed. */
+function textsOf(result: SolveResult): string[] {
+  return [
+    result.problem,
+    result.answer,
+    ...result.steps.flatMap((step) => [step.title, step.text, step.math === '' ? '' : `$$${step.math}$$`]),
+    ...result.annotations.map((a) => a.text),
+    ...result.drawings.map((d) => d.text),
+  ];
+}
 
 const STAGE_MESSAGES: Readonly<Record<SolveStage, string>> = {
   sending: 'Sending…',
@@ -163,7 +253,32 @@ const DEFAULT_DEPS: SolveDeps = {
   loadSettings: loadSolveSettings,
   layout: layoutSolveResult,
   layoutInView: layoutSolveResultInView,
+  disabledTools: () => [],
+  repairFigure: async (req) => {
+    let client: typeof import('./client');
+    try {
+      client = await import('./client');
+    } catch (err) {
+      throw new SolveError('network', MSG.offline, { cause: err });
+    }
+    return client.requestFigureRepair(req);
+  },
+  measurePdf: async (pdf) => {
+    const { openPdf } = await import('../pdf/pdfjs');
+    const source = await openPdf(pdf);
+    try {
+      return await source.size(1);
+    } finally {
+      await source.destroy();
+    }
+  },
 };
+
+/** A figure compiled and ready for layout; the asset goes into the store only with the answer. */
+interface CompiledFigure {
+  readonly asset: Asset;
+  readonly image: SolveFigureImage;
+}
 
 /** The part of the board that no chrome covers, world units. */
 export function visibleArea(store: Store): Rect {
@@ -216,8 +331,9 @@ interface Run {
   working: boolean;
 }
 
+/** A key to pay with: the user's own, or an organization's shared keys (keysource.ts). */
 function hasKey(settings: SolveSettings): boolean {
-  return typeof settings.apiKey === 'string' && settings.apiKey.trim() !== '';
+  return keySourceOf(settings) !== null;
 }
 
 function toSolveError(err: unknown): SolveError {
@@ -249,20 +365,20 @@ export class SolveSession {
   /** The run that owns store.solve, or null when idle. */
   private run: Run | null = null;
   private readonly thinking: ThinkingLog;
+  private readonly boardId: () => string | null;
+  private readonly offReason: (tool: AiTool) => string | null;
 
   constructor(
     private readonly app: App,
     opts: SolveSessionOptions = {},
   ) {
-    const deps: SolveDeps = { ...DEFAULT_DEPS };
     const overrides: Partial<SolveDeps> = opts.deps ?? {};
-    if (overrides.capture) deps.capture = overrides.capture;
-    if (overrides.request) deps.request = overrides.request;
-    if (overrides.loadSettings) deps.loadSettings = overrides.loadSettings;
-    if (overrides.layout) deps.layout = overrides.layout;
-    if (overrides.layoutInView) deps.layoutInView = overrides.layoutInView;
-    this.deps = deps;
+    // Only what is given replaces a default (an explicit undefined does not).
+    const given = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined)) as Partial<SolveDeps>;
+    this.deps = { ...DEFAULT_DEPS, ...given };
     this.thinking = opts.thinking ?? thinkingLog;
+    this.boardId = opts.boardId ?? (() => null);
+    this.offReason = opts.offReason ?? (() => null);
     registerAsker(app, (question) => void this.ask(question));
   }
 
@@ -317,6 +433,12 @@ export class SolveSession {
       else store.setSolve({ rect: live.rect, phase: 'selecting' });
       return;
     }
+    const disabled = this.disabledTools();
+    if (disabled.includes('solve')) {
+      this.clearSelecting();
+      app.toast(this.reasonOff('solve') ?? MSG.solveOff);
+      return;
+    }
     // Without a region the question sits at the centre of the view.
     const view = region ? null : visibleArea(store);
     const rect = view ? { x: view.x + view.w / 2, y: view.y + view.h / 2, w: 0, h: 0 } : normalizeRegion(region);
@@ -351,7 +473,7 @@ export class SolveSession {
       const settings = deps.loadSettings();
       if (!hasKey(settings)) {
         this.release(run);
-        app.toast(MSG.noKey, 'error');
+        app.toast(keySourceProblem(settings) ?? MSG.noKey, 'error');
         return;
       }
 
@@ -371,6 +493,11 @@ export class SolveSession {
         : await untilAborted(signal, deps.capture(app, seeing));
       if (this.run !== run) return;
       const capture = question === '' ? seen : { ...seen, question };
+      const options = solveOptions(settings);
+      const offer: SolveOffer = {
+        annotate: options.annotate && !disabled.includes('annotate') && capture.imageBase64 !== '',
+        figures: options.visuals && !disabled.includes('figures') && typeof deps.renderLatex === 'function',
+      };
 
       let streaming = true;
       const result = await untilAborted(
@@ -378,7 +505,9 @@ export class SolveSession {
         deps.request({
           capture,
           settings,
+          offer,
           signal,
+          boardId: this.currentBoard(),
           onStage: (stage) => {
             if (streaming) this.setMessage(run, STAGE_MESSAGES[stage]);
           },
@@ -391,10 +520,12 @@ export class SolveSession {
       });
       if (this.run !== run) return;
 
-      if (!mathReady() && [result.problem, result.answer, result.solution].some(hasMathMarkup)) {
+      if (!mathReady() && textsOf(result).some(hasMathMarkup)) {
         await untilAborted(signal, loadMath());
         if (this.run !== run) return;
       }
+      const figures = offer.figures ? await this.compileFigures(run, result.figures, settings, signal) : { compiled: [], dropped: 0 };
+      if (this.run !== run) return;
       if (!this.boardIsFree()) {
         this.setMessage(run, PROGRESS.waiting);
         await this.untilBoardIsFree(signal);
@@ -406,8 +537,14 @@ export class SolveSession {
         return;
       }
 
-      const block = region ? deps.layout(result, rect, store.elements, zoom) : deps.layoutInView(result, visibleArea(store), store.camera.z, store.elements);
-      const reveal = this.insert(block);
+      const context: SolveLayoutContext = {
+        picture: offer.annotate ? solvePicture(capture.width, capture.height, capture.worldRect) : null,
+        figures: figures.compiled.map((f) => f.image),
+      };
+      const block = region
+        ? deps.layout(result, rect, store.elements, zoom, context)
+        : deps.layoutInView(result, visibleArea(store), store.camera.z, store.elements, context);
+      const reveal = this.insert(block, figures.compiled);
       const answered = block.elements.length > 0;
       const around = !answered ? rect : region ? unionRects(rect, block.bounds) : block.bounds;
       if (showThinking) this.thinking.finish(around);
@@ -417,7 +554,7 @@ export class SolveSession {
       const notes = block.skipped;
       if (notes.length > 0) app.toast(notes[0] + (notes.length > 1 ? ` (+${notes.length - 1} more)` : ''), 'error');
       else if (block.elements.length === 0) app.toast(MSG.empty, 'error');
-      else app.toast(MSG.solved);
+      else app.toast(figures.dropped > 0 ? `${MSG.solved} ${figureNote(figures.dropped)}` : MSG.solved);
       if (reveal) {
         // The style panel re-renders for the new selection in a microtask; let it
         // run first so the free area is measured with the panel open (as in io/files.ts).
@@ -440,10 +577,16 @@ export class SolveSession {
     }
   }
 
-  /** Step 9. Returns true when the user is waiting for this answer, so it should be brought into view. */
-  private insert(block: SolveBlock): boolean {
+  /**
+   * Step 9. Returns true when the user is waiting for this answer, so it should be brought into view.
+   * The figures' PDFs the block shows are stored first (assets are not part of the
+   * history); the elements, picture marks and all, are ONE undo step.
+   */
+  private insert(block: SolveBlock, figures: readonly CompiledFigure[] = []): boolean {
     const { store } = this.app;
     if (block.elements.length === 0) return false;
+    const shown = new Set(block.elements.flatMap((el) => (el.type === 'image' ? [el.assetId] : [])));
+    for (const { asset } of figures) if (shown.has(asset.id)) store.assets.put(asset);
     const onBoard = store.mode === 'board';
     // "Keep tool active": the solve tool stays for the next question.
     const keepSolving = onBoard && store.tool === 'solve' && store.toolLocked;
@@ -453,6 +596,95 @@ export class SolveSession {
     store.addElements(block.elements, { select: takeOver });
     store.commit();
     return takeOver || keepSolving;
+  }
+
+  /** The caller's reason for `tool` being off, or null (never throws). */
+  private reasonOff(tool: AiTool): string | null {
+    try {
+      return this.offReason(tool);
+    } catch {
+      return null;
+    }
+  }
+
+  private currentBoard(): string | null {
+    try {
+      return this.boardId();
+    } catch {
+      return null;
+    }
+  }
+
+  private disabledTools(): readonly AiTool[] {
+    try {
+      const tools = this.deps.disabledTools();
+      return Array.isArray(tools) ? tools : [];
+    } catch (err) {
+      console.error('Solve: could not read the tools switched off', err);
+      return [];
+    }
+  }
+
+  // ------------------------------------------------------------ figures
+  /**
+   * Compile the figures (at most SOLVE_LIMITS.figures, side by side). One that
+   * fails to compile is sent back to the model once with pdflatex's error; one
+   * that still fails, or cannot be measured, is dropped and counted. Rejects only
+   * when the run is aborted.
+   */
+  private async compileFigures(
+    run: Run,
+    figures: readonly SolveFigure[],
+    settings: SolveSettings,
+    signal: AbortSignal,
+  ): Promise<{ compiled: CompiledFigure[]; dropped: number }> {
+    const render = this.deps.renderLatex;
+    const wanted = figures.slice(0, SOLVE_LIMITS.figures);
+    if (!render || wanted.length === 0) return { compiled: [], dropped: 0 };
+    this.setMessage(run, PROGRESS.figures);
+    const outcomes = await Promise.all(wanted.map((figure) => this.compileFigure(figure, render, settings, signal)));
+    const compiled = outcomes.filter((f): f is CompiledFigure => f !== null);
+    return { compiled, dropped: outcomes.length - compiled.length };
+  }
+
+  private async compileFigure(
+    figure: SolveFigure,
+    render: (source: string) => Promise<Blob>,
+    settings: SolveSettings,
+    signal: AbortSignal,
+  ): Promise<CompiledFigure | null> {
+    const { deps } = this;
+    /** The outcome of `promise`, null for a failure; an abort always rejects. */
+    const attempt = async <T>(promise: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> => {
+      try {
+        return { ok: true, value: await untilAborted(signal, Promise.resolve().then(promise)) };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return { ok: false, error };
+      }
+    };
+    let pdf = await attempt(() => render(figure.tikz));
+    if (!pdf.ok) {
+      const failure = pdf.error;
+      if (!isCompileError(failure)) {
+        console.warn('Solve: a figure could not be compiled', failure);
+        return null;
+      }
+      const fixed = await attempt(() => deps.repairFigure({ source: figure.tikz, error: errorText(failure), settings, signal, boardId: this.currentBoard() }));
+      if (!fixed.ok || fixed.value.trim() === '') return null;
+      pdf = await attempt(() => render(fixed.value));
+      if (!pdf.ok) {
+        console.warn('Solve: a repaired figure still did not compile', pdf.error);
+        return null;
+      }
+    }
+    const blob = pdf.value;
+    if (!(blob instanceof Blob) || blob.size === 0) return null;
+    const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+    const size = await attempt(() => deps.measurePdf(pdfBlob));
+    if (!size.ok || !(size.value.width > 0 && size.value.height > 0)) return null;
+    const asset = assetFromBlob(pdfBlob, `${figure.title || 'Figure'}.pdf`, 'application/pdf');
+    return { asset, image: { assetId: asset.id, title: figure.title, width: size.value.width, height: size.value.height } };
   }
 
   // ---------------------------------------------------------- ownership

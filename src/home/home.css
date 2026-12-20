@@ -31,6 +31,7 @@
   font-weight: 600;
 }
 .qwb-status-btn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -48,9 +49,39 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.qwb-status-btn:hover {
-  background: var(--surface-2);
-  color: var(--ink);
+/*
+ * No highlight of its own: a click on the status does what a click beside it
+ * does (rename the board), so it must not look like a second button. It stays a
+ * button for the keyboard and for screen readers, with the usual focus ring.
+ */
+.qwb-board-status.renamable .qwb-status-btn {
+  cursor: inherit;
+}
+/* The ring hugs the pill: the board's name is right above it, the card's edge right below. */
+.qwb-status-btn:focus-visible {
+  outline-offset: -1px;
+}
+/* A status that needs attention has its own action (it says what is wrong), and looks it. */
+.qwb-status[data-tone='problem'] .qwb-status-btn {
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+/* Not on touch screens, where a hover stays behind after the tap. */
+@media (hover: hover) {
+  .qwb-status[data-tone='problem'] .qwb-status-btn:hover {
+    background: var(--surface-2);
+  }
+}
+.qwb-status[data-tone='problem'] .qwb-status-btn:active {
+  background: var(--surface-3);
+}
+@media (pointer: coarse) {
+  /* A finger gets the room up to the card's edge and the Home button, whatever the pill looks like. */
+  .qwb-status-btn::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--pad));
+  }
 }
 .qwb-status-dot {
   flex: none;
@@ -155,7 +186,7 @@
   }
 }
 
-/* ---------- home page ---------- */
+/* ---------- frame of the home page (the account page uses it too) ---------- */
 
 .qwb-home {
   position: fixed;
@@ -192,98 +223,10 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.qwb-home-status {
-  color: var(--ink-2);
-  text-align: center;
-  margin: 48px 0;
-}
 .qwb-home-link {
   color: var(--accent);
 }
-.qwb-home-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
-  gap: 16px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.qwb-home-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.qwb-home-open {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius);
-  color: inherit;
-  text-decoration: none;
-}
-.qwb-home-open:focus-visible {
-  outline-offset: -2px;
-}
-.qwb-home-thumb {
-  display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 8 / 5;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
-}
-.qwb-home-open:hover .qwb-home-name {
-  color: var(--accent);
-}
-.qwb-home-name,
-.qwb-home-time {
-  overflow: hidden;
-  padding: 0 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.qwb-home-name {
-  padding-top: 9px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.qwb-home-time {
-  padding-bottom: 6px;
-  color: var(--ink-2);
-  font-size: 12px;
-}
-.qwb-home-card-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 2px;
-  padding: 0 6px 6px;
-}
-.qwb-home-renaming {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  padding: 0 8px 8px;
-}
-.qwb-home-input {
-  flex: 1 1 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 14px;
-  user-select: text;
-  -webkit-user-select: text;
-}
 @media (pointer: coarse) {
-  .qwb-home-input {
-    height: 44px;
-    font-size: 16px;
-  }
   .qwb-home-buttons .btn {
     height: 44px;
   }
@@ -297,6 +240,815 @@
     align-items: stretch;
     flex-direction: column;
   }
+}
+
+/* ---------- home page: the boards ---------- */
+
+.qwb-home-page {
+  /* The narrowest a card gets before the grid drops a column. */
+  --qwb-card-min: 232px;
+  /* Fields and buttons of the page: 36 px, 44 px for fingers. */
+  --qwb-field: 36px;
+}
+@media (pointer: coarse) {
+  .qwb-home-page {
+    --qwb-field: 44px;
+  }
+}
+.qwb-home-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The app's name and where the boards are; the account at the right. */
+.qwb-home-page .qwb-home-inner {
+  max-width: 1160px;
+  padding-top: calc(18px + var(--safe-t));
+}
+/* A wide screen gets a fifth column rather than wider margins. */
+@media (min-width: 1680px) {
+  .qwb-home-page .qwb-home-inner {
+    max-width: 1440px;
+  }
+}
+.qwb-home-page .qwb-home-head {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.qwb-home-page .qwb-home-titles {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  min-width: 0;
+}
+.qwb-home-page .qwb-home-title {
+  grid-column: 2;
+  font-size: 18px;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+.qwb-home-logo {
+  grid-row: 1 / span 2;
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+.qwb-home-logo rect {
+  fill: var(--ink);
+}
+.qwb-home-logo path {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.qwb-home-page .qwb-home-where {
+  grid-column: 2;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qwb-home-page .qwb-home-buttons {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.qwb-home-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  height: 40px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+.qwb-home-account[aria-expanded='true'] {
+  background: var(--surface-2);
+}
+@media (hover: hover) {
+  .qwb-home-account:hover {
+    background: var(--surface-2);
+  }
+}
+.qwb-home-account:active {
+  background: var(--surface-3);
+}
+.qwb-home-account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qwb-home-account > .icon {
+  color: var(--ink-2);
+}
+@media (pointer: coarse) {
+  .qwb-home-account {
+    height: 44px;
+  }
+}
+
+/* The page's menus (a card's actions, where a new board goes, the account): rows a finger can hit. */
+@media (pointer: coarse) {
+  .qwb-home-menu .menu-item {
+    height: 44px;
+    font-size: 15px;
+  }
+}
+
+/* Search, sort, import, new. */
+.qwb-home-bar-mark {
+  height: 1px;
+  margin-bottom: -1px;
+}
+.qwb-home-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.qwb-home-search {
+  flex: 1 1 200px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  height: var(--qwb-field);
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: text;
+}
+.qwb-home-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.qwb-home-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  -webkit-appearance: none;
+  appearance: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.qwb-home-search-input::placeholder {
+  color: var(--ink-2);
+  opacity: 1;
+}
+.qwb-home-search-input::-webkit-search-cancel-button,
+.qwb-home-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.qwb-home-search-key {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--ink-2);
+  font: 11px/1 var(--font-mono);
+}
+.qwb-home-search.filled .qwb-home-search-key,
+.qwb-home-search.disabled .qwb-home-search-key,
+.qwb-home-search:focus-within .qwb-home-search-key {
+  display: none;
+}
+/* Nothing to search (this browser cannot store boards). */
+.qwb-home-search.disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.qwb-home-search.disabled .qwb-home-search-input::placeholder {
+  color: var(--ink-3);
+}
+.qwb-home-search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .qwb-home-search-clear:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+}
+.qwb-home-search-clear:active {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.qwb-home-sort {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--qwb-field);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  transition: background-color 0.12s;
+}
+@media (hover: hover) {
+  .qwb-home-sort:not(.disabled):hover {
+    background: var(--surface-2);
+  }
+}
+.qwb-home-sort.disabled {
+  color: var(--ink-3);
+}
+.qwb-home-sort > .icon {
+  position: absolute;
+  left: 9px;
+  pointer-events: none;
+}
+.qwb-home-sort > .icon:last-child {
+  left: auto;
+  right: 8px;
+}
+.qwb-home-sort-select {
+  height: 100%;
+  padding: 0 28px 0 34px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.qwb-home-sort-select:focus-visible {
+  outline-offset: 0;
+}
+.qwb-home-sort-select:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.qwb-home-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.qwb-home-bar .btn {
+  height: var(--qwb-field);
+}
+/* Plainly out of use, the primary one too (this browser cannot store boards). */
+.qwb-home-bar .btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+/* A new board is on its way (it opens when it is there). */
+.qwb-home-new[aria-busy='true'] {
+  opacity: 0.7;
+  cursor: progress;
+}
+@media (pointer: coarse) {
+  /* iOS zooms into fields with smaller text. */
+  .qwb-home-search-input {
+    font-size: 16px;
+  }
+  .qwb-home-search-clear {
+    width: 32px;
+    height: 32px;
+  }
+}
+@media (hover: none) {
+  .qwb-home-search-key {
+    display: none;
+  }
+}
+/* With room for it the bar stays in reach while the boards scroll under it. */
+@media (min-width: 640px) and (min-height: 560px) {
+  .qwb-home-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: -8px -8px 12px;
+    padding: 8px;
+    background: var(--bg);
+  }
+  .qwb-home-bar.stuck {
+    padding-top: calc(8px + var(--safe-t));
+    box-shadow: 0 1px 0 var(--border);
+  }
+}
+
+/* Notices: something to answer, said once and quietly. */
+.qwb-home-notices {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 20px;
+  padding: 0;
+  list-style: none;
+}
+.qwb-home-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.qwb-home-notice-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 0;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.qwb-home-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qwb-home-notice .btn {
+  height: var(--qwb-field);
+}
+.qwb-home-stale {
+  margin-bottom: 20px;
+}
+
+/* A group of boards: the user's own, shared with them, an organization's. */
+.qwb-home-group {
+  margin-bottom: 32px;
+}
+.qwb-home-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 650;
+}
+.qwb-home-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qwb-home-group-count {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  /* Shorter than the heading's line, so that the heading is as tall with a number as without. */
+  line-height: 16px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.qwb-home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--qwb-card-min)), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A board. The whole card is the link; the "more" button sits on top of its corner. */
+.qwb-home-card {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  transition: border-color 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+@media (hover: hover) {
+  .qwb-home-card:hover {
+    border-color: var(--ink-3);
+    box-shadow: var(--shadow);
+  }
+}
+.qwb-home-card.menu-open {
+  border-color: var(--ink-3);
+  box-shadow: var(--shadow);
+}
+.qwb-home-card[aria-busy='true'] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.qwb-home-open {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  border-radius: calc(var(--radius) - 1px);
+  color: inherit;
+  text-decoration: none;
+  -webkit-touch-callout: none;
+}
+.qwb-home-open:focus-visible {
+  outline-offset: 1px;
+}
+.qwb-home-preview {
+  position: relative;
+  flex: none;
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 8 / 5;
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+  background: var(--surface-2);
+}
+.qwb-home-thumb {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.qwb-home-thumb.fresh {
+  animation: qwb-home-appear 0.2s ease-out;
+}
+/* A board with nothing on it says so, rather than showing a blank sheet. */
+.qwb-home-preview[data-state='empty'] .qwb-home-thumb {
+  opacity: 0;
+}
+.qwb-home-preview-note {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.qwb-home-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px 11px;
+}
+.qwb-home-name {
+  overflow: hidden;
+  /* Room for the "more" button. */
+  margin-right: 28px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qwb-home-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  height: 18px;
+  /* Cards of one row line up at the bottom, whatever the length of their names. */
+  margin-top: auto;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.qwb-home-time {
+  flex: none;
+}
+.qwb-home-owner,
+.qwb-home-shared {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.qwb-home-owner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A narrow card (two side by side on a phone): the owner gets a line of their own, "Shared" keeps its mark and drops the word. */
+@container (max-width: 210px) {
+  .qwb-home-meta {
+    flex-wrap: wrap;
+    row-gap: 3px;
+    height: auto;
+  }
+  .qwb-home-owner {
+    flex: 1 0 100%;
+  }
+  .qwb-home-shared > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.qwb-home-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.qwb-home-badge > .icon {
+  color: var(--ink-2);
+}
+.icon-btn.qwb-home-more {
+  position: absolute;
+  right: 6px;
+  /* Centred on the name's line. */
+  bottom: 27px;
+  width: 28px;
+  height: 28px;
+}
+@supports (top: 1cqw) {
+  /* The same place, measured from the preview (5/8 of the card's width): right when a name takes two lines. */
+  .icon-btn.qwb-home-more {
+    top: calc(62.5cqw + 6px);
+    bottom: auto;
+  }
+}
+@media (hover: none) {
+  /* On a touch screen a hover stays behind after the tap: no highlight from it. */
+  .icon-btn.qwb-home-more:hover {
+    background: transparent;
+    color: var(--ink-2);
+  }
+  .icon-btn.qwb-home-more:active {
+    background: var(--surface-3);
+    color: var(--ink);
+  }
+}
+.icon-btn.qwb-home-more[aria-expanded='true'] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+@media (pointer: coarse) {
+  /* A finger gets 44 px, whatever the button looks like. */
+  .icon-btn.qwb-home-more::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+/* While the list is on its way: the shape of what is coming. Shown only when it takes a moment. */
+.qwb-home-skeleton {
+  animation: qwb-home-appear 0.25s ease-out 0.15s both;
+}
+.qwb-home-skeleton:hover {
+  border-color: var(--border);
+  box-shadow: none;
+}
+.qwb-home-bone {
+  display: block;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+.qwb-home-bone.name {
+  width: 58%;
+  height: 12px;
+  margin: 4px 0;
+}
+.qwb-home-bone.meta {
+  width: 36%;
+  height: 10px;
+  margin: 4px 0;
+}
+.qwb-home-skeleton .qwb-home-preview,
+.qwb-home-bone {
+  animation: qwb-home-pulse 1.6s ease-in-out infinite;
+}
+@keyframes qwb-home-appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes qwb-home-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qwb-home-skeleton .qwb-home-preview,
+  .qwb-home-bone {
+    animation: none;
+  }
+}
+
+/* Nothing to show: say why, and what to do. */
+.qwb-home-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 56px 16px;
+  text-align: center;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.qwb-home-panel-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.qwb-home-panel-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.qwb-home-panel-text {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.qwb-home-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.qwb-home-panel .btn {
+  height: var(--qwb-field);
+}
+/* No boards at all: the space where they will be, with the way to the first one in it. */
+.qwb-home-empty.solo {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+.qwb-home-empty-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+}
+.qwb-home-textbtn {
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.qwb-home-textbtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (pointer: coarse) {
+  /* 44 px for a finger, without making the line taller. */
+  .qwb-home-textbtn {
+    position: relative;
+  }
+  .qwb-home-textbtn::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+}
+
+/* Phones: two cards side by side from 360 px, one below that; the search gets its own row. */
+@media (max-width: 559.98px) {
+  .qwb-home-page {
+    --qwb-card-min: 150px;
+  }
+  .qwb-home-grid {
+    gap: 12px;
+  }
+  /* Half as wide as elsewhere: a name may take a second line. */
+  .qwb-home-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .qwb-home-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .qwb-home-account-name {
+    display: none;
+  }
+  .qwb-home-group {
+    margin-bottom: 28px;
+  }
+  .qwb-home-panel {
+    padding: 40px 12px;
+  }
+}
+/* Narrow windows and phones: Import is its picture alone (its name stays in the button's label), so the bar keeps to one row, two on phones. */
+@media (max-width: 639.98px) {
+  .qwb-home-import {
+    width: var(--qwb-field);
+    padding: 0;
+  }
+  .qwb-home-import-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* The narrowest phones: sort, import and new still share one row (the sort takes what is left, without its mark). */
+@media (max-width: 359.98px) {
+  .qwb-home-sort {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .qwb-home-sort > .icon:first-child {
+    display: none;
+  }
+  .qwb-home-sort-select {
+    width: 100%;
+    padding-left: 12px;
+    text-overflow: ellipsis;
+  }
+  .qwb-home-bar .qwb-home-new {
+    padding: 0 12px;
+  }
+}
+
+@media (forced-colors: active) {
+  .qwb-home-logo rect {
+    fill: CanvasText;
+  }
+  .qwb-home-logo path {
+    stroke: Canvas;
+  }
+}
+
+/* The dialog that renames a board, here and on the board itself. */
+.qwb-rename-dialog .qwb-label {
+  display: grid;
+  gap: 6px;
 }
 
 /* The name and the save status are one button: they rename the board. */

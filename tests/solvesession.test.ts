@@ -17,7 +17,16 @@ import { ids, rect } from './helpers';
 const KEYED: SolveSettings = { apiKey: 'sk-ant-test', model: 'claude-opus-5-5' };
 const NO_KEY: SolveSettings = { apiKey: '', model: 'claude-opus-5-5' };
 const CAPTURE: SolveCapture = { imageBase64: 'AAAA', mediaType: 'image/png', width: 10, height: 10, typedText: ['2x + 3 = 11'] };
-const RESULT: SolveResult = { problem: 'Solve 2x + 3 = 11', answer: 'x = 4', solution: '2x = 8\nx = 4', graphs: [], diagrams: [] };
+const RESULT: SolveResult = {
+  problem: 'Solve 2x + 3 = 11',
+  steps: [{ title: '', text: '', math: '2x = 8 \\\\ x = 4' }],
+  answer: 'x = 4',
+  annotations: [],
+  drawings: [],
+  graphs: [],
+  diagrams: [],
+  figures: [],
+};
 /** The highlighted region used throughout: it covers the question element 'q'. */
 const REGION: Rect = { x: 0, y: 0, w: 200, h: 100 };
 
@@ -158,6 +167,7 @@ describe('SolveSession: the happy path', () => {
     const { req, done } = h.requests[0];
     expect(req.capture).toBe(CAPTURE);
     expect(req.settings).toBe(KEYED);
+    expect(req.offer).toEqual({ annotate: true, figures: false });
     expect(req.signal?.aborted).toBe(false);
     req.onStage?.('sending');
     expect(store.solve?.message).toBe('Sending…');
@@ -171,7 +181,8 @@ describe('SolveSession: the happy path', () => {
     await started;
 
     expect(h.layout).toHaveBeenCalledTimes(1);
-    expect(h.layout).toHaveBeenCalledWith(RESULT, REGION, before, 2);
+    // The capture has no world rect: there is no picture to write on.
+    expect(h.layout).toHaveBeenCalledWith(RESULT, REGION, before, 2, { picture: null, figures: [] });
     const answer = store.elements.slice(1);
     expect(ids(store.elements)).toEqual(['q', ...ids(answer)]);
     expect(answer).toHaveLength(2);

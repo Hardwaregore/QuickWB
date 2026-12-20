@@ -1,0 +1,47 @@
+/*
+ * The few things of the Organizations section (organizations.ts, org-*.ts)
+ * that the kit does not have: the role line under an organization's name, the
+ * person found before an invitation is sent, and room for the status line
+ * above the list. Everything else is kit.css.
+ */
+
+/* Under the organization's name: "Admin · 12 members". */
+.acct-org-lead {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+/* "You joined Maths club." above the lists: no room while empty. */
+.acct-org-said:has(.acct-status-text:not(:empty)) {
+  margin: 0 2px 12px;
+}
+
+/* The account found by "Find", before the invitation is sent. */
+.acct-org-preview {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.acct-org-preview[hidden] {
+  display: none;
+}
+.acct-org-preview .acct-note {
+  margin: 0;
+}
+
+/* Accept and Decline stay together at the end of an invitation. */
+.acct-org-answer {
+  flex-wrap: nowrap;
+}
+.acct-org-invite-sub {
+  display: grid;
+  gap: 4px;
+}
+.acct-org-invite-sub .acct-error {
+  margin: 0;
+}

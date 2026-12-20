@@ -24,8 +24,8 @@ export interface BoardViewOptions {
 export interface BoardView {
   /** Save and show the home page. */
   goHome(): void;
-  /** Save and show the account page. */
-  openAccount(): void;
+  /** Save and show the account page (at `section`, e.g. 'ai' for the Solve settings; default its first). */
+  openAccount(section?: string): void;
 }
 
 export function mountBoardView({ app, top, account, persisted, boardId }: BoardViewOptions): BoardView {
@@ -105,5 +105,5 @@ export function mountBoardView({ app, top, account, persisted, boardId }: BoardV
   // Once more when the tab closes: the tab closed last decides where the site opens.
   window.addEventListener('pagehide', remember);
 
-  return { goHome: () => goTo(HOME), openAccount: () => goTo(ACCOUNT) };
+  return { goHome: () => goTo(HOME), openAccount: (section) => goTo(section ? { view: 'account', section } : ACCOUNT) };
 }

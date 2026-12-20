@@ -17,8 +17,12 @@ import {
   layoutNote,
   layoutSolveResult,
   layoutSolveResultInView,
+  ANSWER_PAD_PX,
   REGION_GAP_PX,
   SECTION_GAP_PX,
+  STEP_GAP_PX,
+  STEP_GUTTER_PX,
+  STEP_INNER_GAP_PX,
   solveFillColor,
   solveStrokeColor,
 } from '../src/solve/layout';
@@ -32,6 +36,7 @@ import type {
   SolveGraph,
   SolvePoint,
   SolveResult,
+  SolveStep,
 } from '../src/solve/types';
 import { STYLE } from './helpers';
 
@@ -43,7 +48,7 @@ const ZOOMS = [1, 1e-9, 1e9];
 const ORIGIN: Point = { x: 0, y: 0 };
 
 function result(extra: Partial<SolveResult> = {}): SolveResult {
-  return { problem: '', answer: '', solution: '', graphs: [], diagrams: [], ...extra };
+  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], ...extra };
 }
 function curve(kind: CurveKind, expr: string, extra: Partial<SolveCurve> = {}): SolveCurve {
   return { kind, expr, expr2: '', tMin: 0, tMax: 0, label: '', color: 'blue', dashed: false, ...extra };
@@ -100,23 +105,62 @@ describe('colours', () => {
 });
 
 describe('text sections', () => {
-  it('stacks problem, answer and solution, left-aligned, with the section gap between them', () => {
-    const { elements, skipped } = build(result({ problem: 'Solve 2x + 3 = 11 for x', answer: 'x = 4', solution: '2x = 8\nx = 4' }));
+  const step = (title: string, text = '', math = ''): SolveStep => ({ title, text, math });
+
+  it('stacks problem, numbered steps and the boxed answer, with the section gap between them', () => {
+    const { elements, skipped } = build(
+      result({
+        problem: 'Solve 2x + 3 = 11 for x',
+        steps: [step('Subtract 3', 'Take 3 from both sides.', '2x = 8'), step('Halve', '', 'x = 4')],
+        answer: 'x = 4',
+      }),
+    );
     expect(skipped).toEqual([]);
-    expect(elements.map((e) => e.type)).toEqual(['text', 'text', 'text']);
-    const [problem, answer, solution] = texts(elements);
+    const [problem, one, title1, text1, math1, two, title2, math2, answer] = texts(elements);
     expect(problem.text).toBe('Solve 2x + 3 = 11 for x');
     expect(problem.style).toMatchObject({ stroke: GRAY, fontSize: 13, fill: 'transparent', fontFamily: 'sans', textAlign: 'left' });
+    expect([one.text, two.text]).toEqual(['1.', '2.']);
+    expect([title1.text, text1.text, math1.text, title2.text, math2.text]).toEqual(['Subtract 3', 'Take 3 from both sides.', '$$2x = 8$$', 'Halve', '$$x = 4$$']);
+    expect(title1.style).toMatchObject({ stroke: BLUE, fontSize: 16 });
+    expect(one.style).toMatchObject({ stroke: BLUE, fontSize: 16 });
+    expect(text1.style).toMatchObject({ stroke: 'ink', fontSize: 15 });
+    expect(math1.style).toMatchObject({ stroke: 'ink', fontSize: 16 });
     expect(answer.text).toBe('Answer: x = 4');
-    expect(answer.style).toMatchObject({ stroke: GREEN, fontSize: 22, fill: 'transparent', fontFamily: 'sans', textAlign: 'left' });
-    expect(solution.text).toBe('2x = 8\nx = 4');
-    expect(solution.style).toMatchObject({ stroke: 'ink', fontSize: 16, fill: 'transparent', fontFamily: 'sans', textAlign: 'left' });
+    expect(answer.style).toMatchObject({ stroke: GREEN, fontSize: 20, fill: 'transparent', fontFamily: 'sans', textAlign: 'left' });
 
-    expect(answer.x).toBe(problem.x);
-    expect(solution.x).toBe(problem.x);
-    const [a, b, c] = [problem, answer, solution].map(renderBounds);
-    expect(b.y - (a.y + a.h)).toBeCloseTo(SECTION_GAP_PX, 9);
-    expect(c.y - (b.y + b.h)).toBeCloseTo(SECTION_GAP_PX, 9);
+    // Numbers in the gutter on the first line of their step, everything else of the step indented.
+    expect(one.x).toBe(problem.x);
+    expect(one.y).toBe(title1.y);
+    for (const el of [title1, text1, math1, title2, math2]) expect(el.x).toBe(problem.x + STEP_GUTTER_PX);
+    // In reading order, without overlaps, a step apart from the next.
+    const order = [problem, title1, text1, math1, title2, math2, answer];
+    for (let i = 1; i < order.length; i++) expect(order[i].y).toBeGreaterThan(order[i - 1].y + order[i - 1].h - 1e-9);
+    expect(title1.y - (problem.y + problem.h)).toBeGreaterThan(SECTION_GAP_PX - 1);
+    expect(text1.y - (title1.y + title1.h)).toBeCloseTo(STEP_INNER_GAP_PX, 9);
+    expect(title2.y - (math1.y + math1.h)).toBeCloseTo(STEP_GAP_PX, 9);
+  });
+
+  it('boxes the answer: a light green rect around its text, the two grouped, after the steps', () => {
+    const { elements } = build(result({ steps: [step('', 'Because.')], answer: 'x = 4' }));
+    const box = must(shapes(elements).find((e) => e.type === 'rect'));
+    const answer = textOf(elements, 'Answer: x = 4');
+    expect(box.style).toMatchObject({ stroke: GREEN, fill: '#ebfbee', strokeWidth: 1.5 });
+    expect(answer.x - box.x).toBeCloseTo(ANSWER_PAD_PX, 9);
+    expect(answer.y - box.y).toBeCloseTo(ANSWER_PAD_PX, 9);
+    expect(box.x + box.w - (answer.x + answer.w)).toBeCloseTo(ANSWER_PAD_PX, 9);
+    expect(box.group).toBeDefined();
+    expect(answer.group).toBe(box.group);
+    // The box is under its text, and below the steps.
+    expect(elements.indexOf(box)).toBeLessThan(elements.indexOf(answer));
+    expect(box.y).toBeGreaterThan(textOf(elements, 'Because.').y);
+  });
+
+  it('does not number or indent a single step', () => {
+    const { elements } = build(result({ steps: [step('Why', 'Because.')] }));
+    expect(texts(elements).map((t) => t.text)).toEqual(['Why', 'Because.']);
+    const [title, text] = texts(elements);
+    expect(text.x).toBe(title.x);
+    expect(title.x).toBeLessThan(STEP_GUTTER_PX / 2);
   });
 
   it('prefixes the answer unless it already starts with the word', () => {
@@ -132,23 +176,25 @@ describe('text sections', () => {
   it('skips empty parts', () => {
     const written = (r: SolveResult): string[] => texts(build(r).elements).map((t) => t.text);
     expect(written(result({ answer: '42' }))).toEqual(['Answer: 42']);
-    expect(written(result({ problem: 'Why?', solution: 'Because.' }))).toEqual(['Why?', 'Because.']);
-    expect(build(result({ problem: '  \n ', answer: '\t', solution: ' ' })).elements).toEqual([]);
+    expect(written(result({ problem: 'Why?', steps: [step('', 'Because.')] }))).toEqual(['Why?', 'Because.']);
+    expect(written(result({ steps: [step(' ', '', ''), step('Only', '', '')] }))).toEqual(['2.', 'Only']);
+    expect(build(result({ problem: '  \n ', answer: '\t', steps: [step(' ', ' ', ' ')] })).elements).toEqual([]);
   });
 
   it('wraps to the column and keeps the line breaks of the source', () => {
     const long = Array.from({ length: 40 }, (_, i) => `word${i}`).join(' ');
-    const { elements } = build(result({ problem: long, answer: long, solution: `Step 1: short\r\n${long}\n\nx = 4` }));
+    const { elements } = build(result({ problem: long, answer: long, steps: [step('', `Short\r\n${long}\n\nx = 4`), step('Next')] }));
     for (const el of texts(elements)) {
-      expect(el.w).toBeLessThanOrEqual(COLUMN_PX);
+      expect(el.x + el.w).toBeLessThanOrEqual(COLUMN_PX);
       for (const line of el.text.split('\n')) expect(layoutText(line, el.style, null).width).toBeLessThanOrEqual(COLUMN_PX);
-      expect(el.text.split('\n').length).toBeGreaterThan(3);
     }
-    const [problem, answer, solution] = texts(elements);
+    const problem = texts(elements)[0];
     expect(problem.text.replace(/\n/g, ' ')).toBe(long);
-    expect(answer.text.replace(/\n/g, ' ')).toBe(`Answer: ${long}`);
-    const rows = solution.text.split('\n');
-    expect(rows[0]).toBe('Step 1: short');
+    expect(must(texts(elements).find((t) => t.text.startsWith('Answer'))).text.replace(/\n/g, ' ')).toBe(`Answer: ${long}`);
+    const body = must(texts(elements).find((t) => t.text.startsWith('Short')));
+    expect(body.x + body.w).toBeLessThanOrEqual(COLUMN_PX);
+    const rows = body.text.split('\n');
+    expect(rows[0]).toBe('Short');
     expect(rows.slice(-2)).toEqual(['', 'x = 4']);
     expect(rows.slice(1, -2).join(' ')).toBe(long);
   });
@@ -156,13 +202,19 @@ describe('text sections', () => {
   it('never wraps inside a formula, and keeps the answer’s formula on the line of its prefix', () => {
     const formula = '$a^{2} + b^{2} = c^{2}$';
     const long = Array.from({ length: 12 }, (_, i) => `step ${i} gives ${formula},`).join(' ');
-    const { elements } = build(result({ answer: '$$x = 4$$', solution: long }));
-    const [answer, solution] = texts(elements);
-    expect(answer.text).toBe('Answer: $x = 4$');
-    const rows = solution.text.split('\n');
+    const { elements } = build(result({ answer: '$$x = 4$$', steps: [step('', long)] }));
+    const body = texts(elements)[0];
+    expect(textOf(elements, 'Answer: $x = 4$')).toBeDefined();
+    const rows = body.text.split('\n');
     expect(rows.length).toBeGreaterThan(2);
     for (const row of rows) expect((row.match(/\$/g) ?? []).length % 2).toBe(0);
     expect(rows.join(' ')).toBe(long);
+  });
+
+  it('sets aligned maths as one display formula', () => {
+    const math = '\\begin{aligned}2x + 3 &= 11 \\\\ 2x &= 8\\end{aligned}';
+    const { elements } = build(result({ steps: [step('', '', math)] }));
+    expect(texts(elements).map((t) => t.text)).toEqual([`$$${math}$$`]);
   });
 
   it('gives no elements and a zero-size bounds at the origin for an empty result', () => {
@@ -444,7 +496,11 @@ function everything(): SolveResult {
   return result({
     problem: 'A ball is thrown upward at 20 m/s. How high does it go, and when does it land?',
     answer: 'About 20.4 m, landing after 4.08 s',
-    solution: 'h(t) = 20t − 4.9t²\nh′(t) = 20 − 9.8t = 0 ⇒ t ≈ 2.04 s\nh(2.04) ≈ 20.4 m\nIt lands when h(t) = 0.',
+    steps: [
+      { title: 'Height', text: 'Upward speed minus gravity.', math: 'h(t) = 20t - 4.9t^2' },
+      { title: 'Top', text: 'The speed is zero at the top.', math: "h'(t) &= 20 - 9.8t = 0 \\\\ t &\\approx 2.04" },
+      { title: '', text: 'It lands when h(t) = 0.', math: '' },
+    ],
     graphs: [
       graph({
         title: 'Height over time',
@@ -492,7 +548,7 @@ function everything(): SolveResult {
 describe('the block as a whole', () => {
   it('lays the sections out top to bottom without overlap', () => {
     const r = result({
-      solution: 'See below.',
+      steps: [{ title: '', text: 'See below.', math: '' }],
       graphs: [graph({ title: 'G1' }), graph({ title: 'G2', curves: [curve('function', 'x')] })],
       diagrams: [diagram([item('rect', 0, 0, 10, 5)], { title: 'D1' }), diagram([item('ellipse', 0, 0, 10, 5)], { title: 'D2' })],
     });
@@ -543,6 +599,8 @@ describe('the block as a whole', () => {
     return elements.map((el) => ({
       ...el,
       id: '',
+      // Group ids are fresh each time; only whether there is one matters.
+      ...(el.group !== undefined ? { group: 'g' } : {}),
       x: (el.x - origin.x) * zoom,
       y: (el.y - origin.y) * zoom,
       w: el.w * zoom,
@@ -730,14 +788,15 @@ describe('layoutSolveResult', () => {
 
     // The same block buildSolveBlock makes there, only moved.
     const direct = buildSolveBlock(everything(), origin, zoom);
-    const anonymous = (els: readonly WBElement[]): WBElement[] => els.map((el) => ({ ...el, id: '' }));
+    const anonymous = (els: readonly WBElement[]): WBElement[] => els.map((el) => ({ ...el, id: '', ...(el.group !== undefined ? { group: 'g' } : {}) }));
     expect(anonymous(block.elements)).toEqual(anonymous(direct.elements));
     expect(block.bounds).toEqual(direct.bounds);
   });
 
   it('goes straight below the region on an otherwise empty board', () => {
     const block = layoutSolveResult(result({ answer: 'x = 4' }), region, [question], 1);
-    expect(block.elements).toHaveLength(1);
+    // The answer's box and its text.
+    expect(block.elements).toHaveLength(2);
     expect(block.bounds.x).toBeCloseTo(region.x, 9);
     expect(block.bounds.y).toBeCloseTo(region.y + region.h + REGION_GAP_PX, 9);
   });
@@ -761,7 +820,7 @@ describe('layoutSolveResultInView', () => {
   });
 
   it('starts a block that is taller than the view at its top', () => {
-    const block = layoutSolveResultInView(result({ solution: Array.from({ length: 60 }, () => 'line').join('\n') }), view, 1);
+    const block = layoutSolveResultInView(result({ steps: [{ title: '', text: Array.from({ length: 60 }, () => 'line').join('\n'), math: '' }] }), view, 1);
     expect(block.bounds.h).toBeGreaterThan(view.h);
     expect(block.bounds.y).toBeCloseTo(view.y, 9);
   });

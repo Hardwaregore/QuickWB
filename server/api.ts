@@ -1,5 +1,5 @@
 /**
- * The account API (contract: protocol.ts) as a request handler that the
+ * The account API (contract: protocol*.ts) as a request handler that the
  * production server (main.ts) and Vite's dev and preview servers
  * (vite.config.ts) all mount.
  *
@@ -7,27 +7,58 @@
  * answers: a failing route gives an ApiError, an unexpected failure a bare 500
  * with one log line. Bodies, passwords, tokens and keys are never logged.
  *
- * Order for every request: the cross-site check (anything but GET / HEAD),
- * then the route, then the session, and only then the body.
+ * Order for every request: the cross-site check (anything but GET / HEAD,
+ * except a request with a Bearer access token and POST /api/mcp, whose
+ * cookies are then not believed), then the route, then the caller, and only
+ * then the body.
+ *
+ * Routes: the core ones here (account, profile, boards and assets), then each
+ * feature module's `routes()` in a fixed order; the first that knows the path
+ * answers it. Feature modules never edit this file.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as account from './account.ts';
+import { storedState } from './access.ts';
+import * as admin from './admin.ts';
+import * as aipool from './aipool.ts';
 import * as boards from './boards.ts';
+import { findPdflatex, noLiveHub, type Ctx, type Methods, type RouteModule, type RouteRequest } from './context.ts';
 import { DEFAULT_SCRYPT, type ScryptCost } from './crypto.ts';
 import { Database } from './db.ts';
 import { BODY_PACE, checkSameSite, HttpError, notFound, sendError, type BodyPace } from './http.ts';
-import { ID_PATTERN, MAX_ASSET_BYTES, MAX_BOARD_BYTES } from './protocol.ts';
+import * as latex from './latex.ts';
+import * as live from './live.ts';
+import * as mcp from './mcp.ts';
+import * as orgs from './orgs.ts';
+import * as profile from './profile.ts';
+import { ID_PATTERN, MAX_ASSET_BYTES, MAX_BOARD_BYTES, type SignupMode } from './protocol.ts';
 import { BusyError, ByteBudget, DEFAULT_LIMITS, Gate, KnownAddresses, RateLimiter, type Limits } from './ratelimit.ts';
-import { SESSION_TTL_MS, Sessions, type Auth } from './sessions.ts';
+import { bearerSecret, requireSession, SESSION_TTL_MS, Sessions } from './sessions.ts';
+import { bootstrapAdmins, createSettings } from './settings.ts';
+import * as sharing from './sharing.ts';
+import * as tokens from './tokens.ts';
 
 export interface ApiOptions {
   readonly dataDir: string;
-  /** Per user; board data plus asset bytes. */
+  /** Per user unless an admin sets theirs (ServerSettings.defaultQuotaBytes); board data plus asset bytes. */
   readonly quotaBytes?: number;
+  /** false = signup 'closed' unless `signup` says otherwise. */
   readonly allowSignup?: boolean;
+  /** The default signup mode (an admin can change it; that wins). */
+  readonly signup?: SignupMode;
+  /** Usernames that are always admins. */
+  readonly admins?: readonly string[];
   readonly maxBoards?: number;
-  /** Registration stops at this many accounts. */
+  /** Registration stops at this many accounts (default; an admin can change it). */
   readonly maxUsers?: number;
+  /** The pdflatex to use; false turns LaTeX figures off; absent = look for one (context.ts findPdflatex). */
+  readonly pdflatex?: string | false;
+  /** Whom pdflatex runs as when the server runs as root (default 'nobody'). */
+  readonly latexUser?: string;
+  /** Where the AI proxy forwards to (default https://api.anthropic.com). */
+  readonly aiUpstream?: string;
+  /** The upstream fetch of the AI proxy (tests fake it). */
+  readonly fetch?: typeof fetch;
   /** The rest exist so that tests can run quickly and reach the limits. */
   readonly scrypt?: ScryptCost;
   readonly limits?: Partial<Limits>;
@@ -52,12 +83,20 @@ export interface Budget {
 
 export interface Api {
   handle(req: IncomingMessage, res: ServerResponse): boolean | Promise<boolean>;
+  /**
+   * Stops: live rooms are saved and their streams ended at once, new requests
+   * get 503, and the database closes when the running ones are done.
+   */
   close(): void;
+  /** For tests and the feature modules' own start-up: everything the routes use. */
+  readonly ctx: Ctx;
 }
 
 export const DEFAULT_QUOTA_BYTES = 2048 * 1024 * 1024;
 export const DEFAULT_MAX_BOARDS = 500;
 export const DEFAULT_MAX_USERS = 20;
+export const DEFAULT_AI_UPSTREAM = 'https://api.anthropic.com';
+export const DEFAULT_LATEX_USER = 'nobody';
 
 /** Large uploads and board saves: room for two of the largest per user. */
 const UPLOAD_BUDGET: Budget = { total: 256 * 1024 * 1024, perUser: 140 * 1024 * 1024 };
@@ -72,37 +111,68 @@ const SCRYPT_CONCURRENCY = 2;
 const SCRYPT_QUEUE = 16;
 const PURGE_EVERY_MS = 60 * 60 * 1000;
 
-type Handler = () => void | Promise<void>;
+/** After the core routes, in this order. */
+const FEATURES: readonly RouteModule[] = [
+  profile.routes,
+  admin.routes,
+  sharing.routes,
+  orgs.routes,
+  live.routes,
+  aipool.routes,
+  latex.routes,
+  tokens.routes,
+  mcp.routes,
+];
 
 /** Opens the database at once, so a bad data directory fails at start-up. */
 export function createApi(options: ApiOptions): Api {
-  const db = new Database(options.dataDir);
   const now = options.now ?? Date.now;
+  const db = new Database(options.dataDir, now);
   const log = options.log ?? ((message: string) => console.error(message));
-  const sessions = new Sessions(db, now, options.sessionTtlMs ?? SESSION_TTL_MS);
-  const ctx: account.AccountContext & boards.BoardContext = {
+  const pdflatex = options.pdflatex === false ? null : findPdflatex(options.pdflatex);
+  const settings = createSettings(db, {
+    signup: options.signup ?? (options.allowSignup === false ? 'closed' : 'open'),
+    maxUsers: options.maxUsers ?? DEFAULT_MAX_USERS,
+    defaultQuotaBytes: options.quotaBytes ?? DEFAULT_QUOTA_BYTES,
+  });
+  const ctx: Ctx = {
     db,
-    sessions,
+    sessions: new Sessions(db, now, options.sessionTtlMs ?? SESSION_TTL_MS),
+    settings,
+    live: noLiveHub(() => ({ data: null, epoch: '', seq: 0 })),
+    features: { latex: pdflatex !== null },
+    pdflatex,
+    latexUser: options.latexUser ?? DEFAULT_LATEX_USER,
+    aiUpstream: options.aiUpstream ?? DEFAULT_AI_UPSTREAM,
+    fetch: options.fetch ?? fetch,
+    admins: new Set((options.admins ?? []).map((name) => name.toLowerCase())),
     now,
+    log,
     limiter: new RateLimiter(now),
     known: new KnownAddresses(now),
     gate: new Gate(SCRYPT_CONCURRENCY, SCRYPT_QUEUE),
     limits: { ...DEFAULT_LIMITS, ...options.limits },
     scrypt: options.scrypt ?? DEFAULT_SCRYPT,
-    allowSignup: options.allowSignup ?? true,
-    maxUsers: options.maxUsers ?? DEFAULT_MAX_USERS,
+    maxBoards: options.maxBoards ?? DEFAULT_MAX_BOARDS,
+    maxBoardBytes: options.maxBoardBytes ?? MAX_BOARD_BYTES,
+    maxAssetBytes: options.maxAssetBytes ?? MAX_ASSET_BYTES,
     uploads: budget(options.uploadBudget ?? UPLOAD_BUDGET),
     smallUploads: budget(options.smallUploadBudget ?? SMALL_UPLOAD_BUDGET),
     smallBodyBytes: options.smallBodyBytes ?? SMALL_BODY_BYTES,
     downloads: budget(options.downloadBudget ?? DOWNLOAD_BUDGET),
     bodyPace: { ...BODY_PACE, ...options.bodyPace },
-    quotaBytes: options.quotaBytes ?? DEFAULT_QUOTA_BYTES,
-    maxBoards: options.maxBoards ?? DEFAULT_MAX_BOARDS,
-    maxBoardBytes: options.maxBoardBytes ?? MAX_BOARD_BYTES,
-    maxAssetBytes: options.maxAssetBytes ?? MAX_ASSET_BYTES,
   };
-
-  db.purgeSessions(now());
+  ctx.live = noLiveHub((access) => storedState(ctx, access));
+  try {
+    ctx.live = live.createHub(ctx);
+    // LaTeX turns itself off when it cannot run safely: decided now, so the first GET /api/session is right.
+    latex.setup(ctx);
+    bootstrapAdmins(ctx);
+    db.purgeSessions(now());
+  } catch (err) {
+    db.close();
+    throw err;
+  }
   const purge = setInterval(() => {
     try {
       db.purgeSessions(now());
@@ -112,60 +182,83 @@ export function createApi(options: ApiOptions): Api {
   }, PURGE_EVERY_MS);
   purge.unref();
   let closed = false;
+  let running = 0;
 
-  /** The methods of a path under /api/, or null for an unknown path. */
-  function route(path: string, req: IncomingMessage, res: ServerResponse): Record<string, Handler> | null {
-    const signedIn = (run: (auth: Auth) => void | Promise<void>): Handler => () => run(sessions.require(req, res));
-    switch (path) {
+  /** The account, profile-free core: session, account, settings, boards and assets. */
+  function core(r: RouteRequest): Methods | null {
+    switch (r.path) {
       case 'session':
-        return { GET: () => account.sessionInfo(ctx, req, res) };
+        return { GET: () => account.sessionInfo(ctx, r) };
       case 'register':
-        return { POST: () => account.register(ctx, req, res) };
+        return { POST: () => account.register(ctx, r) };
       case 'login':
-        return { POST: () => account.login(ctx, req, res) };
+        return { POST: () => account.login(ctx, r) };
       case 'logout':
-        return { POST: () => account.logout(ctx, req, res) };
+        return { POST: () => account.logout(ctx, r) };
       case 'password':
-        return { POST: signedIn((auth) => account.changePassword(ctx, auth, req, res)) };
+        return { POST: () => account.changePassword(ctx, r) };
       case 'account':
-        return { DELETE: signedIn((auth) => account.deleteAccount(ctx, auth, req, res)) };
+        return { DELETE: () => account.deleteAccount(ctx, r) };
       case 'settings':
         return {
-          GET: signedIn((auth) => account.getSettings(ctx, auth, res)),
-          PUT: signedIn((auth) => account.putSettings(ctx, auth, req, res)),
+          GET: () => account.getSettings(ctx, requireSession(ctx, r), r),
+          PUT: () => account.putSettings(ctx, requireSession(ctx, r), r),
         };
       case 'boards':
-        return {
-          GET: signedIn((auth) => boards.listBoards(ctx, auth, res)),
-          POST: signedIn((auth) => boards.createBoard(ctx, auth, req, res)),
-        };
+        return { GET: () => boards.listBoards(ctx, r), POST: () => boards.createBoard(ctx, r) };
     }
-    const [collection, boardId = '', sub, assetId = '', ...rest] = path.split('/');
+    const [collection, boardId = '', sub, assetId = '', ...rest] = r.segments;
     if (collection !== 'boards' || !ID_PATTERN.test(boardId) || rest.length > 0) return null;
     if (sub === undefined) {
       return {
-        GET: signedIn((auth) => boards.getBoard(ctx, auth, boardId, res)),
-        PUT: signedIn((auth) => boards.saveBoard(ctx, auth, boardId, req, res)),
-        PATCH: signedIn((auth) => boards.renameBoard(ctx, auth, boardId, req, res)),
-        DELETE: signedIn((auth) => boards.deleteBoard(ctx, auth, boardId, res)),
+        GET: () => boards.getBoard(ctx, r, boardId),
+        PUT: () => boards.saveBoard(ctx, r, boardId),
+        PATCH: () => boards.renameBoard(ctx, r, boardId),
+        DELETE: () => boards.deleteBoard(ctx, r, boardId),
       };
     }
+    if (sub === 'view' && r.segments.length === 3) return { PUT: () => boards.putView(ctx, r, boardId) };
     if (sub !== 'assets' || !ID_PATTERN.test(assetId)) return null;
     return {
-      GET: signedIn((auth) => boards.getAsset(ctx, auth, boardId, assetId, res)),
-      PUT: signedIn((auth) => boards.putAsset(ctx, auth, boardId, assetId, req, res)),
+      GET: () => boards.getAsset(ctx, r, boardId, assetId),
+      PUT: () => boards.putAsset(ctx, r, boardId, assetId),
     };
   }
 
-  async function serve(path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  function route(r: RouteRequest): Methods | null {
+    const found = core(r);
+    if (found) return found;
+    for (const routes of FEATURES) {
+      const methods = routes(ctx, r);
+      if (methods) return methods;
+    }
+    return null;
+  }
+
+  async function serve(url: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     // A client that goes away mid-reply must not take the process with it.
     res.on('error', () => {});
     req.on('error', () => {});
+    const queryAt = url.indexOf('?');
+    const path = (queryAt < 0 ? url : url.slice(0, queryAt)).slice('/api/'.length);
     try {
       if (closed) throw new HttpError(503, 'unavailable', 'The server is shutting down.');
       const method = req.method === 'HEAD' ? 'GET' : (req.method ?? 'GET');
-      if (method !== 'GET') checkSameSite(req);
-      const methods = route(path, req, res);
+      // A Bearer token cannot be added by another site without a preflight, and
+      // /api/mcp takes only those: neither needs (or has) the browser's header.
+      const exempt = bearerSecret(req) !== null || path === 'mcp';
+      if (method !== 'GET' && !exempt) checkSameSite(req);
+      const r: RouteRequest = {
+        path,
+        segments: path.split('/'),
+        query: new URLSearchParams(queryAt < 0 ? '' : url.slice(queryAt + 1)),
+        method,
+        req,
+        res,
+        cookiesTrusted: method === 'GET' || !exempt,
+        memo: {},
+      };
+      const methods = route(r);
       if (!methods) throw notFound();
       if (!Object.hasOwn(methods, method)) throw new HttpError(405, 'method_not_allowed', 'Method not allowed.');
       await methods[method]!();
@@ -187,19 +280,32 @@ export function createApi(options: ApiOptions): Api {
     }
   }
 
+  const finish = (): void => {
+    if (closed && running === 0) db.close();
+  };
+
   return {
+    ctx,
     handle(req, res) {
       const url = req.url ?? '';
-      const query = url.indexOf('?');
-      const path = query < 0 ? url : url.slice(0, query);
-      if (!path.startsWith('/api/')) return false;
-      return serve(path.slice('/api/'.length), req, res).then(() => true);
+      if (!url.startsWith('/api/')) return false;
+      running++;
+      return serve(url, req, res).then(() => {
+        running--;
+        finish();
+        return true;
+      });
     },
     close() {
       if (closed) return;
       closed = true;
       clearInterval(purge);
-      db.close();
+      try {
+        ctx.live.close();
+      } catch (err) {
+        log(`[quickwb] closing the live rooms failed: ${describe(err)}`);
+      }
+      finish();
     },
   };
 }

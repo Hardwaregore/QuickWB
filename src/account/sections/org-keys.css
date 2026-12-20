@@ -1,0 +1,262 @@
+/*
+ * The "Shared API keys" tab of an organization (sections/org-keys.ts): what
+ * the kit does not have. Only tokens of styles.css and kit.css; class names
+ * start with `acct-keys-`.
+ */
+
+.acct-keys,
+.acct-keys-list,
+.acct-keys-page,
+.acct-keys-skeleton {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.acct-keys .acct-card {
+  margin-bottom: 0;
+}
+
+/* ---------- what you can spend ---------- */
+
+.acct-keys-windows {
+  container-type: inline-size;
+  min-width: 0;
+}
+.acct-keys-windows-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 24px;
+}
+.acct-keys-window {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+.acct-keys-window > p {
+  margin: 0;
+}
+.acct-keys-window-label {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+.acct-keys-amount {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+/* Where a period has no limit there is no meter: the lines under it stay level with their neighbours'. */
+.acct-keys-meter-gap {
+  height: 8px;
+}
+.acct-keys-window .acct-hint {
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 479.98px) {
+  .acct-keys-windows-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .acct-keys-window {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 4px 12px;
+    padding: 12px 0;
+  }
+  .acct-keys-window:first-child {
+    padding-top: 0;
+  }
+  .acct-keys-window:last-child {
+    padding-bottom: 0;
+  }
+  .acct-keys-window + .acct-keys-window {
+    border-top: 1px solid var(--border);
+  }
+  .acct-keys-amount {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    text-align: right;
+  }
+  .acct-keys-window > .acct-meter,
+  .acct-keys-window > .acct-keys-meter-gap,
+  .acct-keys-window > .acct-hint {
+    grid-column: 1 / -1;
+  }
+  .acct-keys-window > .acct-keys-meter-gap {
+    display: none;
+  }
+}
+.acct-keys-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* ---------- the list of keys ---------- */
+
+.acct-keys-sub {
+  display: grid;
+  gap: 2px;
+  margin-top: 2px;
+}
+.acct-keys-owner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.acct-keys-owner-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.acct-keys-dot {
+  color: var(--ink-3);
+}
+.acct-keys-hint {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+/* A key's name wraps rather than being cut: two keys may only differ at the end. */
+.acct-keys-row .acct-row-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The form to share a key takes the top of the list's card. */
+.acct-keys-share {
+  padding: 16px var(--acct-pad) var(--acct-pad);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.acct-keys-share[hidden] {
+  display: none;
+}
+.acct-keys-share-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+/* Three limits under one heading. */
+.acct-keys-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.acct-keys-group > legend {
+  float: left;
+  width: 100%;
+  margin: 0 0 -4px;
+  padding: 0;
+}
+.acct-keys-group > legend + * {
+  clear: both;
+}
+.acct-keys-group .acct-label {
+  font-weight: 600;
+}
+
+/* ---------- a key's own page ---------- */
+
+.acct-keys-backrow {
+  display: flex;
+  margin: -4px 0 -4px -8px;
+}
+.acct-keys .acct-card-title[tabindex='-1'] {
+  outline: none;
+}
+.acct-keys-flushrow > .acct-switch-row {
+  padding-top: 0;
+}
+.acct-keys-totals {
+  display: grid;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.acct-keys-totals > .acct-label {
+  margin: 0;
+}
+.acct-keys-totals .acct-fact dd {
+  font-variant-numeric: tabular-nums;
+}
+
+/* People: a row per member, with its limits folded under it. */
+.acct-keys-filter {
+  border-bottom: 1px solid var(--border);
+}
+.acct-keys-nomatch {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.acct-keys-member-end {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.acct-keys-expand > .icon {
+  order: 2;
+  transition: transform 0.15s var(--ease);
+}
+.acct-keys-expand[aria-expanded='true'] > .icon {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .acct-keys-expand > .icon {
+    transition: none;
+  }
+}
+.acct-keys-spent {
+  font-variant-numeric: tabular-nums;
+}
+/* Where the facts are columns (kit.css, .acct-row-meta), the amounts line up. */
+@media (min-width: 600px) and (max-width: 759.98px), (min-width: 920px) {
+  .acct-keys-spent {
+    min-width: 9.5em;
+    text-align: right;
+  }
+}
+/* The rows' own dividers skip the folded editor between them. */
+.acct-keys-editor + .acct-keys-member {
+  border-top: 1px solid var(--border);
+}
+.acct-keys-editor {
+  padding: 4px var(--acct-pad) var(--acct-pad);
+  list-style: none;
+}
+.acct-keys-editor[hidden] {
+  display: none;
+}
+.acct-keys-editor > .acct-form {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.acct-keys-member.expanded .acct-person-name {
+  font-weight: 600;
+}
+@media (max-width: 479.98px) {
+  .acct-keys-member-end {
+    gap: 8px;
+  }
+  .acct-keys-editor > .acct-form {
+    padding: 12px;
+  }
+}
+.acct-keys-kind {
+  display: inline-flex;
+  gap: 6px;
+}

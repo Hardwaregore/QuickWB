@@ -23,8 +23,8 @@ import {
   type SolveMessage,
   type SolveParams,
 } from '../src/solve/client';
-import { SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
-import { SOLVE_RESULT_SCHEMA } from '../src/solve/schema';
+import { ANNOTATE_PROMPT, buildSystemPrompt, SOLVE_SYSTEM_PROMPT } from '../src/solve/prompt';
+import { buildSolveSchema } from '../src/solve/schema';
 import {
   SOLVE_LIMITS,
   SOLVE_MODELS,
@@ -37,7 +37,16 @@ import {
 
 const CAPTURE: SolveCapture = { imageBase64: 'iVBORw0KGgo=', mediaType: 'image/png', width: 640, height: 480, typedText: ['2x + 3 = 11'] };
 const SETTINGS: SolveSettings = { apiKey: 'sk-ant-test-key', model: 'claude-opus-5-5' };
-const ANSWER = { problem: 'Solve 2x + 3 = 11', answer: 'x = 4', solution: '2x = 8\nx = 4', graphs: [], diagrams: [] };
+const ANSWER = {
+  problem: 'Solve 2x + 3 = 11',
+  steps: [{ title: 'Subtract 3', text: '', math: '2x = 8' }, { title: 'Halve', text: '', math: 'x = 4' }],
+  answer: 'x = 4',
+  annotations: [],
+  drawings: [],
+  graphs: [],
+  diagrams: [],
+  figures: [],
+};
 const ANSWER_JSON = JSON.stringify(ANSWER);
 
 const text = (value: string) => ({ type: 'text', text: value });
@@ -68,9 +77,10 @@ describe('buildSolveParams', () => {
       max_tokens: SOLVE_MAX_TOKENS,
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      system: SOLVE_SYSTEM_PROMPT,
+      // With the default settings and a picture, the model may write on it; there is no LaTeX renderer here.
+      system: buildSystemPrompt(undefined, { annotate: true, figures: false }),
       thinking: { type: 'adaptive', display: 'summarized' },
-      output_config: { effort: 'high', format: { type: 'json_schema', schema: SOLVE_RESULT_SCHEMA } },
+      output_config: { effort: 'high', format: { type: 'json_schema', schema: buildSolveSchema({ annotate: true, figures: false }) } },
       messages: [
         {
           role: 'user',
@@ -78,12 +88,19 @@ describe('buildSolveParams', () => {
             { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
             {
               type: 'text',
-              text: 'This is the area I highlighted on my whiteboard. Solve it.\n\nTyped text in the area, exactly as entered:\n1. 2x + 3 = 11',
+              text:
+                'This is the area I highlighted on my whiteboard. Solve it.\n\nTyped text in the area, exactly as entered:\n1. 2x + 3 = 11' +
+                '\n\nThe picture is 640 × 480 pixels. Give positions on it in those pixels, from its top-left corner.',
             },
           ],
         },
       ],
     });
+  });
+
+  it('starts from the base prompt and offers writing on the picture', () => {
+    expect(params.system).toEqual(expect.stringContaining(SOLVE_SYSTEM_PROMPT));
+    expect(params.system).toEqual(expect.stringContaining(ANNOTATE_PROMPT));
   });
 
   it('asks for a server-side fallback on every model that has one, and not on Claude Haiku 5.5', () => {
@@ -339,6 +356,14 @@ describe('requestSolve', () => {
     expect(calls[0].apiKey).toBe('sk-ant-test-key');
     expect(calls[0].params).toEqual(buildSolveParams(CAPTURE, SETTINGS));
     expect(calls[0].signal).toBe(controller.signal);
+  });
+
+  it('sends what the session offers (LaTeX figures, writing on the picture), not the default offer', async () => {
+    const { factory, calls } = fakeClient({});
+    const offer = { annotate: false, figures: true };
+    await requestSolve({ capture: CAPTURE, settings: SETTINGS, offer }, factory);
+    expect(calls[0].params).toEqual(buildSolveParams(CAPTURE, SETTINGS, offer));
+    expect(calls[0].params).not.toEqual(buildSolveParams(CAPTURE, SETTINGS));
   });
 
   it('refuses to run without an API key, without creating a client', async () => {

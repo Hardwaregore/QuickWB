@@ -611,6 +611,8 @@ export class ToolController implements ToolsApi {
     else if (store.mode === 'export') cursor = cropCursor(store, screen, world);
     else if (store.tool === 'select') ({ cursor, hoverId } = selectCursor(store, screen, world));
     else cursor = toolCursor(store.tool);
+    // View only: nothing to move or resize, so no cursor that offers it.
+    if (store.readOnly && store.tool === 'select' && store.mode !== 'export') cursor = 'default';
     if (store.overlay.hoverId !== hoverId) store.setOverlay({ hoverId });
     this.setCursor(cursor);
   }

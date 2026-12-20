@@ -55,3 +55,51 @@ export function mathSafeCut(source: string, max: number): number {
   }
   return max;
 }
+
+/**
+ * restoreLatexEscapes for a field that is ALL maths (a step's display maths,
+ * no dollar signs): a form feed, backspace, tab or lone carriage return before
+ * letters is the start of a command the JSON ate (\frac, \beta, \times, \rho);
+ * a newline before "eq" / "abla" / "otin" / "u" is \neq, \nabla, \notin, \nu.
+ * A backslash-n written as text that starts no command (a model that escaped its
+ * line breaks twice) is a line break. Line breaks are kept for displayMath.
+ */
+export function restoreMathEscapes(source: string): string {
+  return source
+    .replace(/\f(?=[A-Za-z])/g, '\\f')
+    .replace(/[\b](?=[A-Za-z])/g, '\\b')
+    .replace(/\t(?=[A-Za-z])/g, '\\t')
+    .replace(/\r(?!\n)(?=[A-Za-z])/g, '\\r')
+    .replace(/\n(?=(?:eq|abla|otin|u)(?![A-Za-z]))/g, '\\n')
+    .replace(LITERAL_NEWLINE, '\n');
+}
+
+/** Environments that already arrange several lines themselves. */
+const MULTILINE_ENV = /\\begin\{(?:aligned|gathered|alignedat|split|array|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|cases)\}/;
+
+/**
+ * A step's display maths (LaTeX without delimiters) as ONE line of source for
+ * a $$…$$ formula: surrounding $ / $$ / \[ \] the model added anyway are
+ * dropped, line breaks become \\, and several lines are set in an `aligned`
+ * environment when they have & alignment points (the relation signs line up),
+ * else in `gathered` (each line centred). A single line stays as it is. '' for
+ * nothing. The math engine (ams) knows both environments.
+ */
+export function displayMath(source: string): string {
+  let tex = source.trim();
+  const wrapped = /^\$\$([\s\S]*)\$\$$/.exec(tex) ?? /^\\\[([\s\S]*)\\\]$/.exec(tex) ?? /^\$([^$]*)\$$/.exec(tex);
+  if (wrapped) tex = wrapped[1].trim();
+  // A $ left inside would end the formula early: the field is maths only.
+  tex = tex.replace(/(?<!\\)\$/g, '');
+  const rows = tex
+    .split(/\n|\\\\/)
+    .map((row) => row.trim())
+    .filter((row) => row !== '');
+  if (rows.length === 0) return '';
+  if (MULTILINE_ENV.test(tex)) return tex.replace(/\s*\n\s*/g, ' ');
+  const aligned = rows.some((row) => /(?<!\\)&/.test(row));
+  // A lone & outside an environment is an error in TeX.
+  if (rows.length === 1 && !aligned) return rows[0];
+  const env = aligned ? 'aligned' : 'gathered';
+  return `\\begin{${env}}${rows.join(' \\\\ ')}\\end{${env}}`;
+}

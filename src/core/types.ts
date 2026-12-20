@@ -334,7 +334,16 @@ export type ChangeKind =
   | 'assets'
   | 'solve'
   /** Derived sizes changed (math engine loaded): repaint, nothing to save. */
-  | 'measure';
+  | 'measure'
+  /** Store.access changed (a shared board became view only, or editable again). */
+  | 'access';
+
+/**
+ * How the board on screen may change (Store.access): 'edit' a board only this
+ * user edits; 'live' a shared board, where every change reaches everyone on
+ * it; 'view' a shared board this user may only look at.
+ */
+export type BoardAccessMode = 'edit' | 'live' | 'view';
 
 /** Oriented box around the current selection (see core/handles.ts). */
 export interface SelectionFrame {

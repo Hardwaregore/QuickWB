@@ -7,11 +7,15 @@
  *   HOST                                 default: every interface
  *   QUICKWB_TLS_CERT, QUICKWB_TLS_KEY    PEM files; both set serves https
  *   QUICKWB_DATA_DIR, QUICKWB_QUOTA_MB,
- *   QUICKWB_ALLOW_SIGNUP,
- *   QUICKWB_MAX_ACCOUNTS                 see config.ts
+ *   QUICKWB_SIGNUP, QUICKWB_ALLOW_SIGNUP,
+ *   QUICKWB_MAX_ACCOUNTS, QUICKWB_ADMINS,
+ *   QUICKWB_PDFLATEX, QUICKWB_LATEX_USER,
+ *   QUICKWB_AI_UPSTREAM                  see config.ts
  *
- * SIGINT and SIGTERM stop accepting requests, let running ones finish for a
- * few seconds, then close the database.
+ * SIGINT and SIGTERM first close the API (live rooms are saved and their
+ * streams ended, which would otherwise hold the server open), then stop
+ * accepting requests and let running ones finish for a few seconds; the
+ * database closes when the last one is done.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -63,7 +67,14 @@ function main(): void {
     const bound = typeof address === 'object' && address ? address.port : port;
     const shown = host ? (host.includes(':') ? `[${host}]` : host) : 'localhost';
     console.log(`[quickwb] listening on ${certFile ? 'https' : 'http'}://${shown}:${bound}${host ? '' : ' (all interfaces)'}`);
-    console.log(`[quickwb] data in ${options.dataDir}; new accounts ${options.allowSignup ? 'allowed' : 'turned off'}`);
+    const signup = api.ctx.settings.get().signup;
+    const { pdflatex, features } = api.ctx;
+    const latex = !pdflatex
+      ? 'no LaTeX figures (pdflatex not found)'
+      : features.latex
+        ? `LaTeX figures with ${pdflatex}`
+        : 'LaTeX figures off (it cannot run safely here)';
+    console.log(`[quickwb] data in ${options.dataDir}; signup ${signup}; ${latex}`);
   });
 
   let stopping = false;
@@ -71,6 +82,7 @@ function main(): void {
     if (stopping) process.exit(1); // a second signal: give up waiting
     stopping = true;
     console.log(`[quickwb] ${signal}: shutting down`);
+    api.close();
     const done = (): void => {
       api.close();
       process.exit(0);

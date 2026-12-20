@@ -1,5 +1,5 @@
 /**
- * Solve settings (API key, model and answer options) -- never in the board, never in a .qwb file,
+ * Solve settings (API key, whose key, model and answer options) -- never in the board, never in a .qwb file,
  * never autosaved to IndexedDB with the document. Owner: solve-api agent.
  *
  * Signed out they are kept in this browser's localStorage under SETTINGS_KEY.
@@ -16,6 +16,7 @@ import {
   INSTRUCTIONS_MAX_CHARS,
   SOLVE_EFFORTS,
   SOLVE_MODELS,
+  type KeySourceSetting,
   type SolveEffort,
   type SolveOptions,
   type SolveSettings,
@@ -37,7 +38,11 @@ let unsaved: SolveSettings | null = null;
 /** Set while signed in: the account's settings and the way to store them. */
 let account: { current: SolveSettings; readonly write: (settings: SolveSettings) => void } | null = null;
 
-/** Fired on window when Solve becomes available (the account's settings were attached). */
+/**
+ * Fired on window when whether Solve can be used may have changed: the
+ * account's settings were attached or saved (the key source decides which
+ * tools an organization's keys allow), or the board's AI tools were read again.
+ */
 export const SOLVE_AVAILABILITY_EVENT = 'quickwb:solve-availability';
 
 /** Switch to the account's settings (`initial` is what the server has, null for none). */
@@ -88,13 +93,26 @@ export function cleanInstructions(value: unknown): string {
     .replace(/\p{Cs}$/u, '');
 }
 
+/** Organization ids as the server accepts them in AccountSettings.keySource (server/account.ts). */
+const ORG_ID = /^[A-Za-z0-9_-]{1,200}$/;
+
+/**
+ * An organization key source ('org:<id>') as stored; undefined for 'own',
+ * absent or anything malformed (which all mean the user's own key).
+ */
+export function sanitizeKeySource(value: unknown): Exclude<KeySourceSetting, 'own'> | undefined {
+  if (typeof value !== 'string' || !value.startsWith('org:')) return undefined;
+  return ORG_ID.test(value.slice(4)) ? (value as `org:${string}`) : undefined;
+}
+
 /**
  * Keep only the printable ASCII characters of the key -- which drops the
  * whitespace and line breaks a pasted key often carries, and anything else
  * that could not be sent in an HTTP header anyway -- and cap it at 300
  * characters; an unknown model id becomes DEFAULT_SOLVE_MODEL. The options
- * (effort, showWork, visuals, instructions, showThinking) are kept only when
- * they are valid and differ from the default. Only own properties are read.
+ * (effort, showWork, visuals, instructions, showThinking, annotate) are kept only when
+ * they are valid and differ from the default, and so is keySource (only an
+ * organization, see sanitizeKeySource). Only own properties are read.
  * Non-object input gives DEFAULT_SOLVE_SETTINGS.
  */
 export function sanitizeSolveSettings(value: unknown): SolveSettings {
@@ -112,11 +130,14 @@ export function sanitizeSolveSettings(value: unknown): SolveSettings {
   const instructions = cleanInstructions(own('instructions'));
   if (instructions !== '') options.instructions = instructions;
   if (own('showThinking') === false) options.showThinking = false;
+  if (own('annotate') === false) options.annotate = false;
+  const keySource = sanitizeKeySource(own('keySource'));
 
   return {
     apiKey: typeof rawKey === 'string' ? rawKey.replace(/[^\x21-\x7E]/g, '').slice(0, MAX_KEY_CHARS) : '',
     model: SOLVE_MODELS.some((m) => m.id === rawModel) ? (rawModel as string) : DEFAULT_SOLVE_MODEL,
     ...options,
+    ...(keySource ? { keySource } : {}),
   };
 }
 
@@ -138,6 +159,7 @@ export function saveSolveSettings(settings: SolveSettings): SolveSettings {
   if (account) {
     account.current = clean;
     account.write(clean);
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(SOLVE_AVAILABILITY_EVENT));
     return clean;
   }
   try {

@@ -1,0 +1,115 @@
+/*
+ * A board's Share button and the people on it (top right, before Export), and
+ * the "View only" badge that the save status becomes for a viewer. Uses the
+ * tokens from styles.css; the people bar's own styles are in presence.css.
+ */
+
+.qwb-live-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.qwb-live-peers {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.qwb-live-peers:empty {
+  display: none;
+}
+.qwb-share-btn {
+  height: calc(var(--bar) - 4px);
+  padding: 0 14px 0 11px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+/* Room for the centred toolbar: the people go first, then the label. */
+@media (max-width: 1199.98px) {
+  .qwb-share-btn {
+    width: calc(var(--bar) - 4px);
+    padding: 0;
+  }
+  .qwb-share-btn .btn-label {
+    display: none;
+  }
+}
+@media (min-width: 640px) and (max-width: 1099.98px) {
+  .qwb-live-peers {
+    display: none;
+  }
+}
+/* Phones: the zoom cluster takes the top row, so the people go under Share and Export. */
+@media (max-width: 639.98px) {
+  .qwb-live-peers {
+    position: fixed;
+    top: calc(var(--gap) + var(--safe-t) + var(--bar) + 8px);
+    right: calc(var(--gap) + var(--safe-r));
+  }
+}
+/* Tablets: the toolbar sits between the corners; the Share button takes room on the right. */
+@media (min-width: 640px) and (max-width: 959.98px) {
+  #ui:has(.qwb-live-bar) {
+    --qwb-right: calc(var(--gap) + var(--safe-r) + 2 * var(--bar) + 16px);
+  }
+}
+@media (min-width: 880px) and (max-width: 959.98px) {
+  #ui:has(.qwb-live-bar) {
+    --qwb-right: calc(var(--gap) + var(--safe-r) + 124px + var(--bar) + 8px);
+  }
+}
+
+/* ---------- "View only": the save status of a viewer, a badge with its words always shown ---------- */
+
+.qwb-status[data-status='readonly'] .qwb-status-btn {
+  gap: 5px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+.qwb-status[data-status='readonly'] .qwb-status-dot {
+  display: none;
+}
+.qwb-status[data-status='readonly'] .qwb-status-btn::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  /* The 'eye' icon (ui/icons.ts) as a mask, so it takes the text colour. */
+  -webkit-mask: var(--qwb-eye) center / contain no-repeat;
+  mask: var(--qwb-eye) center / contain no-repeat;
+}
+.qwb-status[data-status='readonly'] .qwb-status-text {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+:root {
+  --qwb-eye: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+/* Phones: the top-left card is a column one button wide; the badge sits under it as its own pill. */
+@media (max-width: 639.98px) {
+  .qwb-topleft:has(.qwb-status[data-status='readonly']) {
+    width: auto;
+    align-items: flex-start;
+  }
+}
+
+@media (forced-colors: active) {
+  .qwb-status[data-status='readonly'] .qwb-status-btn {
+    border: 1px solid CanvasText;
+  }
+  .qwb-status[data-status='readonly'] .qwb-status-btn::before {
+    background: CanvasText;
+  }
+}
+
+/* ---------- view only: no handles to grab (the renderer skips them), no toolbar beyond select and hand ---------- */
+
+.toolbar.view-only .toolbar-scroll > :not(.view-tool) {
+  display: none;
+}

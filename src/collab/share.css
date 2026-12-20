@@ -1,0 +1,536 @@
+/*
+ * The Share dialog (sharedialog.ts). A floating card like the app's other
+ * dialogs (styles.css .dialog), wider, with a fixed head and foot and a body
+ * that scrolls. Its fields, selects, buttons, badges and people come from the
+ * account kit (account/page/kit.css); this file only lays them out. Class
+ * names start with `share-`.
+ */
+
+.share-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: 560px;
+  padding: 0;
+  overflow: hidden;
+}
+.share-head {
+  flex: none;
+  margin: 0;
+  padding: 14px 12px 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.share-title {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.share-live {
+  flex: none;
+  margin: 12px 20px 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.share-body {
+  flex: 1 1 auto;
+  min-height: 132px;
+  padding: 0 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.share-loading,
+.share-body > .acct-failed {
+  padding: 20px 0;
+}
+.share-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+.share-foot > .share-status {
+  flex: 1 1 auto;
+  margin-right: auto;
+}
+
+.share-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- sections ---------- */
+
+.share-section {
+  padding: 16px 0;
+}
+.share-section + .share-section {
+  border-top: 1px solid var(--border);
+}
+.share-heading {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  /* Focused from script when a row goes away: a place to continue from, not a control. */
+  outline: none;
+}
+.share-subheading {
+  margin: 18px 0 4px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+.share-note {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.share-unavailable {
+  max-width: none;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.share-empty {
+  padding: 6px 0 2px;
+}
+.share-foot-note {
+  max-width: none;
+  padding: 14px 0 18px;
+  border-top: 1px solid var(--border);
+}
+.share-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+/* ---------- rows ---------- */
+
+.share-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.share-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 52px;
+  padding: 8px 0;
+}
+.share-row + .share-row {
+  border-top: 1px solid var(--border);
+}
+.share-row-main {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.share-link-row > .share-row-main {
+  flex-basis: 240px;
+}
+.share-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.share-row-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.share-row-end > .share-remove {
+  margin-right: -6px;
+}
+.share-row-role {
+  padding: 0 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.share-row-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.share-link-title {
+  font-weight: 500;
+}
+.share-row-sub {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.share-row-text > .acct-badge {
+  justify-self: start;
+  margin-top: 3px;
+}
+.share-link-row.paused .share-link-title {
+  color: var(--ink-2);
+}
+.share-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.share-mark-slot {
+  display: contents;
+}
+
+/* Compact controls in rows; full size under a finger. */
+.share-role-select {
+  width: 116px;
+}
+.share-access-select {
+  width: 168px;
+  max-width: 100%;
+}
+.share-row .acct-input,
+.share-create .acct-input,
+.share-invite-controls .acct-input {
+  height: 32px;
+  font-size: 13px;
+}
+.share-row .acct-btn.small {
+  height: 32px;
+}
+@media (pointer: coarse) {
+  .share-row .acct-input,
+  .share-create .acct-input,
+  .share-invite-controls .acct-input,
+  .share-row .acct-btn.small {
+    height: 44px;
+    font-size: 16px;
+  }
+  .share-row .acct-btn.small {
+    font-size: 14px;
+  }
+  .share-row .acct-btn.small::after {
+    content: none;
+  }
+  .share-access-select {
+    width: 204px;
+  }
+}
+
+.share-manual {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 6px;
+  padding-top: 2px;
+}
+.share-manual-input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.share-copy.done {
+  border-color: color-mix(in srgb, var(--ink) 30%, var(--border));
+}
+
+/* ---------- invite ---------- */
+
+.share-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 8px;
+  margin: 0 0 2px;
+}
+.share-invite-field {
+  min-width: 0;
+}
+.share-invite-field .acct-input {
+  height: 32px;
+  font-size: 14px;
+}
+@media (pointer: coarse) {
+  .share-invite-field .acct-input {
+    height: 44px;
+    font-size: 16px;
+  }
+}
+/* Level with the input, below its label (18 px line + 6 px gap). */
+.share-invite-controls {
+  display: flex;
+  gap: 8px;
+  margin-top: 24px;
+}
+.share-invite-controls .acct-btn {
+  height: 32px;
+}
+@media (pointer: coarse) {
+  .share-invite-controls .acct-btn {
+    height: 44px;
+  }
+}
+.share-lookup {
+  grid-column: 1 / -1;
+  min-height: 24px;
+  font-size: 13px;
+}
+.share-lookup-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.share-lookup-name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-lookup-sub,
+.share-lookup-text {
+  color: var(--ink-2);
+}
+.share-lookup-text {
+  display: inline-block;
+  padding-top: 3px;
+}
+.share-lookup-text.problem {
+  color: var(--danger);
+}
+
+.share-create {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.share-create .acct-btn,
+.share-invite-controls .acct-btn {
+  height: 32px;
+  font-size: 13px;
+}
+@media (pointer: coarse) {
+  .share-create .acct-btn,
+  .share-invite-controls .acct-btn {
+    height: 44px;
+    font-size: 14px;
+  }
+}
+.share-links-note {
+  margin-bottom: 4px;
+}
+
+/* ---------- organization ---------- */
+
+.share-where {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+.share-move-block {
+  display: grid;
+  gap: 10px;
+}
+.share-move-picker .acct-select {
+  max-width: 320px;
+}
+.share-move-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.share-move-actions:has(> .share-move[hidden]) {
+  display: none;
+}
+.share-move-loading {
+  max-width: 240px;
+}
+.share-exceptions {
+  display: grid;
+  gap: 8px;
+}
+.share-exceptions > .share-subheading {
+  margin-bottom: 0;
+}
+.share-filter {
+  margin-top: 4px;
+}
+.share-filter .acct-input {
+  height: 32px;
+}
+.share-exception-row.changed .share-access-select .acct-input {
+  border-color: color-mix(in srgb, var(--ink) 50%, var(--surface));
+  font-weight: 500;
+}
+
+/* ---------- someone who cannot manage the board ---------- */
+
+.share-facts {
+  margin: 0;
+  padding: 8px 0 0;
+}
+.share-fact {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+.share-fact + .share-fact {
+  border-top: 1px solid var(--border);
+}
+.share-fact dt {
+  color: var(--ink-2);
+}
+.share-fact dd {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+}
+.share-you-can {
+  font-weight: 500;
+}
+.share-via {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.share-leave-block {
+  display: grid;
+  gap: 10px;
+  padding: 14px 0 18px;
+  border-top: 1px solid var(--border);
+}
+.share-body > .share-note:last-child {
+  padding: 14px 0 18px;
+  border-top: 1px solid var(--border);
+}
+.share-leave-actions {
+  display: flex;
+}
+.share-leave-actions > .acct-btn {
+  margin-left: -10px;
+}
+
+/* ---------- questions over the dialog ---------- */
+
+.share-backdrop .share-ask-backdrop {
+  background: rgba(0, 0, 0, 0.16);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.share-ask {
+  max-width: 400px;
+}
+.share-ask-form .dialog-actions {
+  margin-top: 18px;
+}
+.share-choice {
+  display: grid;
+  gap: 2px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+.share-choice-legend {
+  margin: 0 0 4px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.share-choice-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.share-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+@media (pointer: coarse) {
+  .share-choice-option {
+    min-height: 44px;
+  }
+  .share-radio {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* ---------- small screens ---------- */
+
+@media (max-width: 479.98px) {
+  .share-head {
+    padding-left: 16px;
+  }
+  .share-live {
+    margin-inline: 16px;
+  }
+  .share-body,
+  .share-foot {
+    padding-inline: 16px;
+  }
+  .share-invite {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .share-invite-controls {
+    margin-top: 0;
+  }
+  .share-invite-controls > .share-role-select {
+    flex: 1 1 auto;
+  }
+  .share-invite-controls > .acct-btn {
+    flex: 0 0 auto;
+  }
+  .share-lookup {
+    grid-row: 2;
+  }
+  /* Stacked, an empty line would open a gap between the name and the role. */
+  .share-lookup:empty {
+    min-height: 0;
+    margin-top: -6px;
+  }
+}
+
+@media (forced-colors: active) {
+  .share-mark,
+  .share-unavailable,
+  .share-live {
+    border: 1px solid CanvasText;
+  }
+}

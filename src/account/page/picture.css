@@ -1,0 +1,87 @@
+/*
+ * The picture editor (page/picture.ts): the picture in a square you drag,
+ * veiled outside the circle other people will see, with the zoom and the
+ * result at its real sizes beside it.
+ */
+
+.acct-crop {
+  display: grid;
+  grid-template-columns: minmax(0, 264px) minmax(0, 1fr);
+  gap: 24px;
+  min-width: 0;
+}
+.acct-crop-stage {
+  position: relative;
+  align-self: start;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface-3);
+  cursor: grab;
+  /* The drag moves the picture, not the page. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.acct-crop-stage.dragging {
+  cursor: grabbing;
+}
+.acct-crop-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* Everything outside the circle is veiled with the page's colour. */
+.acct-crop-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 200px color-mix(in srgb, var(--bg) 68%, transparent);
+  outline: 1.5px solid rgba(255, 255, 255, 0.85);
+  outline-offset: -1.5px;
+  pointer-events: none;
+}
+.acct-crop-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+/* Beside the picture, the buttons sit level with its lower edge. */
+.acct-crop-side > .acct-card-foot {
+  margin-top: auto;
+}
+.acct-crop-zoomrow {
+  display: grid;
+  gap: 4px;
+}
+.acct-crop-zoom {
+  width: 100%;
+  height: 24px;
+}
+@media (pointer: coarse) {
+  .acct-crop-zoom {
+    height: 44px;
+  }
+}
+.acct-crop-previews {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.acct-crop-preview {
+  flex: none;
+  border-radius: 50%;
+  background: var(--surface-3);
+}
+@media (max-width: 599.98px), (min-width: 760px) and (max-width: 879.98px) {
+  .acct-crop {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .acct-crop-stage {
+    max-width: 320px;
+    justify-self: center;
+  }
+}

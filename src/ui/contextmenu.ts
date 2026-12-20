@@ -10,8 +10,12 @@
  * Bring forward, Send backward, Send to back, Select all, Delete. Always:
  * Paste, Select all; plus Unlock all whenever any element is locked (the
  * keyboard-opened menu never lands on a locked element).
+ * With pen strokes selected: "Turn handwriting into LaTeX" (disabled, with the
+ * reason as a note under it, when it cannot run).
  * Over a PDF page (also a locked one, or one drawn on), or with one selected,
  * the menu also offers "Export annotated PDF".
+ * On a view-only board (store.readOnly) only what reads the board is left:
+ * Copy, Export annotated PDF, Select all.
  * Suppresses the native menu on the canvas only. Closes on Escape, outside
  * click, scroll/zoom, or after running an item. Disabled in export mode and
  * while editing text. Positioned to stay inside the viewport.
@@ -29,6 +33,7 @@ import type { App } from '../app';
 import { screenToWorld } from '../core/camera';
 import { hitTestAll } from '../core/elements';
 import { exportAnnotatedPdf, pdfPageAt, selectedPdfAsset } from '../pdf/export';
+import { HANDWRITING_LABEL, isPenStroke } from '../solve/handwriting';
 import { openMenu, type MenuEntry, type MenuHandle } from './widgets';
 
 const LONG_PRESS_MS = 500;
@@ -64,6 +69,18 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
       icon: 'export',
       onSelect: () => void exportAnnotatedPdf(app, assetId),
     });
+    if (store.readOnly) {
+      if (hit && !store.selection.has(hit.id)) store.setSelection([hit.id]);
+      else if (!hit && store.selection.size > 0) store.setSelection([]);
+      const pdf = pageUnder?.assetId ?? selectedPdfAsset(store);
+      const viewing: MenuEntry[] = [];
+      if (store.selection.size > 0) viewing.push({ label: 'Copy', icon: 'copy', keys: 'Mod+C', onSelect: actions.copy });
+      if (pdf) viewing.push(exportEntry(pdf));
+      if (viewing.length > 0) viewing.push('separator');
+      viewing.push({ label: 'Select all', icon: 'select', keys: 'Mod+A', disabled: !store.elements.some((el) => !el.locked), onSelect: actions.selectAll });
+      show(clientX, clientY, viewing);
+      return;
+    }
     if (lockedHit?.locked) {
       if (store.selection.size > 0) store.setSelection([]);
       const id = lockedHit.id;
@@ -86,6 +103,19 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
     }
 
     const hasSel = store.selection.size > 0;
+    // Offered for pen strokes; when it cannot run, the reason is shown under it.
+    const handwritingEntries = (): MenuEntry[] => {
+      if (!store.selectedElements().some(isPenStroke)) return [];
+      const unavailable = actions.handwritingUnavailable();
+      const entry: MenuEntry = {
+        label: HANDWRITING_LABEL,
+        icon: 'handwriting',
+        command: 'handwritingToLatex',
+        disabled: unavailable !== null,
+        onSelect: actions.handwritingToLatex,
+      };
+      return unavailable === null ? [entry] : [entry, { text: unavailable, kind: 'note' }];
+    };
     const entries: MenuEntry[] = [];
     if (hasSel) {
       entries.push(
@@ -101,6 +131,7 @@ export function mountContextMenu(app: App, root: HTMLElement, canvas: HTMLCanvas
         ...(store.selectedElements().some((el) => el.group !== undefined) ? [{ label: 'Ungroup', icon: 'ungroup' as const, keys: 'Mod+Shift+G', onSelect: actions.ungroupSelection }] : []),
         { label: 'Lock', icon: 'lock', keys: 'Mod+Shift+L', onSelect: actions.lockSelection },
         { label: 'Solve selection', icon: 'solve', onSelect: actions.solveSelection },
+        ...handwritingEntries(),
         'separator',
         { label: 'Bring to front', icon: 'front', keys: 'Shift+]', onSelect: () => actions.reorder('front') },
         { label: 'Bring forward', icon: 'forward', keys: ']', onSelect: () => actions.reorder('forward') },

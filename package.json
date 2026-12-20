@@ -12,7 +12,9 @@
     "preview": "npm run build && vite preview --host",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "node e2e/run.mjs"
+    "e2e": "node e2e/run.mjs",
+    "e2e:accounts": "node e2e/accounts.mjs",
+    "e2e:collab": "node e2e/collab.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

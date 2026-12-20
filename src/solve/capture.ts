@@ -130,6 +130,18 @@ export function captureGeometry(region: Rect, zoom: number): { rect: Rect; width
   return { rect, width: px(rect.w), height: px(rect.h), scale };
 }
 
+/**
+ * The world rectangle a captureGeometry raster covers exactly. renderScene puts
+ * world (rect.x, rect.y) at pixel (0, 0) and draws `scale` px per world unit, so
+ * the image spans width / scale world units: the grown rect, give or take the
+ * rounding of the pixel size (and the long-side cap). Positions the model gives
+ * in pixels of the image map back through this rect (layout.ts, vision.ts).
+ */
+export function capturedRect(rect: Rect, width: number, height: number, scale: number): Rect {
+  if (!(scale > 0) || !Number.isFinite(scale)) return { ...rect };
+  return { x: rect.x, y: rect.y, w: width / scale, h: height / scale };
+}
+
 /** Bytes per btoa call: a multiple of 3, so the pieces concatenate into one valid base64 string. */
 const BASE64_CHUNK_BYTES = 3 * 8192;
 
@@ -164,7 +176,7 @@ function elementsDrawnIn(elements: readonly WBElement[], rect: Rect): WBElement[
  *    (always the light theme: dark ink on white reads best, and 'ink' follows the theme),
  *  - canvas.toBlob('image/png') -> base64 (no data: prefix),
  *  - release the canvas backing store (width = height = 0).
- * typedText = regionText of the same elements.
+ * typedText = regionText of the same elements; worldRect = capturedRect (what the image covers).
  * Rejects with SolveError('invalid', "Could not read that part of the board. (reason)")
  * when the region is unusable or the canvas cannot be created or read back
  * (e.g. a tainted image).
@@ -208,7 +220,7 @@ export async function captureRegion(app: App, region: Rect): Promise<SolveCaptur
     // toBlob throws a SecurityError on a tainted canvas; inside the executor that becomes a rejection.
     const blob = await new Promise<Blob | null>((resolve) => source.toBlob(resolve, 'image/png'));
     if (!blob || blob.size === 0) throw new Error('empty image');
-    return { imageBase64: await blobToBase64(blob), mediaType: 'image/png', width, height, typedText };
+    return { imageBase64: await blobToBase64(blob), mediaType: 'image/png', width, height, typedText, worldRect: capturedRect(rect, width, height, scale) };
   } catch (err) {
     // The reason rides along (short): "could not read" alone cannot be told apart on a phone.
     const reason = err instanceof Error && err.message ? ` (${err.message.slice(0, 60)})` : '';

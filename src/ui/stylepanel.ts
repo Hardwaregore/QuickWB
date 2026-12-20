@@ -100,7 +100,8 @@ const KEYBOARD_MIN_PX = 80;
 
 function needsFor(app: App): Needs | null {
   const { store } = app;
-  if (store.mode === 'export') return null;
+  // Nothing to style on a view-only board (store.readOnly).
+  if (store.mode === 'export' || store.readOnly) return null;
   const n: Needs = { stroke: false, fill: false, width: false, dash: false, arrows: false, font: false, equation: false, highlighterOnly: false, layers: false };
   if (store.editingId !== null) {
     const el = store.getElement(store.editingId);
@@ -672,7 +673,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
   render();
   onEquationModeChange(renderSoon);
   store.subscribe((changed) => {
-    if (changed.has('selection') || changed.has('tool') || changed.has('prefs') || changed.has('mode') || changed.has('editing')) {
+    if (changed.has('selection') || changed.has('tool') || changed.has('prefs') || changed.has('mode') || changed.has('editing') || changed.has('access')) {
       renderSoon();
     } else if (store.selection.size > 0 && (changed.has('elements') || changed.has('camera') || changed.has('history'))) {
       schedule();

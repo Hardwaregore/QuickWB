@@ -11,6 +11,7 @@ import { assetFromBlob } from '../core/assets';
 import { referencedAssetIds } from '../core/serialize';
 import type { Asset, DocumentData, Style, ThemeName } from '../core/types';
 import { ApiFailure, type Api } from './api';
+import { plainName } from './api-wire';
 import type { Capture } from './sync';
 
 export interface BoardSource {
@@ -57,8 +58,9 @@ export function createCapture(source: BoardSource, held: Iterable<string> = []):
   };
 }
 
+/** A name the server takes: trimmed, without the characters it refuses (protocol.ts NAME_CONTROL), within the limit. */
 export function boardName(name: string, suffix = ''): string {
-  const base = name.trim() || 'Board';
+  const base = plainName(name).trim() || 'Board';
   return `${base.slice(0, BOARD_NAME_MAX - suffix.length)}${suffix}`;
 }
 

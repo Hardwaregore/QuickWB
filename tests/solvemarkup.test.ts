@@ -1,0 +1,562 @@
+/**
+ * Structured solve output: the gated schema, the new fields' sanitizing, image
+ * coordinates (vision.ts, capture.ts) and what layout makes of steps, marks on
+ * the picture, sketches and figures. No network, no DOM.
+ */
+import { describe, expect, it } from 'vitest';
+import { HIGHLIGHTER_DEFAULT_COLOR, NOTE_DEFAULT_FILL } from '../src/core/constants';
+import { contentBounds, defaultPrefs, renderBounds, styleForTool } from '../src/core/elements';
+import { rectContainsRect } from '../src/core/geometry';
+import { sanitizeElements } from '../src/core/serialize';
+import type { ImageElement, PathElement, Rect, ShapeElement, TextElement, WBElement } from '../src/core/types';
+import { capturedRect, captureGeometry } from '../src/solve/capture';
+import { applyOptions, buildSolveParams, toCapturePixels } from '../src/solve/client';
+import { displayMath, restoreMathEscapes } from '../src/solve/latex';
+import {
+  ANNOTATION_FONT_MAX_PX,
+  ANNOTATION_FONT_MIN_PX,
+  annotationFontPx,
+  annotationSource,
+  buildSolveBlock,
+  FIGURE_MAX_H_PX,
+  FIGURE_MAX_W_PX,
+  layoutSolveResult,
+  markUpPicture,
+} from '../src/solve/layout';
+import { buildSolveSchema, sanitizeSolveResult } from '../src/solve/schema';
+import {
+  DEFAULT_SOLVE_OPTIONS,
+  DRAWING_KINDS,
+  FIGURE_BOX,
+  SOLVE_LIMITS,
+  type SolveAnnotation,
+  type SolveCapture,
+  type SolveDrawing,
+  type SolveOffer,
+  type SolveResult,
+} from '../src/solve/types';
+import {
+  HIGH_RES_LIMITS,
+  modelImageSize,
+  pictureToWorld,
+  resizedImageSize,
+  solvePicture,
+  STANDARD_LIMITS,
+  toSentPixels,
+  visionLimits,
+  type SolvePicture,
+} from '../src/solve/vision';
+import { rect } from './helpers';
+
+type Json = Record<string, unknown>;
+
+function result(extra: Partial<SolveResult> = {}): SolveResult {
+  return { problem: '', steps: [], answer: '', annotations: [], drawings: [], graphs: [], diagrams: [], figures: [], ...extra };
+}
+function note(text: string, box: [number, number, number, number], extra: Partial<SolveAnnotation> = {}): SolveAnnotation {
+  return { text, color: 'blue', left: box[0], top: box[1], right: box[2], bottom: box[3], side: 'right', ...extra };
+}
+function drawing(kind: SolveDrawing['kind'], points: number[], extra: Partial<SolveDrawing> = {}): SolveDrawing {
+  return { kind, frame: 'picture', points, text: '', color: 'red', size: 'medium', ...extra };
+}
+/** Overlap by more than a shared edge. */
+const overlap = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const texts = (els: readonly WBElement[]): TextElement[] => els.filter((e): e is TextElement => e.type === 'text');
+const boxOf = (el: WBElement): Rect => ({ x: el.x, y: el.y, w: el.w, h: el.h });
+
+// ------------------------------------------------------------------ schema
+
+describe('buildSolveSchema', () => {
+  interface Node {
+    type?: unknown;
+    properties?: Record<string, Node>;
+    required?: unknown;
+    additionalProperties?: unknown;
+    items?: Node;
+    enum?: unknown;
+  }
+  const walk = (node: Node, path: string, out: { path: string; node: Node }[] = []) => {
+    out.push({ path, node });
+    for (const [key, child] of Object.entries(node.properties ?? {})) walk(child, `${path}.${key}`, out);
+    if (node.items) walk(node.items, `${path}[]`, out);
+    return out;
+  };
+  const offers: [SolveOffer, boolean][] = [];
+  for (const annotate of [false, true]) for (const figures of [false, true]) for (const visuals of [false, true]) offers.push([{ annotate, figures }, visuals]);
+
+  it.each(offers)('stays in the structured-output subset for %o (visuals %s)', (offer, visuals) => {
+    const allowedKeys = new Set(['type', 'description', 'properties', 'required', 'additionalProperties', 'items', 'enum']);
+    const allowedTypes = new Set(['object', 'array', 'string', 'number', 'boolean']);
+    const schema = buildSolveSchema(offer, visuals);
+    for (const { path, node } of walk(schema as Node, '$')) {
+      expect(Object.keys(node).filter((k) => !allowedKeys.has(k)), path).toEqual([]);
+      expect(allowedTypes.has(node.type as string), path).toBe(true);
+      if (node.type === 'object') {
+        // Every property required, nothing else allowed: no optional fields.
+        expect(node.additionalProperties, path).toBe(false);
+        expect(node.required, path).toEqual(Object.keys(node.properties ?? {}));
+      }
+      if (node.type === 'array') expect(typeof node.items, path).toBe('object');
+      if (node.enum !== undefined) {
+        expect(node.type, path).toBe('string');
+        expect((node.enum as unknown[]).length, path).toBeGreaterThan(0);
+      }
+    }
+    expect(JSON.parse(JSON.stringify(schema))).toEqual(schema);
+  });
+
+  it('offers only what is allowed', () => {
+    const keys = (offer: SolveOffer, visuals = true) => Object.keys(buildSolveSchema(offer, visuals).properties);
+    const frames = (offer: SolveOffer, visuals = true) =>
+      (buildSolveSchema(offer, visuals).properties as unknown as { drawings?: { items: { properties: { frame: { enum: string[] } } } } }).drawings?.items
+        .properties.frame.enum;
+    expect(keys({ annotate: true, figures: true })).toEqual(['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams', 'figures']);
+    expect(keys({ annotate: false, figures: false })).toEqual(['problem', 'steps', 'answer', 'drawings', 'graphs', 'diagrams']);
+    expect(keys({ annotate: false, figures: false }, false)).toEqual(['problem', 'steps', 'answer', 'graphs', 'diagrams']);
+    expect(frames({ annotate: true, figures: false })).toEqual(['picture', 'figure']);
+    expect(frames({ annotate: false, figures: false })).toEqual(['figure']);
+    expect(frames({ annotate: true, figures: false }, false)).toEqual(['picture']);
+    expect(keys({ annotate: false, figures: true })).toContain('figures');
+  });
+
+  it('describes the drawing kinds of types.ts', () => {
+    const schema = buildSolveSchema({ annotate: true, figures: false }) as unknown as {
+      properties: { drawings: { items: { properties: { kind: { enum: string[] } } } } };
+    };
+    expect(schema.properties.drawings.items.properties.kind.enum).toEqual([...DRAWING_KINDS]);
+  });
+});
+
+// ------------------------------------------------------------------ sanitizing
+
+describe('sanitizing the new fields', () => {
+  const clean = (value: Json) => sanitizeSolveResult(value);
+
+  it('sets several lines of maths in one environment', () => {
+    expect(displayMath('2x + 3 &= 11 \\\\ 2x &= 8')).toBe('\\begin{aligned}2x + 3 &= 11 \\\\ 2x &= 8\\end{aligned}');
+    expect(displayMath('a = 1\nb = 2')).toBe('\\begin{gathered}a = 1 \\\\ b = 2\\end{gathered}');
+    expect(displayMath('$$x = 4$$')).toBe('x = 4');
+    expect(displayMath('\\[ x = 4 \\]')).toBe('x = 4');
+    expect(displayMath('x &= 4')).toBe('\\begin{aligned}x &= 4\\end{aligned}');
+    expect(displayMath(' \n ')).toBe('');
+    // An environment the model chose is kept as it is.
+    expect(displayMath('f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}')).toBe('f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}');
+  });
+
+  it('repairs escapes in maths-only text, and reads a literal backslash-n as a line break', () => {
+    expect(restoreMathEscapes('\frac{1}{2} \neq \beta \times \rho')).toBe('\\frac{1}{2} \\neq \\beta \\times \\rho');
+    expect(restoreMathEscapes('x = 1\\ny = 2')).toBe('x = 1\ny = 2');
+    expect(restoreMathEscapes('a \\neq b \\nabla f')).toBe('a \\neq b \\nabla f');
+    const step = clean({ steps: [{ title: '', text: '', math: 'x &= 1\\ny &= 2' }] }).steps[0];
+    expect(step.math).toBe('\\begin{aligned}x &= 1 \\\\ y &= 2\\end{aligned}');
+  });
+
+  it('cleans steps: no "Step 1:" in titles, no Markdown, empty steps dropped, a legacy solution string becomes one step', () => {
+    const r = clean({
+      steps: [
+        { title: 'Step 1: Isolate x', text: '**Subtract** 3.', math: '$2x = 8$' },
+        { title: '2) Halve', text: '', math: '' },
+        { title: ' ', text: '', math: '' },
+        'not a step',
+      ],
+    });
+    expect(r.steps).toEqual([
+      { title: 'Isolate x', text: 'Subtract 3.', math: '2x = 8' },
+      { title: 'Halve', text: '', math: '' },
+    ]);
+    expect(clean({ solution: 'x = 4\nbecause' }).steps).toEqual([{ title: '', text: 'x = 4\nbecause', math: '' }]);
+    const many = clean({ steps: Array.from({ length: 40 }, (_, i) => ({ title: `t${i}`, text: '', math: '' })) }).steps;
+    expect(many).toHaveLength(SOLVE_LIMITS.steps);
+    // Maths over its limit is left out, never cut into something that does not typeset.
+    expect(clean({ steps: [{ title: 'a', text: '', math: 'x'.repeat(SOLVE_LIMITS.stepMathChars + 1) }] }).steps[0].math).toBe('');
+  });
+
+  it('orders annotation boxes and ignores invalid entries', () => {
+    const r = clean({
+      annotations: [
+        { text: 'ok', color: 'purple', left: 90, top: 80, right: 10, bottom: 20, side: 'Below' },
+        { text: '', left: 0, top: 0, right: 1, bottom: 1, side: 'right' },
+        { text: 'far', color: 'teal', left: -5, top: 1e9, right: NaN, bottom: '3', side: 'sideways' },
+        null,
+      ],
+    });
+    expect(r.annotations).toEqual([
+      { text: 'ok', color: 'purple', left: 10, top: 20, right: 90, bottom: 80, side: 'below' },
+      { text: 'far', color: 'ink', left: 0, top: 0, right: 0, bottom: 100_000, side: 'right' },
+    ]);
+  });
+
+  it('clamps drawings, thins long strokes and drops what cannot be drawn', () => {
+    const long = Array.from({ length: 2000 }, (_, i) => [i, i % 7]).flat();
+    const r = clean({
+      drawings: [
+        { kind: 'pen', frame: 'picture', points: long, text: 'x', color: 'blue', size: 'large' },
+        { kind: 'rect', frame: 'figure', points: [-10, -10, 900, 900, 5, 5], text: '', color: 'green', size: 'small' },
+        { kind: 'ellipse', frame: 'figure', points: [5, 5, 5, 50], text: '', color: 'red', size: 'small' },
+        { kind: 'line', frame: 'picture', points: [3, 3, 3, 3], text: '', color: 'red', size: 'small' },
+        { kind: 'text', frame: 'picture', points: [1, 2], text: '', color: 'red', size: 'small' },
+        { kind: 'note', frame: 'nowhere', points: [1, 2, 3, 4], text: 'Check units', color: 'ink', size: 'tiny' },
+        { kind: 'pen', frame: 'picture', points: [1, 1, 1, 1, 1, 1], text: '', color: 'red', size: 'small' },
+        { kind: 'pen', frame: 'picture', points: [1, NaN, 2, 2, 3, 3, 4], text: '', color: 'red', size: 'small' },
+        { kind: 'spray', frame: 'picture', points: [1, 1, 2, 2], text: '', color: 'red', size: 'small' },
+      ],
+    });
+    const [pen, box, sticky, short] = r.drawings;
+    expect(r.drawings).toHaveLength(4);
+    expect(pen.points).toHaveLength(2 * SOLVE_LIMITS.pointsPerDrawing);
+    // The ends of the stroke are kept.
+    expect(pen.points.slice(0, 2)).toEqual([0, 0]);
+    expect(pen.points.slice(-2)).toEqual([1999, 1999 % 7]);
+    expect(pen.text).toBe('');
+    expect(box.points).toEqual([0, 0, FIGURE_BOX.width, FIGURE_BOX.height]);
+    expect(sticky).toEqual({ kind: 'note', frame: 'picture', points: [1, 2], text: 'Check units', color: 'ink', size: 'medium' });
+    // The pair with a bad half is dropped, and so is the odd number at the end.
+    expect(short.points).toEqual([2, 2, 3, 3]);
+  });
+
+  it('keeps figure LaTeX whole, restores eaten escapes, and drops one that is too long', () => {
+    const tikz = '\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\node at (0,0) {A};\n\\end{tikzpicture}';
+    expect(clean({ figures: [{ title: 'T', tikz }] }).figures).toEqual([{ title: 'T', tikz }]);
+    // One backslash in the JSON: "\b" became a backspace, "\n" of "\node" a line break, "\f" a form feed.
+    const eaten = '\begin{tikzpicture}\n\fill (0,0) circle (1);\node at (0,0) {A};\\end{tikzpicture}';
+    expect(clean({ figures: [{ title: '', tikz: eaten }] }).figures[0].tikz).toBe('\\begin{tikzpicture}\n\\fill (0,0) circle (1);\n\\node at (0,0) {A};\\end{tikzpicture}');
+    expect(clean({ figures: [{ title: '', tikz: 'x'.repeat(SOLVE_LIMITS.figureSourceChars + 1) }] }).figures).toEqual([]);
+    expect(clean({ figures: [{ title: '', tikz: '  ' }, {}, { title: 'b', tikz: 'y' }] }).figures).toEqual([{ title: 'b', tikz: 'y' }]);
+    expect(clean({ figures: Array.from({ length: 9 }, () => ({ title: '', tikz: 'z' })) }).figures).toHaveLength(SOLVE_LIMITS.figures);
+  });
+});
+
+// ------------------------------------------------------------------ gating in the client
+
+describe('what the request offers and keeps', () => {
+  const capture: SolveCapture = { imageBase64: 'AAAA', mediaType: 'image/png', width: 800, height: 600, typedText: [] };
+  const settings = { apiKey: 'sk-ant-test', model: 'claude-opus-5-5' };
+  const props = (params: ReturnType<typeof buildSolveParams>) =>
+    Object.keys((params.output_config?.format as unknown as { schema: { properties: Json } }).schema.properties);
+
+  it('asks for annotations and the picture size only when annotating is on and there is a picture', () => {
+    const on = buildSolveParams(capture, settings, { annotate: true, figures: false });
+    expect(props(on)).toContain('annotations');
+    expect(JSON.stringify(on.messages)).toContain('The picture is 800 × 600 pixels.');
+    const off = buildSolveParams(capture, { ...settings, annotate: false });
+    expect(props(off)).not.toContain('annotations');
+    expect(JSON.stringify(off.messages)).not.toContain('pixels');
+    expect(off.system).not.toContain('Writing on the picture');
+    // No picture: nothing to write on, whatever the offer says.
+    const blank = buildSolveParams({ ...capture, imageBase64: '', question: 'What is 2 + 2?' }, settings, { annotate: true, figures: false });
+    expect(props(blank)).not.toContain('annotations');
+  });
+
+  it('offers figures only when asked to and visuals are on', () => {
+    expect(props(buildSolveParams(capture, settings))).not.toContain('figures');
+    const offered = buildSolveParams(capture, settings, { annotate: false, figures: true });
+    expect(props(offered)).toContain('figures');
+    expect(offered.system).toContain('pdflatex');
+    expect(props(buildSolveParams(capture, { ...settings, visuals: false }, { annotate: false, figures: true }))).not.toContain('figures');
+  });
+
+  it('drops what was not offered, even when the model sends it', () => {
+    const everything = result({
+      answer: 'x = 4',
+      steps: [{ title: 'a', text: '', math: '' }],
+      annotations: [note('x = 4', [0, 0, 10, 10])],
+      drawings: [drawing('pen', [0, 0, 5, 5]), drawing('pen', [0, 0, 5, 5], { frame: 'figure' })],
+      figures: [{ title: '', tikz: 'x' }],
+    });
+    const none = applyOptions(everything, DEFAULT_SOLVE_OPTIONS, { annotate: false, figures: false });
+    expect(none.annotations).toEqual([]);
+    expect(none.drawings.map((d) => d.frame)).toEqual(['figure']);
+    expect(none.figures).toEqual([]);
+    const noVisuals = applyOptions(everything, { ...DEFAULT_SOLVE_OPTIONS, visuals: false }, { annotate: true, figures: true });
+    expect(noVisuals.drawings.map((d) => d.frame)).toEqual(['picture']);
+    expect(noVisuals.figures).toEqual([]);
+    // "Show work" off: the answer and the annotations, no steps.
+    const answerOnly = applyOptions(everything, { ...DEFAULT_SOLVE_OPTIONS, showWork: false }, { annotate: true, figures: true });
+    expect(answerOnly.steps).toEqual([]);
+    expect(answerOnly.annotations).toHaveLength(1);
+    const onlySteps = result({ steps: [{ title: '', text: 'There is no question here.', math: '' }] });
+    expect(applyOptions(onlySteps, { ...DEFAULT_SOLVE_OPTIONS, showWork: false }, { annotate: true, figures: true })).toEqual(onlySteps);
+  });
+});
+
+// ------------------------------------------------------------------ image coordinates
+
+describe('image coordinates', () => {
+  it('knows which models see pictures at high resolution', () => {
+    for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-4-7']) {
+      expect(visionLimits(id), id).toBe(HIGH_RES_LIMITS);
+    }
+    for (const id of ['claude-sonnet-4-5', 'claude-sonnet-4-20250514', 'claude-3-5-sonnet', 'some-other-model', '']) {
+      expect(visionLimits(id), id).toBe(STANDARD_LIMITS);
+    }
+  });
+
+  it('computes the size the API resizes to, as the guide does', () => {
+    expect(resizedImageSize(1920, 1080, STANDARD_LIMITS)).toEqual({ width: 1456, height: 819 });
+    expect(resizedImageSize(1075, 1520, STANDARD_LIMITS)).toEqual({ width: 924, height: 1307 });
+    expect(resizedImageSize(800, 600, STANDARD_LIMITS)).toEqual({ width: 800, height: 600 });
+    // The longest capture fits the high-resolution limits as it is, whatever its shape.
+    for (const [w, h] of [[1568, 1568], [1568, 64], [1568, 1100]]) expect(resizedImageSize(w, h, HIGH_RES_LIMITS)).toEqual({ width: w, height: h });
+  });
+
+  it('maps positions the model gives back to the image as sent', () => {
+    // An unknown model sees a 1568 x 1568 capture smaller: its pixels are scaled back up.
+    const seen = modelImageSize(1568, 1568, 'some-other-model');
+    expect(seen.width).toBeLessThan(1568);
+    const p = toSentPixels({ x: seen.width / 2, y: seen.height }, seen, { width: 1568, height: 1568 });
+    expect(p.x).toBeCloseTo(784, 9);
+    expect(p.y).toBeCloseTo(1568, 9);
+    // Positions off the picture are clamped onto it.
+    expect(toSentPixels({ x: -50, y: 1e9 }, seen, { width: 1568, height: 1568 })).toEqual({ x: 0, y: 1568 });
+
+    const capture: SolveCapture = { imageBase64: 'AAAA', mediaType: 'image/png', width: 1568, height: 1568, typedText: [] };
+    const r = result({ annotations: [note('a', [seen.width / 4, 0, seen.width / 2, seen.height / 2])], drawings: [drawing('line', [0, 0, seen.width, seen.height])] });
+    const mapped = toCapturePixels(r, capture, 'some-other-model');
+    expect(mapped.annotations[0].left).toBeCloseTo(392, 6);
+    expect(mapped.annotations[0].bottom).toBeCloseTo(784, 6);
+    expect(mapped.drawings[0].points.map((v) => Math.round(v))).toEqual([0, 0, 1568, 1568]);
+    // The offered models see the capture as it is: nothing moves.
+    expect(toCapturePixels(r, capture, 'claude-opus-5-5').annotations[0].left).toBeCloseTo(seen.width / 4, 9);
+    // Without a picture, positions on it mean nothing.
+    expect(toCapturePixels(r, { ...capture, imageBase64: '' }, 'claude-opus-5-5')).toMatchObject({ annotations: [], drawings: [] });
+  });
+
+  it('exposes the world rectangle the sent image covers, for a scaled capture too', () => {
+    for (const zoom of [1, 0.37, 2.5, 1e-9, 1e9]) {
+      // A region whose pixel size is rounded, at a zoom where the upscale cap or the long-side cap decides the scale.
+      const region = { x: 13.3 / zoom, y: -7.1 / zoom, w: 777.7 / zoom, h: 333.3 / zoom };
+      const { rect: grown, width, height, scale } = captureGeometry(region, zoom);
+      const covered = capturedRect(grown, width, height, scale);
+      expect(covered.x).toBe(grown.x);
+      expect(covered.y).toBe(grown.y);
+      expect(covered.w).toBeCloseTo(width / scale, 9);
+      // The rounding of the pixel size is what separates the two, never more than a pixel.
+      expect(Math.abs(covered.w - grown.w) * scale).toBeLessThanOrEqual(0.5 + 1e-9);
+      const picture = solvePicture(width, height, covered) as SolvePicture;
+      // Pixel (u, v) is where renderScene drew world (rect.x + u / scale, rect.y + v / scale).
+      const p = pictureToWorld(picture, width / 2, height / 3);
+      expect((p.x - grown.x) * scale).toBeCloseTo(width / 2, 6);
+      expect((p.y - grown.y) * scale).toBeCloseTo(height / 3, 6);
+      // In pixels of the picture (world numbers are huge or tiny at extreme zooms).
+      const px = (p: { x: number; y: number }) => ({ u: (p.x - grown.x) * scale, v: (p.y - grown.y) * scale });
+      const corner = px(pictureToWorld(picture, width, height));
+      expect(corner.u).toBeCloseTo(width, 4);
+      expect(corner.v).toBeCloseTo(height, 4);
+      // Clamped onto the picture.
+      const off = px(pictureToWorld(picture, -10, 1e9));
+      expect(off.u).toBe(0);
+      expect(off.v).toBeCloseTo(height, 4);
+    }
+    expect(solvePicture(0, 10, { x: 0, y: 0, w: 1, h: 1 })).toBeNull();
+    expect(solvePicture(10, 10, undefined)).toBeNull();
+    expect(solvePicture(10, 10, { x: 0, y: 0, w: NaN, h: 1 })).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------ the picture
+
+/** A picture of 1000 x 800 px covering a world rect at half that size (a capture scaled 2 px per unit) at x = 100, y = 50. */
+const PICTURE: SolvePicture = { width: 1000, height: 800, rect: { x: 100, y: 50, w: 500, h: 400 } };
+
+describe('writing on the picture', () => {
+  it('maps an annotation’s pixel box to the world, exactly', () => {
+    const source = annotationSource(PICTURE, note('a', [200, 100, 400, 300]));
+    expect(source).toEqual({ x: 200, y: 100, w: 100, h: 100 });
+  });
+
+  it('writes each answer right next to its own problem', () => {
+    // Three problems down the left half of a worksheet photo; free space to their right.
+    const problems: [number, number, number, number][] = [
+      [40, 40, 460, 200],
+      [40, 300, 460, 460],
+      [40, 560, 460, 720],
+    ];
+    const r = result({ annotations: problems.map((box, i) => note(`$x = ${i + 1}$`, box)) });
+    const marks = markUpPicture(r, PICTURE, 1, []);
+    expect(marks.unplaced).toEqual([]);
+    const labels = texts(marks.elements);
+    expect(labels.map((t) => t.text)).toEqual(['$x = 1$', '$x = 2$', '$x = 3$']);
+    labels.forEach((label, i) => {
+      const source = annotationSource(PICTURE, r.annotations[i]);
+      const card = marks.elements.find((e) => e.type === 'rect' && e.group === label.group) as ShapeElement;
+      // Beside its own problem: to the right, top-aligned, a small gap away; inside the picture.
+      expect(card.x).toBeGreaterThan(source.x + source.w);
+      expect(card.x - (source.x + source.w)).toBeLessThan(10);
+      expect(Math.abs(card.y - source.y)).toBeLessThan(2);
+      expect(rectContainsRect(PICTURE.rect, boxOf(card))).toBe(true);
+      // Covers none of the problems.
+      for (const box of problems) expect(overlap(boxOf(card), annotationSource(PICTURE, note('', box)))).toBe(false);
+    });
+  });
+
+  it('never lets two annotations overlap, and keeps them inside or next to the picture', () => {
+    // Twelve annotations that all belong to the same spot.
+    const r = result({ annotations: Array.from({ length: 12 }, (_, i) => note(`note ${i}`, [450, 350, 550, 450], { side: 'below' })) });
+    const marks = markUpPicture(r, PICTURE, 1, []);
+    const cards = marks.elements.filter((e): e is ShapeElement => e.type === 'rect');
+    expect(cards.length + marks.unplaced.length).toBe(12);
+    expect(cards.length).toBeGreaterThan(6);
+    for (let i = 0; i < cards.length; i++) {
+      for (let j = i + 1; j < cards.length; j++) expect(overlap(boxOf(cards[i]), boxOf(cards[j])), `${i} ${j}`).toBe(false);
+      const near = { x: PICTURE.rect.x - cards[i].w - 10, y: PICTURE.rect.y - cards[i].h - 10, w: PICTURE.rect.w + 2 * cards[i].w + 20, h: PICTURE.rect.h + 2 * cards[i].h + 20 };
+      expect(rectContainsRect(near, boxOf(cards[i]))).toBe(true);
+    }
+  });
+
+  it('keeps clear of what is written on the picture, but not of the photo it is on', () => {
+    const photo = rect('photo', 90, 40, 520, 420);
+    // Handwriting to the right of the problem: the side the model asked for is taken.
+    const ink = rect('ink', 310, 100, 280, 60);
+    const r = result({ annotations: [note('answer', [100, 100, 400, 220])] });
+    const marks = markUpPicture(r, PICTURE, 1, [photo, ink]);
+    const card = marks.elements.find((e) => e.type === 'rect') as ShapeElement;
+    expect(overlap(boxOf(card), renderBounds(ink))).toBe(false);
+    expect(overlap(boxOf(card), annotationSource(PICTURE, r.annotations[0]))).toBe(false);
+  });
+
+  it('gives annotations a light card, dark text and a type size that follows the picture on screen', () => {
+    const r = result({ annotations: [note('x = 4', [0, 0, 100, 100], { color: 'ink' }), note('wrong sign', [600, 0, 700, 100], { color: 'red' })] });
+    const marks = markUpPicture(r, PICTURE, 1, []);
+    const [a, b] = texts(marks.elements);
+    expect(a.style.stroke).toBe('#1b1b1f');
+    expect(b.style.stroke).toBe('#e03131');
+    const card = marks.elements.find((e) => e.type === 'rect' && e.group === a.group) as ShapeElement;
+    expect(card.style.fill).toBe('#ffffffeb');
+    expect(marks.elements.indexOf(card)).toBeLessThan(marks.elements.indexOf(a));
+    expect(sanitizeElements(marks.elements)).toEqual(marks.elements);
+    // 500 world units on screen at zoom 1 is 500 px: 2.2 % of it, within bounds.
+    expect(annotationFontPx(PICTURE, 1)).toBe(ANNOTATION_FONT_MIN_PX);
+    expect(annotationFontPx(PICTURE, 1.5)).toBe(17);
+    expect(annotationFontPx(PICTURE, 100)).toBe(ANNOTATION_FONT_MAX_PX);
+    // The same on screen at any zoom.
+    for (const zoom of [1e-9, 1e9]) {
+      const deep: SolvePicture = { ...PICTURE, rect: { x: 100 / zoom, y: 50 / zoom, w: 500 / zoom, h: 400 / zoom } };
+      const t = texts(markUpPicture(r, deep, zoom, []).elements)[0];
+      expect(t.style.fontSize * zoom).toBeCloseTo(a.style.fontSize, 6);
+      expect(t.x * zoom).toBeCloseTo(a.x, 4);
+    }
+  });
+
+  it('puts an annotation that finds no place in the answer column', () => {
+    // Too long to fit anywhere near a tiny picture... at a zoom where its text is large.
+    const tiny: SolvePicture = { width: 100, height: 100, rect: { x: 0, y: 0, w: 10, h: 10 } };
+    const crowd = Array.from({ length: 24 }, (_, i) => note(`a much longer remark number ${i} that needs room`, [0, 0, 100, 100]));
+    const marks = markUpPicture(result({ annotations: crowd }), tiny, 1, []);
+    expect(marks.unplaced.length).toBeGreaterThan(0);
+    const block = layoutSolveResult(result({ annotations: crowd }), tiny.rect, [], 1, { picture: tiny });
+    const written = texts(block.elements).map((t) => t.text.replace(/\n/g, ' '));
+    for (const a of crowd) expect(written).toContain(a.text);
+    // Nothing written twice, nothing overlapping.
+    expect(written).toHaveLength(crowd.length);
+  });
+
+  it('without a picture, annotations are lines of the answer column', () => {
+    const block = buildSolveBlock(result({ answer: 'x = 4', annotations: [note('first: 3', [0, 0, 1, 1])] }), { x: 0, y: 0 }, 1);
+    expect(texts(block.elements).map((t) => t.text)).toEqual(['Answer: x = 4', 'first: 3']);
+  });
+});
+
+describe('drawings', () => {
+  it('become the board’s own elements, styled as the tools make them, at the world position of their pixels', () => {
+    const r = result({
+      drawings: [
+        drawing('pen', [0, 0, 100, 50, 200, 0], { color: 'blue', size: 'small' }),
+        drawing('highlighter', [100, 100, 500, 100], { color: 'ink' }),
+        drawing('ellipse', [300, 300, 100, 200]),
+        drawing('rect', [0, 0, 1000, 800], { color: 'green', size: 'large' }),
+        drawing('line', [0, 700, 400, 700]),
+        drawing('arrow', [900, 100, 600, 300]),
+        drawing('text', [600, 400], { text: 'sign!' }),
+        drawing('note', [700, 500], { text: 'Check the units', color: 'ink' }),
+      ],
+    });
+    const zoom = 2;
+    const { elements } = markUpPicture(r, PICTURE, zoom, []);
+    expect(elements.map((e) => e.type)).toEqual(['path', 'path', 'ellipse', 'rect', 'line', 'line', 'text', 'note']);
+    const [pen, marker, ring, frame, line, arrow, label, sticky] = elements;
+    const prefs = defaultPrefs();
+
+    const p = pen as PathElement;
+    expect(p.highlighter).toBe(false);
+    expect(p.style).toEqual(styleForTool({ ...prefs, stroke: '#1971c2', strokeWidth: 2 }, zoom, 'pen'));
+    expect([p.x, p.y, p.w, p.h]).toEqual([100, 50, 100, 25]);
+    expect(p.points).toEqual([0, 0, 50, 25, 100, 0]);
+    const m = marker as PathElement;
+    expect(m.highlighter).toBe(true);
+    expect(m.style.stroke).toBe(HIGHLIGHTER_DEFAULT_COLOR);
+    expect(m.style.strokeWidth).toBeCloseTo((4 * 5) / zoom, 9);
+    expect(boxOf(ring)).toEqual({ x: 150, y: 150, w: 100, h: 50 });
+    expect(boxOf(frame)).toEqual(PICTURE.rect);
+    expect(frame.style.strokeWidth).toBeCloseTo(8 / zoom, 9);
+    expect(line.style).toMatchObject({ arrowStart: 'none', arrowEnd: 'none' });
+    expect(arrow.style.arrowEnd).toBe('arrow');
+    expect([label.x, label.y]).toEqual([400, 250]);
+    expect((label as TextElement).text).toBe('sign!');
+    expect(sticky.style.fill).toBe(NOTE_DEFAULT_FILL);
+    expect((sticky as ShapeElement).text).toBe('Check the units');
+    expect([sticky.x, sticky.y]).toEqual([450, 300]);
+    expect(sanitizeElements(elements)).toEqual(elements);
+  });
+
+  it('draws a sketch of the figure frame into the answer column, and never more than there is', () => {
+    const r = result({
+      answer: 'x = 4',
+      drawings: [
+        drawing('pen', [0, 0, 400, 300], { frame: 'figure' }),
+        drawing('text', [200, 150], { frame: 'figure', text: 'slope' }),
+        drawing('pen', [0, 0, 10, 10]),
+      ],
+    });
+    const block = buildSolveBlock(r, { x: 0, y: 0 }, 1);
+    const paths = block.elements.filter((e) => e.type === 'path');
+    // The picture's drawing has no picture to go on.
+    expect(paths).toHaveLength(1);
+    expect([paths[0].w, paths[0].h]).toEqual([400, 300]);
+    const answer = texts(block.elements).find((t) => t.text === 'Answer: x = 4') as TextElement;
+    expect(paths[0].y).toBeGreaterThan(answer.y + answer.h);
+  });
+});
+
+describe('the whole block with a picture', () => {
+  it('keeps the column clear of the marks, and the bounds cover both', () => {
+    const region = { x: 120, y: 70, w: 460, h: 360 };
+    const r = result({
+      answer: 'x = 4',
+      steps: [{ title: 'a', text: 'b', math: '' }],
+      annotations: [note('x = 4', [40, 700, 300, 790], { side: 'below' })],
+      drawings: [drawing('line', [0, 790, 1000, 790])],
+    });
+    const block = layoutSolveResult(r, region, [], 1, { picture: PICTURE });
+    const card = block.elements.find((e) => e.type === 'rect' && e.group !== undefined && texts(block.elements).some((t) => t.group === e.group && t.text === 'x = 4')) as WBElement;
+    const column = block.elements.filter((e) => e.type === 'text' && (e as TextElement).text === 'a');
+    expect(column).toHaveLength(1);
+    expect(overlap(renderBounds(column[0]), renderBounds(card))).toBe(false);
+    const all = contentBounds(block.elements) as Rect;
+    expect(block.bounds).toEqual(all);
+  });
+});
+
+describe('LaTeX figures in the column', () => {
+  it('shows page 1 of the PDF, sized from its page size, below the rest', () => {
+    const figures = [
+      { assetId: 'pdf-1', title: 'Triangle', width: 144, height: 108 },
+      { assetId: 'pdf-2', title: '', width: 2000, height: 100 },
+      { assetId: 'pdf-3', title: '', width: 0, height: 100 },
+    ];
+    const block = buildSolveBlock(result({ answer: 'x = 4' }), { x: 0, y: 0 }, 1, figures);
+    const images = block.elements.filter((e): e is ImageElement => e.type === 'image');
+    expect(images.map((i) => [i.assetId, i.page])).toEqual([
+      ['pdf-1', 1],
+      ['pdf-2', 1],
+    ]);
+    // 144 x 108 pt is 192 x 144 px: enlarged by 1.5 at most.
+    expect(images[0].w).toBeCloseTo(288, 6);
+    expect(images[0].w / images[0].h).toBeCloseTo(4 / 3, 9);
+    expect(images[1].w).toBeCloseTo(FIGURE_MAX_W_PX, 6);
+    for (const image of images) expect(image.h).toBeLessThanOrEqual(FIGURE_MAX_H_PX + 1e-9);
+    expect(images[0].style.opacity).toBe(1);
+    const title = texts(block.elements).find((t) => t.text === 'Triangle') as TextElement;
+    expect(title.y + title.h).toBeLessThanOrEqual(images[0].y);
+    expect(sanitizeElements(block.elements)).toEqual(block.elements);
+  });
+});

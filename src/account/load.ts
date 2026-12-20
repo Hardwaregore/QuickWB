@@ -6,8 +6,12 @@
  * the caller must then not save over it. An asset that cannot be downloaded does
  * not fail the load; its id is reported in `held`, which keeps it listed (and so
  * stored) on every save; one the server never received is also in `missing`.
+ *
+ * A shared board (the record has `live`) is opened live (collab/liveboard.ts):
+ * its camera, preferences and theme are this person's own (BoardRecord.view),
+ * falling back to the stored board's.
  */
-import type { BoardMeta, BoardRecord } from '../../server/protocol';
+import type { AiTool, BoardMeta, BoardRecord } from '../../server/protocol';
 import { defaultPrefs } from '../core/elements';
 import { referencedAssetIds, sanitizeDocument, sanitizeStyle } from '../core/serialize';
 import type { Asset, DocumentData, Style, ThemeName } from '../core/types';
@@ -33,6 +37,10 @@ export interface LoadedBoard {
   readonly dropped: number;
   /** Never saved yet. */
   readonly fresh: boolean;
+  /** AI tools the board's organization turned off for this user here (BoardRecord.aiOff; [] for a personal board). Solve wiring. */
+  readonly aiOff: readonly AiTool[];
+  /** The record as the server sent it (a live board's engine starts from it). */
+  readonly record: BoardRecord;
 }
 
 export class BoardLoadError extends Error {
@@ -42,11 +50,29 @@ export class BoardLoadError extends Error {
   }
 }
 
-/** The last-opened board, else the newest, else a new "My board". */
+/**
+ * The last-opened board, else the user's own newest one (not somebody else's
+ * that happened to change last), else the newest they can open, else a new
+ * "My board".
+ */
 export async function chooseBoard(api: Api, lastId: string | undefined): Promise<BoardMeta> {
   const boards = await api.listBoards();
-  const newest = [...boards].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const byAge = [...boards].sort((a, b) => b.updatedAt - a.updatedAt);
+  const newest = byAge.find((b) => b.access.role === 'owner') ?? byAge[0];
   return boards.find((b) => b.id === lastId) ?? newest ?? (await api.createBoard(FIRST_BOARD_NAME));
+}
+
+/** A live board's own view for this person (BoardRecord.view) over the stored board's. */
+export function withOwnView(
+  record: Pick<BoardRecord, 'live' | 'view'>,
+  read: Pick<LoadedBoard, 'doc' | 'prefs' | 'theme'>,
+): Pick<LoadedBoard, 'doc' | 'prefs' | 'theme'> {
+  const view = record.live ? record.view : null;
+  if (!view) return read;
+  const camera = sanitizeDocument({ elements: [], camera: view.camera }).camera ?? read.doc.camera;
+  const doc: DocumentData = camera ? { elements: read.doc.elements, camera } : { elements: read.doc.elements };
+  const theme = view.theme === 'light' || view.theme === 'dark' ? view.theme : read.theme;
+  return { doc, prefs: sanitizeStyle(view.prefs, read.prefs), theme };
 }
 
 function isRec(v: unknown): v is Record<string, unknown> {
@@ -89,8 +115,9 @@ export async function downloadAsset(api: Api, boardId: string, meta: { id: strin
 
 export async function loadBoard(api: Api, id: string, progress?: (done: number, total: number) => void): Promise<LoadedBoard> {
   const record = await api.getBoard(id);
-  const read = readBoardData(record);
-  const stored = new Map(record.assets.map((a) => [a.id, a] as const));
+  const stored = readBoardData(record);
+  const read = { ...stored, ...withOwnView(record, stored) };
+  const files = new Map(record.assets.map((a) => [a.id, a] as const));
   const needed = [...referencedAssetIds(read.doc.elements)];
   const assets: Asset[] = [];
   const held: string[] = [];
@@ -100,7 +127,7 @@ export async function loadBoard(api: Api, id: string, progress?: (done: number, 
   const worker = async (): Promise<void> => {
     while (next < needed.length) {
       const assetId = needed[next++];
-      const meta = stored.get(assetId);
+      const meta = files.get(assetId);
       const asset = meta ? await downloadAsset(api, id, meta) : null;
       if (asset) assets.push(asset);
       else {
@@ -111,5 +138,5 @@ export async function loadBoard(api: Api, id: string, progress?: (done: number, 
     }
   };
   await Promise.all(Array.from({ length: Math.min(DOWNLOADS_AT_ONCE, needed.length) }, worker));
-  return { meta: record.meta, ...read, assets, known: [...stored.keys()], held, missing };
+  return { meta: record.meta, ...read, assets, known: [...files.keys()], held, missing, aiOff: record.aiOff, record };
 }

@@ -2,8 +2,9 @@
 // through real input (clicks, drags, keys, wheel, file chooser, downloads) and
 // prints one PASS/FAIL line per test. Exits non-zero on any failure.
 // The account server it mounts gets a throwaway data directory (never ./data).
-// The account suite (accounts.mjs) runs afterwards, with the same filter.
+// The account suites (accounts.mjs, collab.mjs) run afterwards, with the same filter.
 // Usage: npm run e2e  [-- <substring filter>]
+// E2E_ONLY=local runs only this file's tests, E2E_ONLY=accounts only the account suites.
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,6 +14,7 @@ import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
 import { runAccountTests } from './accounts.mjs';
+import { runCollabTests } from './collab.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'e2e', 'out');
@@ -2262,24 +2264,34 @@ test('import frames the group clear of the toolbar and the style panel', async (
 const CLAUDE_API = 'https://api.anthropic.com/';
 const SOLVE_KEY = 'sk-ant-api03-quickwb-e2e-0123456789abcdefghijklmnopqrstuvwxyz-AA';
 const SOLVE_NEEDS_ACCOUNT = 'Solve needs an account: sign in to use it.';
+/** The Solve bar and its chip (the handwriting-to-LaTeX bar uses the same classes). */
+const SOLVE_BAR = '.solve-bar:not(.handwriting-bar)';
+const SOLVE_CHIP = `${SOLVE_BAR} .solve-chip`;
 
 const curve = (kind, expr, over = {}) => ({ kind, expr, expr2: '', tMin: 0, tMax: 0, label: '', color: 'blue', dashed: false, ...over });
 const item = (kind, x1, y1, x2, y2, over = {}) => ({ kind, x1, y1, x2, y2, text: '', color: 'ink', dashed: false, filled: false, ...over });
 
-/** A plain worked answer: it becomes three text elements (problem, answer, solution). */
+/** A plain worked answer in two numbered steps, then the answer in its box (LINEAR_TYPES / LINEAR_TEXTS). */
 const LINEAR_ANSWER = {
   problem: 'Solve 2x + 3 = 11 for x',
+  steps: [
+    { title: 'Subtract 3', text: 'Take 3 from both sides.', math: '2x = 8' },
+    { title: 'Divide by 2', text: '', math: 'x = 4' },
+  ],
   answer: 'x = 4',
-  solution: '2x + 3 = 11\n2x = 8\nx = 4',
   graphs: [],
   diagrams: [],
 };
+/** What LINEAR_ANSWER becomes on the board, in order: the problem, each step (number, title, text, maths), the answer box and its text. */
+const LINEAR_TYPES = ['text', 'text', 'text', 'text', 'text', 'text', 'text', 'text', 'rect', 'text'];
+const LINEAR_TEXTS = ['Solve 2x + 3 = 11 for x', '1.', 'Subtract 3', 'Take 3 from both sides.', '$$2x = 8$$', '2.', 'Divide by 2', '$$x = 4$$', '', 'Answer: x = 4'];
+const LINEAR_N = LINEAR_TYPES.length;
 
 /** Every curve kind, marked points and every diagram item kind. */
 const GRAPH_ANSWER = {
   problem: 'Graph y = x² − 4 and the circle x² + y² = 9',
   answer: '',
-  solution: 'The parabola meets the x axis at x = ±2.\nThe circle has radius 3.',
+  steps: [{ title: '', text: 'The parabola meets the x axis at x = ±2.\nThe circle has radius 3.', math: '' }],
   graphs: [
     {
       title: 'Parabola and circle',
@@ -2366,6 +2378,7 @@ function sseMessage(text, stopReason = 'end_turn') {
  *   { text }                             this text streamed as the answer (for broken JSON)
  *   { ..., stopReason }                  with that stop_reason instead of 'end_turn'
  *   { status, type, message, headers }   an API error response
+ *   a function                           called with the request body, returns one of the above
  * `api.requests` records what the app sent, `api.failed` the requests the page
  * gave up on (a cancelled solve), and `api.hold()` makes replies wait until
  * the function it returns is called.
@@ -2397,9 +2410,10 @@ async function mockClaude(page, reply = { result: LINEAR_ANSWER }) {
       await route.fulfill({ status: 204, headers: cors });
       return;
     }
-    api.requests.push({ url: request.url(), method: request.method(), headers: request.headers(), body: request.postDataJSON() });
+    const body = request.postDataJSON();
+    api.requests.push({ url: request.url(), method: request.method(), headers: request.headers(), body });
     if (gate) await gate;
-    const r = api.reply;
+    const r = typeof api.reply === 'function' ? api.reply(body) : api.reply;
     const response = r.status
       ? {
           status: r.status,
@@ -2440,7 +2454,7 @@ const waitSolveIdle = (page) => page.waitForFunction(() => window.__quickwb.stor
 const waitSolveWorking = (page) => page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'working');
 const toast = (page, text) => page.locator('.toast', { hasText: text }).first().waitFor();
 const quickSettings = (page) => page.getByRole('dialog', { name: 'Quick settings' });
-const solveQuestion = (page) => page.locator('.solve-chip textarea.solve-question');
+const solveQuestion = (page) => page.locator(`${SOLVE_CHIP} textarea.solve-question`);
 
 /** Type a text element with the text tool; returns it. */
 async function typeText(page, x, y, text) {
@@ -2537,7 +2551,7 @@ test('solve needs an account: signed out the button is disabled, S and the menu 
   await key(page, 's');
   await toast(page, SOLVE_NEEDS_ACCOUNT);
   assert.equal(await tool(page), 'select');
-  assert.equal(await page.locator('.solve-bar').isVisible(), false, 'no solve chip');
+  assert.equal(await page.locator(SOLVE_BAR).isVisible(), false, 'no solve chip');
   await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
   await menu(page, 'Solve settings');
   await toast(page, SOLVE_NEEDS_ACCOUNT);
@@ -2555,8 +2569,8 @@ test('solve needs an account: signed out the button is disabled, S and the menu 
 test('solve tool: the toolbar button and S activate it, the question chip shows, Escape returns to select', async ({ page }) => {
   const api = await mockClaude(page);
   await giveKey(page);
-  const bar = page.locator('.solve-bar');
-  const chip = page.locator('.solve-chip');
+  const bar = page.locator(SOLVE_BAR);
+  const chip = page.locator(SOLVE_CHIP);
   assert.equal(await bar.isVisible(), false, 'no chip with the select tool');
 
   await clickToolbar(page, 'Solve');
@@ -2643,7 +2657,7 @@ test('solve selection: dragging over the board with an empty question keeps the 
   approx(s.rect.w, region.w, 2, 'selection w');
   assert.equal(await tool(page), 'solve');
   await page.waitForFunction(() => document.activeElement?.classList.contains('solve-question'));
-  const chip = page.locator('.solve-chip');
+  const chip = page.locator(SOLVE_CHIP);
   assert.equal(await chip.locator('button.solve-selection').textContent(), 'Selection', 'the held selection is shown');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(api.requests.length, 0, 'nothing is sent by the drag');
@@ -2762,7 +2776,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   const schema = body.output_config.format.schema;
   assert.equal(schema.type, 'object');
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ['problem', 'answer', 'solution', 'graphs', 'diagrams']);
+  assert.deepEqual(schema.required, ['problem', 'steps', 'answer', 'annotations', 'drawings', 'graphs', 'diagrams']);
   assert.deepEqual(Object.keys(schema.properties), schema.required);
   assert.deepEqual(body.thinking, { type: 'adaptive', display: 'summarized' }, 'adaptive thinking, summarized for the side panel');
   for (const absent of ['temperature', 'top_p', 'top_k', 'tools', 'tool_choice']) {
@@ -2789,16 +2803,19 @@ test('solve happy path: one request, the answer lands beside the question as one
   const after = await els(page);
   const answer = after.slice(question.length);
   assert.deepEqual(after.slice(0, question.length), question, 'the question is untouched');
-  assert.deepEqual(answer.map((e) => e.type), ['text', 'text', 'text']);
-  assert.deepEqual(answer.map((e) => e.text), ['Solve 2x + 3 = 11 for x', 'Answer: x = 4', '2x + 3 = 11\n2x = 8\nx = 4']);
+  assert.deepEqual(answer.map((e) => e.type), LINEAR_TYPES);
+  assert.deepEqual(answer.map((e) => e.text ?? ''), LINEAR_TEXTS);
+  // The answer and its box are one group.
+  const [box, final] = answer.slice(-2);
+  assert.ok(box.group && box.group === final.group, 'the answer box and its text are grouped');
   assert.ok(answer.every(finiteEl), 'finite geometry');
   assert.deepEqual((await selection(page)).sort(), answer.map((e) => e.id).sort(), 'the answer is selected');
   assert.equal(await tool(page), 'select');
   assert.equal(await solveState(page), null, 'highlight gone');
   // The highlight's chip is gone; all that stays is the way to read this solve's thinking.
-  await page.locator('.solve-chip').getByRole('button', { name: 'Show thinking' }).waitFor();
-  assert.equal(await page.locator('.solve-chip .solve-text').isVisible(), false, 'no progress text');
-  assert.equal(await page.locator('.solve-chip').getByRole('button', { name: 'Cancel' }).isVisible(), false);
+  await page.locator(SOLVE_CHIP).getByRole('button', { name: 'Show thinking' }).waitFor();
+  assert.equal(await page.locator(`${SOLVE_CHIP} .solve-text`).isVisible(), false, 'no progress text');
+  assert.equal(await page.locator(SOLVE_CHIP).getByRole('button', { name: 'Cancel' }).isVisible(), false);
   const block = await boundsOf(page, answer.map((e) => e.id));
   const asked = await boundsOf(page, ids);
   assert.ok(!rectsTouch(block, region) && !rectsTouch(block, asked), 'the answer does not cover the question');
@@ -2839,7 +2856,7 @@ test('solve happy path: one request, the answer lands beside the question as one
   await toast(page, 'Solved.');
   assert.equal(await page.getByRole('dialog').count(), 0, 'no dialog this time');
   assert.equal(sentKey(api.requests[1]), SOLVE_KEY);
-  assert.equal(await count(page), after.length + 3);
+  assert.equal(await count(page), after.length + LINEAR_N);
 });
 
 test('solve result with a graph and a diagram becomes an interactive graph element and diagram shapes', async ({ page }) => {
@@ -2976,7 +2993,7 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   const api = await mockClaude(page);
   await giveKey(page);
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
-  const chip = page.locator('.solve-chip');
+  const chip = page.locator(SOLVE_CHIP);
   const cancel = chip.getByRole('button', { name: 'Cancel' });
 
   let release = api.hold();
@@ -2990,7 +3007,7 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   assert.ok(await chip.locator('.solve-spinner').isVisible(), 'spinner');
   assert.equal(await chip.getByRole('button', { name: 'Quick settings' }).isVisible(), false, 'no question field while solving');
   assert.equal(await solveQuestion(page).isVisible(), false);
-  assert.equal(await page.locator('.solve-live').textContent(), 'Sending…', 'announced to screen readers');
+  assert.equal(await page.locator('.solve-live[id^="solve-status-"]').textContent(), 'Sending…', 'announced to screen readers');
   // The highlight stays on the board while the answer is worked out: a yellow wash over the region.
   const s = await solveState(page);
   approx(s.rect.x, region.x, 1, 'highlight x');
@@ -3040,7 +3057,7 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
   const list = await els(page);
-  assert.deepEqual(list.map((e) => e.type), ['text', 'path', 'path', 'text', 'text', 'text']);
+  assert.deepEqual(list.map((e) => e.type), ['text', 'path', 'path', ...LINEAR_TYPES]);
   assert.equal(await tool(page), 'pen', 'the pen stays');
   assert.deepEqual(await selection(page), [], 'nothing gets selected under the pen');
   // Nothing left of the solve but the way to read (or dismiss) its thinking.
@@ -3063,7 +3080,7 @@ test('solve working state: progress chip with Cancel; cancelling aborts; drawing
   await solveOver(page, [q.id]);
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
-  await waitCount(page, 5);
+  await waitCount(page, 2 + LINEAR_N);
   assert.equal(await tool(page), 'solve', 'the kept solve tool stays');
   assert.deepEqual(await selection(page), []);
   assert.ok(await solveQuestion(page).isVisible(), 'ready for the next question');
@@ -3084,7 +3101,7 @@ test('solve errors: a rejected key only gives its toast; rate limit, server erro
     await waitSolveIdle(page);
     assert.deepEqual(await els(page), [q], `nothing is added: ${message}`);
     assert.equal(await page.evaluate(() => window.__quickwb.store.canRedo || window.__quickwb.store.hasUncommitted), false);
-    assert.equal(await page.locator('.solve-chip').getByRole('button', { name: 'Cancel' }).isVisible(), false);
+    assert.equal(await page.locator(SOLVE_CHIP).getByRole('button', { name: 'Cancel' }).isVisible(), false);
     assert.equal(await tool(page), 'select');
     return api.requests.length - sent;
   };
@@ -3128,7 +3145,7 @@ test('solve errors: a rejected key only gives its toast; rate limit, server erro
   assert.equal(await attempt({ text: '{"problem": "Solve 2x + 3 = 11", "answer": ' }, 'The model did not return a usable answer. Try again.'), 1);
   // Valid JSON with nothing in it to show.
   assert.equal(
-    await attempt({ result: { problem: '', answer: '', solution: '', graphs: [], diagrams: [] } }, 'The model did not return a usable answer. Try again.'),
+    await attempt({ result: { problem: '', steps: [], answer: '', graphs: [], diagrams: [] } }, 'The model did not return a usable answer. Try again.'),
     1,
   );
 
@@ -3136,7 +3153,7 @@ test('solve errors: a rejected key only gives its toast; rate limit, server erro
   api.reply = { result: LINEAR_ANSWER };
   await solveOver(page, [q.id]);
   await toast(page, 'Solved.');
-  await waitCount(page, 4);
+  await waitCount(page, 1 + LINEAR_N);
 
   expectHttpErrors(errors, [401, 429, 429, 429, 500, 400]);
 });
@@ -3190,7 +3207,7 @@ test('solve selection from the context menu holds the bounds of the selection; E
   await page.waitForFunction(() => window.__quickwb.store.solve?.phase === 'ready');
   assert.equal(await tool(page), 'solve');
   await page.waitForFunction(() => document.activeElement?.classList.contains('solve-question'));
-  assert.equal(await page.locator('.solve-chip button.solve-selection').textContent(), 'Selection');
+  assert.equal(await page.locator(`${SOLVE_CHIP} button.solve-selection`).textContent(), 'Selection');
   // The highlight is the selection's box with a little air (4 % of its longer side).
   const pad = Math.max(box.w, box.h) * 0.04;
   const held = await solveState(page);
@@ -3200,7 +3217,7 @@ test('solve selection from the context menu holds the bounds of the selection; E
   approx(held.rect.h, box.h + 2 * pad, 0.5, 'region h');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(api.requests.length, 0, 'not sent by choosing the entry');
-  await page.locator('.solve-chip').getByRole('button', { name: 'Send' }).click();
+  await page.locator(SOLVE_CHIP).getByRole('button', { name: 'Send' }).click();
   await waitSolveWorking(page);
   const s = await solveState(page);
   approx(s.rect.x, held.rect.x, 0.01, 'the same region is sent');
@@ -3217,7 +3234,7 @@ test('solve selection from the context menu holds the bounds of the selection; E
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
   const answer = (await els(page)).slice(3);
-  assert.equal(answer.length, 3);
+  assert.equal(answer.length, LINEAR_N);
   const block = await boundsOf(page, answer.map((e) => e.id));
   assert.ok(!rectsTouch(block, s.rect), 'the answer is beside the selection');
   assert.ok(!rectsTouch(block, await boundsOf(page, [rect.id])));
@@ -3266,7 +3283,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
     await page.locator('.toolbar button[aria-label="Solve"]').tap();
     return (await tool(page)) === 'solve';
   });
-  const chip = page.locator('.solve-chip');
+  const chip = page.locator(SOLVE_CHIP);
   await chip.waitFor({ state: 'visible' });
   const hint = await chip.boundingBox();
   assert.ok(inViewport(hint), `question chip inside the viewport: ${JSON.stringify(hint)}`);
@@ -3311,7 +3328,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   release();
   await toast(page, 'Solved.');
   await waitSolveIdle(page);
-  assert.equal(await count(page), 4);
+  assert.equal(await count(page), 1 + LINEAR_N);
   assert.equal(await tool(page), 'select');
   assert.equal(sentKey(api.requests[0]), SOLVE_KEY);
   // The answer is selected and on screen, above the toolbar.
@@ -3358,7 +3375,7 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
     assert.ok(api.requests[sent].body.messages[0].content[1].text.includes('2x + 3 = 11'));
 
     const answer = (await els(page)).slice(2);
-    assert.deepEqual(answer.map((e) => e.type), ['text', 'text', 'text', 'graph'], `answer elements at ${z}`);
+    assert.deepEqual(answer.map((e) => e.type), [...LINEAR_TYPES, 'graph'], `answer elements at ${z}`);
     assert.ok(answer.every(finiteBox), `finite geometry at ${z}`);
     assert.ok(answer.every((e) => e.w >= 0 && e.h >= 0));
     const c = await cam(page);
@@ -3367,7 +3384,7 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
     const block = await boundsOf(page, answer.map((e) => e.id));
     assert.ok(block.w * z > 300 && block.w * z < 700, `block width on screen at ${z}: ${block.w * z}`);
     assert.ok(block.h * z > 300 && block.h * z < 900, `block height on screen at ${z}: ${block.h * z}`);
-    approx(answer.find((e) => e.text === 'Answer: x = 4').style.fontSize * z, 22, 0.01, `answer font size at ${z}`);
+    approx(answer.find((e) => e.text === 'Answer: x = 4').style.fontSize * z, 20, 0.01, `answer font size at ${z}`);
     const graph = answer.find((e) => e.type === 'graph');
     approx(graph.w * z, GRAPH_W_PX, 0.5, `graph width at ${z}`);
     approx(graph.h * z, GRAPH_H_PX, 0.5, `graph height at ${z}`);
@@ -3404,7 +3421,11 @@ test('solve at extreme zoom (1e-6 and 1e6): the answer keeps its on-screen size 
 // ------------------------------------------------ home, boards, wheel, PDF, math, graphs, keys, asking
 
 const viewIs = (page, view) => page.waitForFunction((v) => document.documentElement.dataset.ready === 'true' && document.documentElement.dataset.view === v, view);
-const cards = (page) => page.locator('.qwb-home-card .qwb-home-name').allTextContents();
+/** The names on the home page's cards, once the list has replaced its loading frame (it comes after the page is ready). */
+const cards = async (page) => {
+  await page.locator('.qwb-home-skeleton').first().waitFor({ state: 'detached', timeout: 15000 });
+  return page.locator('.qwb-home-card .qwb-home-name').allTextContents();
+};
 const card = (page, name) => page.locator('.qwb-home-card', { has: page.locator('.qwb-home-name', { hasText: name }) });
 const savedHere = (page) => page.locator('.qwb-local-status[data-status="saved"]').waitFor();
 /** Do what leaves the view and wait for the fresh page. */
@@ -3416,6 +3437,13 @@ async function navigate(page, action, view) {
 }
 const goHome = (page) => navigate(page, () => page.getByRole('button', { name: 'All boards' }).click(), 'home');
 const openCard = (page, name) => navigate(page, () => card(page, name).locator('.qwb-home-open').click(), 'board');
+/** Pick `item` ("Rename…", "Delete…", ...) from the "More actions" menu of a card. */
+async function cardAction(page, name, item) {
+  await page.getByRole('button', { name: `More actions for ${name}`, exact: true }).click();
+  // The row's name ends with its shortcut, if it has one ("Rename… F2").
+  const row = new RegExp(`^${item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+  await page.locator('.qwb-home-menu').getByRole('menuitem', { name: row }).click();
+}
 /** Pixels of the whole thumbnail that are not the paper. */
 const inked = (locator) =>
   locator.evaluate((canvas) => {
@@ -3427,7 +3455,7 @@ const inked = (locator) =>
 
 test('first visit: signing in is offered once, on the home page, and can be declined', async ({ page, ctx }) => {
   await viewIs(page, 'home');
-  assert.equal(await page.locator('h1').textContent(), 'Your boards', 'the home page is the default view');
+  assert.equal(await page.locator('h1').textContent(), 'QuickWB', 'the home page is the default view');
   const dlg = page.locator('.qwb-auth-dialog');
   await dlg.waitFor();
   await dlg.getByText('Sign in to keep your boards on this server').waitFor();
@@ -3474,8 +3502,8 @@ test('home page: every board with a thumbnail; new, open, rename, delete, import
   await navigate(page, () => menu(page, /Home/), 'home');
   assert.deepEqual(await cards(page), ['Untitled board', 'My board'], 'newest first');
 
-  await page.getByRole('button', { name: 'Rename Untitled board' }).click();
-  await page.getByLabel('Board name').fill('Physics');
+  await cardAction(page, 'Untitled board', 'Rename…');
+  await page.locator('.qwb-rename-dialog').getByLabel('Board name').fill('Physics');
   await key(page, 'Enter');
   await card(page, 'Physics').waitFor();
   await page.reload();
@@ -3493,7 +3521,7 @@ test('home page: every board with a thumbnail; new, open, rename, delete, import
   await goHome(page);
 
   // Delete: asks, Cancel keeps it.
-  await page.getByRole('button', { name: 'Delete Physics' }).click();
+  await cardAction(page, 'Physics', 'Delete…');
   const confirm = page.getByRole('dialog', { name: 'Delete this board?' });
   await confirm.getByRole('button', { name: 'Cancel' }).click();
   await confirm.waitFor({ state: 'detached' });
@@ -3806,7 +3834,8 @@ test('graph: G inserts an interactive graph; the slider and the expression redra
   await page.keyboard.type('y=a*x^2');
   await key(page, 'Enter');
   await page.waitForFunction(() => window.__quickwb.store.elements[0].curves[0]?.expr === 'a*x^2' || window.__quickwb.store.elements[0].curves[0]?.expr === 'a x^2');
-  assert.equal(await expression.evaluate((e) => e.value), 'y=a\\cdot x^{2}');
+  // MathLive writes a one-character exponent either way.
+  assert.match(await expression.evaluate((e) => e.value), /^y=a\\cdot x\^(\{2\}|2)$/);
   const one = async () => (await els(page))[0];
   /** Mean screen height of the curve's blue, relative to the middle of the graph (positive = below). */
   const curveSide = async () => {
@@ -3905,7 +3934,7 @@ test('shortcuts can be rebound, with a warning for a key in use, and reset', asy
 });
 
 test('solve: a typed question alone is asked without a picture; the thinking can be read and put on the board', async ({ page }) => {
-  const api = await mockClaude(page, { result: { problem: 'What is $6 \\cdot 7$?', answer: '$42$', solution: '', graphs: [], diagrams: [] } });
+  const api = await mockClaude(page, { result: { problem: 'What is $6 \\cdot 7$?', steps: [], answer: '$42$', graphs: [], diagrams: [] } });
   await giveKey(page);
   await key(page, 's');
   const question = solveQuestion(page);
@@ -3920,7 +3949,7 @@ test('solve: a typed question alone is asked without a picture; the thinking can
   const texts = (await els(page)).map((e) => e.text);
   assert.ok(texts.some((t) => t.includes('$42$')), JSON.stringify(texts));
 
-  const chip = page.locator('.solve-chip');
+  const chip = page.locator(SOLVE_CHIP);
   await chip.getByRole('button', { name: 'Show thinking' }).click();
   const panel = page.getByRole('complementary', { name: 'Solver thinking' });
   await panel.waitFor();
@@ -4019,7 +4048,7 @@ test('groups: Ctrl+G groups, one click selects the group and it moves as one; Ct
 });
 
 test('solve: a typed question with nothing selected is pictured from what is in view, and the answer is laid out in view', async ({ page }) => {
-  const api = await mockClaude(page, { result: { problem: 'Solve 2x + 3 = 11 for x', answer: 'x = 4', solution: '', graphs: [], diagrams: [] } });
+  const api = await mockClaude(page, { result: { problem: 'Solve 2x + 3 = 11 for x', steps: [], answer: 'x = 4', graphs: [], diagrams: [] } });
   await giveKey(page);
   const q = await typeText(page, 520, 320, '2x + 3 = 11');
   await key(page, 's');
@@ -4074,9 +4103,92 @@ test('solve settings: the quick switches save as flipped; effort, show work, gra
   assert.ok(system.includes('Answer in French, please.'), 'the instructions are sent');
   assert.ok(system.includes('turned graphs and diagrams off'), 'told to leave the graphs out');
   const answer = await els(page);
-  assert.ok(answer.length > 0 && answer.every((e) => e.type === 'text'), `text only, whatever the model sent: ${answer.map((e) => e.type)}`);
+  // Text only (and the answer's box), whatever the model sent: no graph, no diagram shapes.
+  assert.ok(answer.length > 0 && answer.every((e) => e.type === 'text' || (e.type === 'rect' && e.group)), `text only, whatever the model sent: ${answer.map((e) => e.type)}`);
+  assert.equal(answer.filter((e) => e.type === 'rect').length, 1, 'one box, around the answer');
   assert.ok(answer.some((e) => e.text.includes('Two roots')), 'the answer');
   assert.ok(!answer.some((e) => e.text.includes('parabola meets')), 'no working');
+});
+
+test('solve writes on the picture: an annotation card beside the part it belongs to and a mark around it, one undo step', async ({ page }) => {
+  // Positions are pixels of the picture the app sent: the mock reads its size from the request.
+  const api = await mockClaude(page, (body) => {
+    const { width: W, height: H } = pngSize(Buffer.from(body.messages[0].content.find((c) => c.type === 'image').source.data, 'base64'));
+    return {
+      result: {
+        ...LINEAR_ANSWER,
+        annotations: [{ text: 'x = 4 here', color: 'green', left: W * 0.3, top: H * 0.3, right: W * 0.7, bottom: H * 0.7, side: 'right' }],
+        drawings: [{ kind: 'ellipse', frame: 'picture', points: [W * 0.1, H * 0.1, W * 0.9, H * 0.9], text: '', color: 'red', size: 'm' }],
+      },
+    };
+  });
+  await giveKey(page);
+  const q = await typeText(page, 520, 320, '2x + 3 = 11');
+  const region = await solveOver(page, [q.id], 40);
+  await toast(page, 'Solved.');
+  await waitSolveIdle(page);
+  const schema = api.requests[0].body.output_config.format.schema;
+  assert.ok(schema.properties.annotations && schema.properties.drawings, 'writing on the picture is offered');
+  const added = (await els(page)).slice(1);
+  // The mark: an ellipse inside the highlighted picture, in the answer's red.
+  const mark = added.find((e) => e.type === 'ellipse');
+  assert.ok(mark, `an ellipse on the picture: ${added.map((e) => e.type)}`);
+  const m = await boundsOf(page, [mark.id]);
+  const inside = (b, r, tol) => b.x >= r.x - tol && b.y >= r.y - tol && b.x + b.w <= r.x + r.w + tol && b.y + b.h <= r.y + r.h + tol;
+  assert.ok(inside(m, region, 4), `the mark is on the picture: ${JSON.stringify(m)} in ${JSON.stringify(region)}`);
+  assert.ok(m.w > region.w * 0.6 && m.h > region.h * 0.6, 'and as large as asked');
+  // The annotation: a grouped card (rect) and its text, near the question, not in the answer column.
+  const label = added.find((e) => e.type === 'text' && e.text === 'x = 4 here');
+  assert.ok(label?.group, 'the annotation text is grouped');
+  const card = added.filter((e) => e.group === label.group);
+  assert.deepEqual(card.map((e) => e.type).sort(), ['rect', 'text']);
+  const a = await boundsOf(page, card.map((e) => e.id));
+  const grown = { x: region.x - region.w, y: region.y - region.h, w: region.w * 3, h: region.h * 3 };
+  assert.ok(rectsTouch(a, grown), `the card sits by the picture: ${JSON.stringify(a)} near ${JSON.stringify(region)}`);
+  // The column is there as well.
+  assert.ok(added.some((e) => e.type === 'text' && e.text === 'Answer: x = 4'));
+  // One undo step takes all of it away.
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 1);
+  assert.deepEqual((await els(page))[0], q);
+});
+
+test('handwriting to LaTeX: pen strokes are read by the (mocked) model and replaced by one formula; undo brings the strokes back', async ({ page }) => {
+  const api = await mockClaude(page, { result: { latex: 'x^2 + 1', confident: true } });
+  await giveKey(page);
+  await useTool(page, 'p', 'pen');
+  await drag(page, 500, 400, 560, 340);
+  await drag(page, 500, 340, 560, 400);
+  await drag(page, 600, 380, 640, 380);
+  await waitCount(page, 3);
+  const strokes = await els(page);
+  assert.ok(strokes.every((e) => e.type === 'path'));
+  const ink = await boundsOf(page, strokes.map((e) => e.id));
+  await useTool(page, 'v', 'select');
+  await drag(page, 460, 300, 700, 440);
+  assert.equal((await selection(page)).length, 3);
+  await page.mouse.click(530, 370, { button: 'right' });
+  const cm = page.getByRole('menu');
+  await cm.waitFor();
+  await cm.getByRole('menuitem', { name: 'Turn handwriting into LaTeX' }).click();
+  await toast(page, 'Turned into LaTeX.');
+  await waitCount(page, 1);
+  // One request: the strokes alone as a picture, structured output { latex, confident }.
+  assert.equal(api.requests.length, 1);
+  const { body } = api.requests[0];
+  assert.deepEqual(Object.keys(body.output_config.format.schema.properties).sort(), ['confident', 'latex']);
+  assert.equal(body.messages[0].content.filter((c) => c.type === 'image').length, 1);
+  assert.equal(sentKey(api.requests[0]), SOLVE_KEY);
+  const [formula] = await els(page);
+  assert.equal(formula.type, 'text');
+  assert.match(formula.text, /x\^2 \+ 1/);
+  assert.equal(formula.stroke, strokes[0].stroke, 'in the ink colour');
+  approx(formula.x, ink.x, 1, 'left edge on the ink');
+  assert.deepEqual(await selection(page), [formula.id], 'the formula is selected');
+  // One undo step: the strokes come back as they were.
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 3);
+  assert.deepEqual(await els(page), strokes);
 });
 
 async function main() {
@@ -4100,6 +4212,7 @@ async function main() {
   try {
     for (const t of tests) {
       if (filter && !t.name.includes(filter)) continue;
+      if (process.env.E2E_ONLY === 'accounts') continue;
       const started = Date.now();
       let env = null;
       try {
@@ -4125,9 +4238,13 @@ async function main() {
     await server.close();
     await rm(dataDir, { recursive: true, force: true });
   }
-  const accounts = await runAccountTests(filter);
-  passed += accounts.passed;
-  failed += accounts.failed;
+  if (process.env.E2E_ONLY !== 'local') {
+    for (const suite of [runAccountTests, runCollabTests]) {
+      const result = await suite(filter);
+      passed += result.passed;
+      failed += result.failed;
+    }
+  }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }

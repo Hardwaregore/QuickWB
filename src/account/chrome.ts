@@ -67,12 +67,15 @@ export function mountStatus(slot: HTMLElement, kind: 'qwb-sync' | 'qwb-local', o
   };
 }
 
+/** The pill for the whole-board saver (sync.ts BoardSync) of a board only its owner edits. */
+export function syncStatusView(status: SyncStatus, message: string): StatusView {
+  const tone = status === 'saved' ? 'ok' : status === 'saving' ? 'busy' : 'problem';
+  return { status, tone, text: STATUS_TEXT[status], message };
+}
+
 export function mountSyncIndicator(slot: HTMLElement, onClick: () => void): (status: SyncStatus, message: string) => void {
   const show = mountStatus(slot, 'qwb-sync', onClick);
-  const set = (status: SyncStatus, message: string): void => {
-    const tone = status === 'saved' ? 'ok' : status === 'saving' ? 'busy' : 'problem';
-    show({ status, tone, text: STATUS_TEXT[status], message });
-  };
+  const set = (status: SyncStatus, message: string): void => show(syncStatusView(status, message));
   set('saved', '');
   return set;
 }

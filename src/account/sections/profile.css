@@ -1,0 +1,92 @@
+/* The Profile section (sections/profile.ts): what the kit does not have. The picture editor is page/picture.css. */
+
+.acct-pic {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+.acct-pic-face {
+  display: flex;
+  flex: none;
+}
+.acct-pic-text {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.acct-pic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* A picture is held over the page: this is where it lands. */
+.acct-pic-card {
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.acct-pic-card.dropping {
+  border-color: var(--accent);
+  box-shadow: var(--acct-focus-ring);
+}
+@media (max-width: 479.98px) {
+  .acct-pic {
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .acct-pic-face .qwb-avatar {
+    --avatar-size: 64px !important;
+  }
+}
+
+/* The name as it is being typed, the way a list of people shows it. */
+.acct-name-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+.acct-name-preview-label {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.acct-name-preview > .acct-person {
+  padding: 6px 14px 6px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.acct-fact-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+}
+.acct-pending {
+  color: var(--ink-3);
+}
+
+.acct-usage {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acct-usage-text {
+  margin: 0;
+  color: var(--ink-2);
+}
+.acct-usage-text strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.acct-usage-share {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}

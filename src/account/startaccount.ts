@@ -5,11 +5,21 @@ import { busyDialog } from './dialogs';
 import { clearPointer } from './pointers';
 import { mountAccountPage } from './accountpage';
 import type { Visit } from './account';
-import { ACCOUNT, HOME, openRoute, recall, rememberView, setMounted } from '../home/route';
+import { ACCOUNT, HOME, openRoute, parseHash, recall, rememberView, setMounted } from '../home/route';
 import { useAccountSettings } from '../solve/settings';
 import { osTheme } from '../io/persist';
 import { confirmDialog, initToasts } from '../ui/dialogs';
 import type { ThemeName } from '../core/types';
+
+/**
+ * Whether `steps` history entries back is still this site. Browsers with the
+ * Navigation API say so exactly; elsewhere the length of the history has to do
+ * (it also counts what the tab showed before this site).
+ */
+function canGoBack(steps: number): boolean {
+  const index = (window as { navigation?: { currentEntry?: { index?: unknown } | null } }).navigation?.currentEntry?.index;
+  return typeof index === 'number' && index >= 0 ? index >= steps : history.length > steps;
+}
 
 export async function startAccount(root: HTMLElement, visit: Visit): Promise<void> {
   const { api, startup } = visit;
@@ -23,7 +33,9 @@ export async function startAccount(root: HTMLElement, visit: Visit): Promise<voi
     return;
   }
   const { user } = startup;
-  setMounted(ACCOUNT);
+  // The address may name a section of the page (#account/security): keep it. The page itself tells the router how it is left.
+  const here = parseHash(location.hash);
+  setMounted(here?.view === 'account' ? here : ACCOUNT);
   rememberView(HOME, theme);
   window.addEventListener('pagehide', () => rememberView(HOME, theme));
 
@@ -39,12 +51,15 @@ export async function startAccount(root: HTMLElement, visit: Visit): Promise<voi
     return true;
   };
 
+  // What the server offers (the startup probe keeps only who is signed in).
+  const asked = api.session().catch(() => null);
   // The Solve settings of the account, saved the way the board does.
   const stored = await api.getSettings().then(
     (settings) => ({ loaded: true, settings }),
     () => ({ loaded: false, settings: null }),
   );
   if (!stored.loaded) toast('Could not load your Solve settings.', 'error');
+  const info = await asked;
   let failed = false;
   const writer = createSettingsWriter({
     put: (s) => api.putSettings(s),
@@ -81,9 +96,17 @@ export async function startAccount(root: HTMLElement, visit: Visit): Promise<voi
   };
 
   mountAccountPage(root, {
-    back: () => {
-      // The page it was opened from; the home page for a tab that began here.
-      if (history.length > 1) history.back();
+    api,
+    user,
+    session: {
+      signupAllowed: info?.signupAllowed ?? startup.signupAllowed,
+      signup: info?.signup ?? (startup.signupAllowed ? 'open' : 'closed'),
+      features: info?.features ?? { latex: false },
+    },
+    toast,
+    back: (steps) => {
+      // The page it was opened from; the home page for a tab that began here (or came here from another site).
+      if (canGoBack(steps)) history.go(-steps);
       else openRoute(HOME);
     },
     settled: async () => {
