@@ -1,20 +1,29 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { resetAppPrefsCache, sanitizeAppPrefs, setWheelMode, wheelMode } from '../src/core/appprefs';
+import { readStored, resetAppPrefsCache, sanitizeAppPrefs, setWheelMode, wheelMode } from '../src/core/appprefs';
 import {
   assignBinding,
+  bindingModifiers,
   bindingsOf,
   canonicalBinding,
   captureBinding,
   COMMANDS,
   eventBindings,
   hintKeys,
+  holdable,
+  isHold,
+  keymapChanged,
+  KEYMAP_KEY,
+  matchBinding,
   matchCommand,
   reservedReason,
   resetBinding,
+  resetKeymap,
   resetKeymapCache,
   resolveBindings,
+  sanitizeHolds,
   sanitizeOverrides,
   saveOverrides,
+  setHold,
   type KeyLike,
 } from '../src/core/keymap';
 
@@ -181,6 +190,56 @@ describe('the saved keymap', () => {
     expect(hintKeys('Mod+D')).toBe('J');
     saveOverrides(assignBinding({}, 'tool.pen', 'Mod+D'));
     expect(hintKeys('Mod+D')).toBe('');
+  });
+});
+
+describe('hold', () => {
+  beforeEach(() => {
+    resetKeymap();
+    resetKeymapCache();
+  });
+
+  it('is offered for tools only', () => {
+    expect(holdable('tool.eraser')).toBe(true);
+    expect(holdable('undo')).toBe(false);
+    setHold('undo', true);
+    expect(isHold('undo')).toBe(false);
+  });
+
+  it('is remembered beside the bindings and survives rebinding', () => {
+    expect(isHold('tool.eraser')).toBe(false);
+    setHold('tool.eraser', true);
+    saveOverrides(assignBinding({}, 'tool.eraser', 'F8'));
+    expect(readStored(KEYMAP_KEY)).toEqual({ bindings: { 'tool.eraser': ['F8'] }, hold: ['tool.eraser'] });
+    resetKeymapCache();
+    expect(isHold('tool.eraser')).toBe(true);
+    expect(bindingsOf('tool.eraser')).toEqual(['F8']);
+    setHold('tool.eraser', false);
+    expect(readStored(KEYMAP_KEY)).toEqual({ bindings: { 'tool.eraser': ['F8'] } });
+  });
+
+  it('counts as a change and goes with Reset all', () => {
+    expect(keymapChanged()).toBe(false);
+    setHold('tool.hand', true);
+    expect(keymapChanged()).toBe(true);
+    resetKeymap();
+    expect(isHold('tool.hand')).toBe(false);
+    expect(keymapChanged()).toBe(false);
+  });
+
+  it('validates stored data', () => {
+    expect(sanitizeHolds({ hold: ['tool.pen', 'undo', 'nope', 7, 'tool.pen'] })).toEqual(['tool.pen']);
+    expect(sanitizeHolds({ hold: 'tool.pen' })).toEqual([]);
+    expect(sanitizeHolds(null)).toEqual([]);
+  });
+
+  it('knows which binding matched and what it needs', () => {
+    const bindings = resolveBindings(assignBinding({}, 'tool.eraser', 'Mod+Shift+E'));
+    expect(matchBinding(ev('E', 'KeyE', { ...ctrl, ...shift }), bindings, false)).toEqual({ id: 'tool.eraser', binding: 'Mod+Shift+E' });
+    // Shift is ignored where nothing uses it: the binding that matched has none.
+    expect(matchBinding(ev('V', 'KeyV', shift), resolveBindings({}), false)).toEqual({ id: 'tool.select', binding: 'V' });
+    expect(bindingModifiers('Mod+Shift+E')).toEqual({ mod: true, alt: false, shift: true });
+    expect(bindingModifiers('E')).toEqual({ mod: false, alt: false, shift: false });
   });
 });
 

@@ -266,7 +266,15 @@ can be changed**: select it (click, or Tab to it and press Enter), then press th
 cancels. A key that is already in use is offered for reassignment, keys that belong to the browser or
 system (such as Mod+W or F5) are refused, and each shortcut, or all of them, can be reset. Your
 changes are kept in this browser; tooltips and menus show them. Escape, Tab, Space, the arrow keys
-and copy / cut / paste are fixed. The most used defaults:
+and copy / cut / paste are fixed.
+
+**Hold.** Each tool has a Hold switch beside its shortcut. With it on, the tool is active only while
+its key is down, and the tool you had before returns when you let go. This suits the side button of a
+pen: have the tablet driver send a key (say `E`), turn on Hold for the eraser, and the pen erases
+while the button is pressed and draws again on release. Let go in the middle of a stroke and the
+stroke is finished first.
+
+The most used defaults:
 
 | Keys | Action |
 | --- | --- |
