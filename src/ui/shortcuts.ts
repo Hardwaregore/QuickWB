@@ -14,12 +14,16 @@
  *    drag or an Alt from-centre shape): cancel gesture, else leave export
  *    mode, else clear selection, else back to the select tool.
  *  - In export mode only navigation (zoom commands), Escape and help work.
+ *  - A tool command set to "hold" (core/keymap.ts isHold) is active while its
+ *    key is down: ui/holdtool.ts. Key releases are always followed, whatever
+ *    has the focus, so a held tool cannot get stuck.
  */
 import type { App } from '../app';
-import { currentBindings, matchCommand, type CommandId } from '../core/keymap';
+import { bindingModifiers, currentBindings, isHold, matchBinding, type CommandId } from '../core/keymap';
 import type { ToolId } from '../core/types';
 import { isMac, keyBelongsToControl } from './dom';
 import { trackFocusOrigin } from './focusorigin';
+import { HoldTool, type HoldKey } from './holdtool';
 
 const TEXT_TYPES: ReadonlySet<string> = new Set(['text', 'rect', 'ellipse', 'diamond', 'note']);
 
@@ -34,6 +38,20 @@ export function initShortcuts(app: App): void {
   const { store, actions } = app;
   trackFocusOrigin();
 
+  const hold = new HoldTool({
+    tool: () => store.tool,
+    setTool: (tool) => actions.setTool(tool),
+    busy: () => app.tools.isBusy(),
+    editing: () => store.editingId !== null,
+  });
+  const holdKey = (e: KeyboardEvent): HoldKey => ({
+    code: e.code,
+    key: e.key,
+    mod: isMac() ? e.metaKey : e.ctrlKey,
+    alt: e.altKey,
+    shift: e.shiftKey,
+  });
+
   const onEscape = (): void => {
     if (app.tools.cancelGesture()) return;
     if (store.mode === 'export') actions.cancelExport();
@@ -42,7 +60,7 @@ export function initShortcuts(app: App): void {
   };
 
   /** Returns true when the event was handled. */
-  const run = (id: CommandId, e: KeyboardEvent): boolean => {
+  const run = (id: CommandId, binding: string, e: KeyboardEvent): boolean => {
     // Navigation and help: allowed everywhere.
     switch (id) {
       case 'zoomIn':
@@ -113,6 +131,12 @@ export function initShortcuts(app: App): void {
         return (actions.goHome(), true);
       default:
         if (!id.startsWith('tool.')) return false;
+        if (isHold(id)) {
+          hold.press(id.slice('tool.'.length) as ToolId, holdKey(e), bindingModifiers(binding), e.repeat);
+          return true;
+        }
+        // Picked for good: a tool held meanwhile does not come back over it.
+        hold.drop();
         actions.setTool(id.slice('tool.'.length) as ToolId);
         return true;
     }
@@ -121,8 +145,8 @@ export function initShortcuts(app: App): void {
   const handle = (e: KeyboardEvent): boolean => {
     // Before the modifier checks: Alt is held during exactly the gestures Escape must cancel.
     if (e.key === 'Escape') return (onEscape(), true);
-    const id = matchCommand(e, currentBindings(), isMac());
-    if (id !== null) return run(id, e);
+    const match = matchBinding(e, currentBindings(), isMac());
+    if (match !== null) return run(match.id, match.binding, e);
     const arrow = ARROWS[e.key];
     if (!arrow || e.ctrlKey || e.metaKey || e.altKey) return false;
     if (store.mode === 'export' || store.selection.size === 0) return false;
@@ -138,4 +162,13 @@ export function initShortcuts(app: App): void {
     if (e.target instanceof Element && e.target.closest('[role="menu"], [role="dialog"]')) return;
     if (handle(e)) e.preventDefault();
   });
+
+  window.addEventListener('keyup', (e) => hold.keyUp(holdKey(e)));
+  // The release of a key cannot be seen from another window.
+  window.addEventListener('blur', () => hold.release());
+  // Capture: before the tools finish the gesture; bubble: after.
+  for (const type of ['pointerup', 'pointercancel'] as const) {
+    window.addEventListener(type, () => hold.pointerEnding(), true);
+    window.addEventListener(type, () => hold.pointerEnded());
+  }
 }

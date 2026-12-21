@@ -12,6 +12,10 @@
  *
  * Fixed (not commands): Escape, Tab, Space (pan), the arrows (nudge), and copy
  * / cut / paste, which stay native.
+ *
+ * A tool command can also be set to "hold": its tool is active only while the
+ * key is down, and the tool from before returns on release (ui/holdtool.ts).
+ * Made for the side button of a pen. Stored beside the bindings.
  */
 import { readStored, writeStored } from './appprefs';
 import type { ToolId } from './types';
@@ -302,13 +306,45 @@ export function resolveBindings(overrides: Overrides): ReadonlyMap<CommandId, re
   return new Map(COMMANDS.map((c) => [c.id, overrides[c.id] ?? c.defaults.filter((d) => !claimed.has(d))]));
 }
 
-/** The command an event runs under these bindings, or null. */
-export function matchCommand(e: KeyLike, bindings: ReadonlyMap<CommandId, readonly string[]>, mac: boolean): CommandId | null {
+export interface Match {
+  readonly id: CommandId;
+  /** The binding that matched, e.g. "Shift+E". */
+  readonly binding: string;
+}
+
+/** The command an event runs under these bindings and the binding it matched, or null. */
+export function matchBinding(e: KeyLike, bindings: ReadonlyMap<CommandId, readonly string[]>, mac: boolean): Match | null {
   const candidates = eventBindings(e, mac);
   for (const candidate of candidates) {
-    for (const [id, list] of bindings) if (list.includes(candidate)) return id;
+    for (const [id, list] of bindings) if (list.includes(candidate)) return { id, binding: candidate };
   }
   return null;
+}
+
+/** The command an event runs under these bindings, or null. */
+export function matchCommand(e: KeyLike, bindings: ReadonlyMap<CommandId, readonly string[]>, mac: boolean): CommandId | null {
+  return matchBinding(e, bindings, mac)?.id ?? null;
+}
+
+/** The modifiers a binding asks for (all false for text that is no binding). */
+export function bindingModifiers(binding: string): { readonly mod: boolean; readonly alt: boolean; readonly shift: boolean } {
+  const c = parseBinding(binding);
+  return { mod: c?.mod === true, alt: c?.alt === true, shift: c?.shift === true };
+}
+
+// ------------------------------------------------------------------- hold
+
+/** Commands that can be "active while held": the tools. */
+export function holdable(id: CommandId): boolean {
+  return id.startsWith('tool.');
+}
+
+/** Stored hold commands are untrusted: anything that is not a holdable command is dropped. */
+export function sanitizeHolds(raw: unknown): CommandId[] {
+  if (typeof raw !== 'object' || raw === null) return [];
+  const stored = (raw as { hold?: unknown }).hold;
+  if (!Array.isArray(stored)) return [];
+  return COMMANDS.filter((c) => holdable(c.id) && stored.includes(c.id)).map((c) => c.id);
 }
 
 const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -361,7 +397,7 @@ export function resetBinding(overrides: Overrides, id: CommandId): { overrides: 
 
 export const KEYMAP_KEY = 'quickwb.keymap';
 
-let cached: { overrides: Overrides; bindings: ReadonlyMap<CommandId, readonly string[]> } | null = null;
+let cached: { overrides: Overrides; bindings: ReadonlyMap<CommandId, readonly string[]>; holds: ReadonlySet<CommandId> } | null = null;
 const listeners = new Set<() => void>();
 let watching = false;
 
@@ -375,10 +411,17 @@ function state(): NonNullable<typeof cached> {
     });
   }
   if (!cached) {
-    const overrides = sanitizeOverrides(readStored(KEYMAP_KEY));
-    cached = { overrides, bindings: resolveBindings(overrides) };
+    const stored = readStored(KEYMAP_KEY);
+    const overrides = sanitizeOverrides(stored);
+    cached = { overrides, bindings: resolveBindings(overrides), holds: new Set(sanitizeHolds(stored)) };
   }
   return cached;
+}
+
+function save(overrides: Overrides, holds: ReadonlySet<CommandId>): void {
+  cached = { overrides, bindings: resolveBindings(overrides), holds };
+  writeStored(KEYMAP_KEY, holds.size > 0 ? { bindings: overrides, hold: [...holds] } : { bindings: overrides });
+  for (const fn of listeners) fn();
 }
 
 export function currentOverrides(): Overrides {
@@ -390,9 +433,30 @@ export function currentBindings(): ReadonlyMap<CommandId, readonly string[]> {
 }
 
 export function saveOverrides(overrides: Overrides): void {
-  cached = { overrides, bindings: resolveBindings(overrides) };
-  writeStored(KEYMAP_KEY, { bindings: overrides });
-  for (const fn of listeners) fn();
+  save(overrides, state().holds);
+}
+
+/** Is this command active only while its key is held? */
+export function isHold(id: CommandId): boolean {
+  return state().holds.has(id);
+}
+
+export function setHold(id: CommandId, hold: boolean): void {
+  if (!holdable(id) || isHold(id) === hold) return;
+  const holds = new Set(state().holds);
+  if (hold) holds.add(id);
+  else holds.delete(id);
+  save(state().overrides, holds);
+}
+
+/** Is anything different from the defaults (a binding or a hold)? */
+export function keymapChanged(): boolean {
+  return Object.keys(state().overrides).length > 0 || state().holds.size > 0;
+}
+
+/** Every binding back to its default and no command on hold. */
+export function resetKeymap(): void {
+  save({}, new Set());
 }
 
 export function onKeymapChange(fn: () => void): () => void {

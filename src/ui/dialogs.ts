@@ -11,13 +11,18 @@ import {
   captureBinding,
   command,
   currentOverrides,
+  holdable,
+  isHold,
+  keymapChanged,
   onKeymapChange,
   resetBinding,
+  resetKeymap,
   saveOverrides,
+  setHold,
   type CommandId,
 } from '../core/keymap';
 import { formatKeys, h, isMac } from './dom';
-import { iconButton } from './widgets';
+import { iconButton, setTip } from './widgets';
 import { SHORTCUTS, type ShortcutInfo } from './shortcutlist';
 
 const MAX_TOASTS = 3;
@@ -218,12 +223,15 @@ interface Row {
   readonly bind: HTMLButtonElement;
   readonly reset: HTMLButtonElement;
   readonly prompt: HTMLElement;
+  /** Tools only: "active while the key is held". */
+  readonly hold: HTMLButtonElement | null;
 }
 
 /**
  * The shortcuts dialog's content and behaviour: every command with its current
  * keys, each changed by pressing the new ones (Escape cancels). A key in use is
- * offered for reassignment; browser keys are refused.
+ * offered for reassignment; browser keys are refused. A tool can be set to
+ * "Hold": active only while its key is down (ui/holdtool.ts).
  */
 function rebinder(done: () => void) {
   const rows: Row[] = [];
@@ -255,6 +263,11 @@ function rebinder(done: () => void) {
         : `Change shortcut for ${label(row.id)}, now ${shown(row.id) || 'not set'}`,
     );
     row.reset.hidden = currentOverrides()[row.id] === undefined;
+    if (row.hold) {
+      const on = isHold(row.id);
+      row.hold.setAttribute('aria-pressed', String(on));
+      row.hold.classList.toggle('on', on);
+    }
   };
 
   const resetAll = h('button', {
@@ -264,7 +277,7 @@ function rebinder(done: () => void) {
     onclick: () => {
       stop();
       dismiss();
-      saveOverrides({});
+      resetKeymap();
       say('All shortcuts are back to their defaults.');
       doneBtn.focus({ preventScroll: true });
     },
@@ -273,7 +286,7 @@ function rebinder(done: () => void) {
 
   const paintAll = (): void => {
     for (const row of rows) paint(row);
-    resetAll.disabled = Object.keys(currentOverrides()).length === 0;
+    resetAll.disabled = !keymapChanged();
   };
 
   function stop(): void {
@@ -379,7 +392,22 @@ function rebinder(done: () => void) {
     const bind = h('button', { type: 'button', class: 'help-bind' });
     const reset = iconButton({ icon: 'undo', label: `Reset ${label(id)} to default`, tipPos: 'left', className: 'help-reset' });
     const prompt = h('dd', { class: 'help-conflict', hidden: true });
-    const row: Row = { id, bind, reset, prompt };
+    const hold = holdable(id) ? h('button', { type: 'button', class: 'help-hold', text: 'Hold' }) : null;
+    if (hold) {
+      setTip(hold, `Use ${label(id)} only while its key is held`, undefined, 'left');
+      hold.addEventListener('click', () => {
+        stop();
+        dismiss();
+        const on = !isHold(id);
+        setHold(id, on);
+        say(
+          on
+            ? `${label(id)} is active while its key is held. The tool from before returns on release.`
+            : `${label(id)} stays active after its key is pressed.`,
+        );
+      });
+    }
+    const row: Row = { id, bind, reset, prompt, hold };
     rows.push(row);
     bind.addEventListener('click', () => (capturing === row ? stop() : start(row)));
     bind.addEventListener('blur', () => {
@@ -399,7 +427,7 @@ function rebinder(done: () => void) {
       const lost = result.lost.length > 0 ? ` Taken back from ${result.lost.map(label).join(', ')}.` : '';
       say(`${label(id)} is back to ${shown(id) || 'no shortcut'}.${lost}`);
     });
-    return h('div', { class: 'help-row', dataset: { id } }, h('dt', { text: info.label }), h('dd', null, bind, reset), prompt);
+    return h('div', { class: 'help-row', dataset: { id } }, h('dt', { text: info.label }), h('dd', null, hold, bind, reset), prompt);
   };
 
   const group = (name: ShortcutInfo['group']): HTMLElement =>
@@ -461,7 +489,7 @@ export function initHelp(root: HTMLElement): () => void {
         return [
           h('div', { class: 'dialog-head' }, h('h2', { class: 'dialog-title', id: titleId, text: 'Keyboard shortcuts' }), closeBtn),
           h('p', { class: 'help-nav', text: navigationText() }),
-          h('p', { class: 'help-hint', text: 'Select a shortcut to change it, then press the new keys.' }),
+          h('p', { class: 'help-hint', text: 'Select a shortcut to change it, then press the new keys. Turn on Hold to use a tool only while its key is down, such as an eraser on the side button of a pen.' }),
           ...binder.nodes,
         ];
       },

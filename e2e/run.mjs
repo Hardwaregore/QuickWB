@@ -4021,6 +4021,41 @@ test('shortcuts can be rebound, with a warning for a key in use, and reset', asy
   assert.equal(await tool(page), 'rect');
 });
 
+test('a tool shortcut set to Hold is active while the key is down and gives the earlier tool back', async ({ page }) => {
+  const help = page.locator('.help-dialog');
+  await menu(page, /Keyboard shortcuts/);
+  const hold = help.getByRole('button', { name: 'Use Eraser only while its key is held' });
+  assert.equal(await hold.getAttribute('aria-pressed'), 'false');
+  await hold.click();
+  assert.equal(await hold.getAttribute('aria-pressed'), 'true');
+  await help.getByRole('button', { name: 'Done' }).click();
+  await help.waitFor({ state: 'detached' });
+
+  await key(page, 'p');
+  await drag(page, 300, 300, 500, 300);
+  assert.equal((await els(page)).length, 1);
+  await page.keyboard.down('e');
+  assert.equal(await tool(page), 'eraser');
+  // Let go in the middle of the stroke: it is finished with the eraser first.
+  await drag(page, 400, 250, 400, 350, { after: () => page.keyboard.up('e') });
+  assert.equal((await els(page)).length, 0, 'erased');
+  assert.equal(await tool(page), 'pen');
+  await page.keyboard.down('e');
+  assert.equal(await tool(page), 'eraser');
+  await page.keyboard.up('e');
+  assert.equal(await tool(page), 'pen');
+
+  await reload(page);
+  await key(page, 'p');
+  await page.keyboard.down('e');
+  assert.equal(await tool(page), 'eraser', 'kept over a reload');
+  await page.keyboard.up('e');
+  assert.equal(await tool(page), 'pen');
+  // Other tools still stay after a press.
+  await key(page, 'h');
+  assert.equal(await tool(page), 'hand');
+});
+
 test('solve: a typed question alone is asked without a picture; the thinking can be read and put on the board', async ({ page }) => {
   const api = await mockClaude(page, { result: { problem: 'What is $6 \\cdot 7$?', steps: [], answer: '$42$', graphs: [], diagrams: [] } });
   await giveKey(page);
