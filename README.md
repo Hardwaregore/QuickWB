@@ -10,6 +10,9 @@ The optional [Solve tool](#solve-tool) sends the area you highlight to the
 Claude API, and a [coding agent](#connecting-a-coding-agent-mcp) can draw on
 your boards.
 
+There is also a [native Mac app](MacOS/QuickWB/README.md) for the same boards, accounts and server, with
+pressure and tilt for drawing tablets.
+
 ## Features
 
 - Pen, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
@@ -854,6 +857,7 @@ unknown or malformed data is dropped rather than trusted.
   sign-in page) and `admin.ts` are the features; `render/` is the drawing process of the MCP
   tools, which runs the browser's own layout and renderer from `src/` (so the modules it loads must
   stay free of syntax Node cannot strip, such as constructor parameter properties)
+- `MacOS/QuickWB/` the native Mac app (Swift, an Xcode project) with its own README, tools and tests
 - `tests/` unit tests (Vitest, Node environment)
 - `e2e/` end-to-end suites (`run.mjs` runs all: the local app there, `accounts.mjs`, `collab.mjs`; shared helpers in `harness.mjs`)
 
