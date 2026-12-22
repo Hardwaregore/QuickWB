@@ -1,7 +1,9 @@
 /**
- * How much work one formula may be. MathJax typesets some arguments twice (\pmb, \centernot, \xrightarrow) and goes through
- * nested switches (\tiny, \color) again for each of them, so a hundred letters can take it for ever. Counted in steps rather
- * than in time: the same formula is refused on every Mac, or on none.
+ * How much work one formula may be, on the web, on the server and in the Mac app. MathJax typesets some arguments twice
+ * (\pmb, \centernot, \xrightarrow) and goes through nested switches (\tiny, \color) again for each of them, so a hundred
+ * letters can take it for ever. Counted in steps rather than in time: the same formula is refused on every device, or on none.
+ *
+ * Importing this file changes MathJax's own classes; only mathjax.ts does.
  */
 import { MmlMaction } from 'mathjax-full/js/core/MmlTree/MmlNodes/maction.js';
 import { MmlMrow } from 'mathjax-full/js/core/MmlTree/MmlNodes/mrow.js';
@@ -13,7 +15,7 @@ import TexParser from 'mathjax-full/js/input/tex/TexParser.js';
 const MOST = 4_000_000;
 let left = Infinity;
 
-/** Around each formula. */
+/** Before each formula: an endless one then ends in a RangeError. */
 export function startBudget(): void {
   left = MOST;
 }
@@ -42,7 +44,7 @@ function count(of: { prototype: object }, names: string[], steps: number): void 
 }
 
 count(AbstractNodeFactory as never, ['create'], 100);
-// (The bundler hands over the module itself.)
+// (Node and the bundler of the Mac app hand over the module itself.)
 count((TexParser as unknown as { default?: typeof TexParser }).default ?? TexParser, ['parse'], 20);
 for (const node of [AbstractMmlNode, AbstractMmlLayoutNode, AbstractMmlBaseNode, MmlMrow, MmlMaction]) {
   count(node as never, ['setInheritedAttributes', 'setTeXclass'], 10);

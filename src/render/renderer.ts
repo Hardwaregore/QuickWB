@@ -1538,7 +1538,8 @@ export function drawGrid(ctx: Ctx2D, camera: Camera, viewport: Viewport, theme: 
     const firstY = Math.ceil(camera.y / worldStep);
     const ox = (firstX * worldStep - camera.x) * z;
     const oy = (firstY * worldStep - camera.y) * z;
-    if (!Number.isFinite(ox) || !Number.isFinite(oy)) return;
+    // Not within a step of the corner: so far out that the numbers have no digits left for dots (and the loop below may never end).
+    if (!(Math.abs(ox) <= 2 * s) || !(Math.abs(oy) <= 2 * s)) return;
     ctx.globalAlpha = alpha;
     ctx.beginPath();
     for (let y = oy; y <= viewport.h + radius; y += s) {

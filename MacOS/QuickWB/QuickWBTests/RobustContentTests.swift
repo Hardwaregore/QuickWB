@@ -104,7 +104,7 @@ final class RobustContentTests: XCTestCase {
     private static func times(_ n: Int, _ part: String, _ end: String = "") -> String { String(repeating: part, count: n) + "x" + String(repeating: end, count: n) }
 
     /// MathJax took 22 s for nested switches, and for commands that typeset their argument twice as long again with each level.
-    /// Tools/web/math-budget.ts counts its steps, so it does not matter how a formula hides that.
+    /// src/math/budget.ts counts its steps, so it does not matter how a formula hides that.
     func testFormulasThatNeverEnd() {
         XCTAssertTrue(MathEngine.loadMathNow())
         for hostile in [

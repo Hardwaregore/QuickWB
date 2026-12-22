@@ -4,6 +4,7 @@
  * wrapping, loaded or not. Pure apart from the engine's cache.
  */
 import { LINE_HEIGHT, REF_FONT_PX } from '../core/constants';
+import { fitting } from '../core/fitting';
 import { typeset } from './engine';
 import type { Segment } from './segments';
 import type { MathGraphic } from './svg';
@@ -130,16 +131,12 @@ export function layoutMath(
   const breakWord = (word: Word, max: number): Word[] => {
     const atoms = word.flatMap((p) => (p.formula || p.src !== p.text ? [p] : Array.from(p.text, (c) => plain(c))));
     const out: Word[] = [];
-    let cur: Piece[] = [];
-    for (const atom of atoms) {
-      if (cur.length > 0 && widthOf([[...cur, atom]]) > max) {
-        out.push(cur);
-        cur = [atom];
-      } else {
-        cur.push(atom);
-      }
-    }
-    out.push(cur);
+    let from = 0;
+    do {
+      const more = fitting(atoms.length - from - 1, (k) => !(widthOf([atoms.slice(from, from + 1 + k)]) > max));
+      out.push(atoms.slice(from, from + 1 + more));
+      from += 1 + more;
+    } while (from < atoms.length);
     return out;
   };
 
@@ -147,12 +144,16 @@ export function layoutMath(
     if (maxRef === null || widthOf(words) <= maxRef) return [textLine(words)];
     const lines: Line[] = [];
     let cur: Word[] = [];
-    for (const word of words) {
-      if (cur.length > 0 && widthOf([...cur, word]) <= maxRef) {
-        cur.push(word);
-        continue;
+    for (let i = 0; i < words.length; i++) {
+      if (cur.length > 0) {
+        const line = cur;
+        const more = fitting(words.length - i, (k) => widthOf([...line, ...words.slice(i, i + k)]) <= maxRef);
+        cur = [...line, ...words.slice(i, i + more)];
+        i += more;
+        if (i === words.length) break;
+        lines.push(textLine(cur));
       }
-      if (cur.length > 0) lines.push(textLine(cur));
+      const word = words[i];
       if (widthOf([word]) <= maxRef) {
         cur = [word];
       } else {
@@ -171,11 +172,12 @@ export function layoutMath(
   let afterDisplay = false;
   const isBlank = (w: Word): boolean => w.every((p) => !p.formula && p.text.trim() === '');
   const endText = (beforeDisplay: boolean): void => {
-    let list: Word[] = words;
+    let from = 0;
+    let to = words.length;
     // White space next to a display formula is not a line of its own.
-    if (afterDisplay) while (list.length > 0 && isBlank(list[0])) list = list.slice(1);
-    if (beforeDisplay) while (list.length > 0 && isBlank(list[list.length - 1])) list = list.slice(0, -1);
-    if (list.length > 0) lines.push(...wrap(list));
+    if (afterDisplay) while (from < to && isBlank(words[from])) from++;
+    if (beforeDisplay) while (from < to && isBlank(words[to - 1])) to--;
+    if (from < to) for (const line of wrap(words.slice(from, to))) lines.push(line);
     else if (!beforeDisplay && !afterDisplay) lines.push(textLine([[]]));
     words = [[]];
   };

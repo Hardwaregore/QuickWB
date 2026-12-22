@@ -74,19 +74,34 @@ const SHORT_WORDS = new Set(['be', 'do', 'if', 'in', 'is', 'it', 'my', 'of', 'or
 
 /** Words outside commands and braces that are not variables or differentials. */
 export function hasProse(line: string): boolean {
-  let rest = line.replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\{[^{}]*\})?/g, ' ');
-  for (let before = ''; before !== rest; ) {
-    before = rest;
-    rest = rest.replace(/\{[^{}]*\}/g, ' ');
+  const flat = line.replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\{[^{}]*\})?/g, ' ');
+  // Every balanced {...} becomes a space.
+  const rest: string[] = [];
+  const opened: number[] = [];
+  for (const part of flat.split(/([{}])/)) {
+    if (part === '{') opened.push(rest.length);
+    else if (part === '}' && opened.length > 0) {
+      rest.length = opened.pop() ?? 0;
+      rest.push(' ');
+      continue;
+    }
+    rest.push(part);
   }
-  const words = rest.replace(/\\[A-Za-z]+/g, ' ').match(/\p{L}+/gu) ?? [];
+  const words = rest.join('').replace(/\\[A-Za-z]+/g, ' ').match(/\p{L}+/gu) ?? [];
   return words.some(
     (w) => SHORT_WORDS.has(w.toLowerCase()) || (w.length >= 3 && /[aeiou\u0080-\uffff]/.test(w) && !/^(?:d[a-z])+$/.test(w)),
   );
 }
 
-/** End of the undelimited formula starting on the line at `from`, or -1. */
-function bareEnd(text: string, from: number): number {
+/** Where the last \end{name} of each name is. */
+function environmentEnds(text: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const m of text.matchAll(/\\end\{([A-Za-z]+\*?)\}/g)) out.set(m[1], m.index);
+  return out;
+}
+
+/** End of the undelimited formula starting on the line at `from`, or -1. `ends`: environmentEnds of the text. */
+function bareEnd(text: string, from: number, ends: () => Map<string, number>): number {
   const lineEnd = (at: number): number => {
     const n = text.indexOf('\n', at);
     return n < 0 ? text.length : n;
@@ -96,8 +111,13 @@ function bareEnd(text: string, from: number): number {
   if (!first.includes('\\')) return -1;
   const env = /\\begin\s*\{([A-Za-z]+\*?)\}/.exec(first)?.[1];
   if (env !== undefined) {
-    const close = text.indexOf(`\\end{${env}}`, from);
-    if (close >= 0) end = lineEnd(close);
+    if ((ends().get(env) ?? -1) >= from) {
+      const close = `\\end{${env}}`;
+      const at = text.slice(from, from + MAX_TEX_LENGTH + close.length).indexOf(close);
+      // One further away makes the formula too long.
+      if (at < 0) return -1;
+      end = lineEnd(from + at);
+    }
   }
   const source = text.slice(from, end);
   // Room for the \displaystyle put in front of it.
@@ -110,6 +130,9 @@ export function parseMath(text: string): Segment[] {
   let plain = 0; // start of the pending plain run
   let formulas = 0;
   let i = 0;
+  // Looked for once: a search through all of the text from each of its lines takes a minute.
+  let known: Map<string, number> | null = null;
+  const ends = (): Map<string, number> => (known ??= environmentEnds(text));
   const flush = (to: number): void => {
     if (to > plain) {
       const s = text.slice(plain, to);
@@ -134,7 +157,7 @@ export function parseMath(text: string): Segment[] {
     const next = text[i + 1];
     // Only reached outside formulas, so a line start here is really plain text.
     if ((i === 0 || text[i - 1] === '\n') && formulas < MAX_FORMULAS) {
-      const end = bareEnd(text, i);
+      const end = bareEnd(text, i, ends);
       if (end >= 0) {
         flush(i);
         const src = text.slice(i, end);
