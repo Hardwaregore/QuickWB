@@ -87,6 +87,8 @@ export function discCoversBox(x: number, y: number, r: number, b: Box): boolean 
  * `lens` (optional) receives, per appended point, the TRUE arc length of the
  * curve piece ending there (not its chord), so dash phases computed from it do
  * not depend on how the view happened to subdivide the curve.
+ * Returns false when it stopped halfway, because `out` would hold more than
+ * `cap` numbers.
  */
 export function flattenQuad(
   out: number[],
@@ -100,8 +102,9 @@ export function flattenQuad(
   tol: number = FLATTEN_TOLERANCE,
   reach = 0,
   lens?: number[],
-): void {
-  quadPiece(out, x0, y0, cx, cy, x1, y1, view, tol, reach, 0, lens);
+  cap = Infinity,
+): boolean {
+  return quadPiece(out, x0, y0, cx, cy, x1, y1, view, tol, reach, 0, lens, cap);
 }
 
 function quadPiece(
@@ -117,14 +120,15 @@ function quadPiece(
   reach: number,
   depth: number,
   lens: number[] | undefined,
-): void {
+  cap: number,
+): boolean {
   const visible = matters(view, reach, min3(x0, cx, x1), min3(y0, cy, y1), max3(x0, cx, x1), max3(y0, cy, y1), x0, y0, x1, y1);
   // Max distance of the curve from its chord is |p0 - 2c + p1| / 4.
   const err = Math.hypot(x0 - 2 * cx + x1, y0 - 2 * cy + y1) / 4;
   if (!visible || !(err > tol) || depth >= MAX_DEPTH) {
     out.push(x1, y1);
     lens?.push(quadLength(x0, y0, cx, cy, x1, y1));
-    return;
+    return out.length <= cap;
   }
   const ax = (x0 + cx) / 2;
   const ay = (y0 + cy) / 2;
@@ -132,8 +136,10 @@ function quadPiece(
   const by = (cy + y1) / 2;
   const mx = (ax + bx) / 2;
   const my = (ay + by) / 2;
-  quadPiece(out, x0, y0, ax, ay, mx, my, view, tol, reach, depth + 1, lens);
-  quadPiece(out, mx, my, bx, by, x1, y1, view, tol, reach, depth + 1, lens);
+  return (
+    quadPiece(out, x0, y0, ax, ay, mx, my, view, tol, reach, depth + 1, lens, cap) &&
+    quadPiece(out, mx, my, bx, by, x1, y1, view, tol, reach, depth + 1, lens, cap)
+  );
 }
 
 /** Gauss-Legendre nodes / weights on [-1, 1] (5 points). */
@@ -202,7 +208,7 @@ export function arcLength(ax: number, ay: number, bx: number, by: number, t0: nu
  * (a, b are the screen-space semi-axis vectors; any affine image of a circle
  * works). Appends points for t in (t0, t1] to `out`. Only pieces whose hull
  * intersects `view` are refined until the chord error is below `tol`
- * (`reach`, `lens`: see flattenQuad).
+ * (`reach`, `lens`, `cap` and the result: see flattenQuad).
  */
 export function flattenArc(
   out: number[],
@@ -218,12 +224,13 @@ export function flattenArc(
   tol: number = FLATTEN_TOLERANCE,
   reach = 0,
   lens?: number[],
-): void {
+  cap = Infinity,
+): boolean {
   const span = t1 - t0;
   if (!Number.isFinite(span) || span === 0) {
     out.push(cx + ax * Math.cos(t1) + bx * Math.sin(t1), cy + ay * Math.cos(t1) + by * Math.sin(t1));
     lens?.push(0);
-    return;
+    return out.length <= cap;
   }
   // Largest radius of the affine circle image (operator norm of [a b]).
   const p = ax * ax + ay * ay;
@@ -233,8 +240,9 @@ export function flattenArc(
   // Hull reasoning needs pieces of at most a quarter turn.
   const n = Math.max(1, Math.ceil(Math.abs(span) / (Math.PI / 2) - 1e-9));
   for (let i = 0; i < n; i++) {
-    arcPiece(out, cx, cy, ax, ay, bx, by, t0 + (span * i) / n, t0 + (span * (i + 1)) / n, radius, view, tol, reach, 0, lens);
+    if (!arcPiece(out, cx, cy, ax, ay, bx, by, t0 + (span * i) / n, t0 + (span * (i + 1)) / n, radius, view, tol, reach, 0, lens, cap)) return false;
   }
+  return true;
 }
 
 function arcPiece(
@@ -253,7 +261,8 @@ function arcPiece(
   reach: number,
   depth: number,
   lens: number[] | undefined,
-): void {
+  cap: number,
+): boolean {
   const c1 = Math.cos(t1);
   const s1 = Math.sin(t1);
   const x1 = cx + ax * c1 + bx * s1;
@@ -263,7 +272,7 @@ function arcPiece(
   if (!(err > tol) || depth >= MAX_DEPTH || !Number.isFinite(radius)) {
     out.push(x1, y1);
     lens?.push(arcLength(ax, ay, bx, by, t0, t1));
-    return;
+    return out.length <= cap;
   }
   const c0 = Math.cos(t0);
   const s0 = Math.sin(t0);
@@ -279,10 +288,12 @@ function arcPiece(
   if (!matters(view, reach, min3(x0, x1, tx), min3(y0, y1, ty), max3(x0, x1, tx), max3(y0, y1, ty), x0, y0, x1, y1)) {
     out.push(x1, y1);
     lens?.push(arcLength(ax, ay, bx, by, t0, t1));
-    return;
+    return out.length <= cap;
   }
-  arcPiece(out, cx, cy, ax, ay, bx, by, t0, m, radius, view, tol, reach, depth + 1, lens);
-  arcPiece(out, cx, cy, ax, ay, bx, by, m, t1, radius, view, tol, reach, depth + 1, lens);
+  return (
+    arcPiece(out, cx, cy, ax, ay, bx, by, t0, m, radius, view, tol, reach, depth + 1, lens, cap) &&
+    arcPiece(out, cx, cy, ax, ay, bx, by, m, t1, radius, view, tol, reach, depth + 1, lens, cap)
+  );
 }
 
 /**

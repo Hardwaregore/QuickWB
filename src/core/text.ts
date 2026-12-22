@@ -12,6 +12,7 @@ import { mathGeneration } from '../math/engine';
 import { layoutMath, type MathRow, type RichLayout } from '../math/layout';
 import { hasMathMarkup, parseMath } from '../math/segments';
 import { LINE_HEIGHT, REF_FONT_PX } from './constants';
+import { fitting } from './fitting';
 import type { FontFamily, Style } from './types';
 
 const STACKS: Record<FontFamily, string> = {
@@ -148,43 +149,51 @@ function richLayout(text: string, family: FontFamily, maxRef: number | null, shr
 
 /** Break a word that is wider than maxRef into chunks (at least one char each). */
 function breakWord(word: string, family: FontFamily, maxRef: number): string[] {
+  // Where each character starts, and the end.
+  const at = [0];
+  for (const ch of word) at.push(at[at.length - 1] + ch.length);
+  const n = at.length - 1;
   const out: string[] = [];
-  let cur = '';
-  for (const ch of Array.from(word)) {
-    const cand = cur + ch;
-    if (cur !== '' && measureRef(cand, family) > maxRef) {
-      out.push(cur);
-      cur = ch;
-    } else {
-      cur = cand;
-    }
-  }
-  out.push(cur);
+  let from = 0;
+  do {
+    const part = (k: number): string => word.slice(at[from], at[from + k]);
+    const k = Math.min(n - from, 1 + fitting(n - from - 1, (more) => measureRef(part(1 + more), family) <= maxRef));
+    out.push(part(k));
+    from += k;
+  } while (from < n);
   return out;
 }
 
 function wrapParagraph(par: string, family: FontFamily, maxRef: number): string[] {
   if (measureRef(par, family) <= maxRef) return [par];
-  const words = par.split(' ');
+  const fits = (from: number, to: number): boolean => measureRef(par.slice(from, to), family) <= maxRef;
+  // Where each word ends (the next one starts after a space).
+  const ends: number[] = [];
+  for (let at = par.indexOf(' '); at >= 0; at = par.indexOf(' ', at + 1)) ends.push(at);
+  ends.push(par.length);
   const lines: string[] = [];
-  let cur: string | null = null;
-  for (const word of words) {
-    const cand: string = cur === null ? word : `${cur} ${word}`;
-    if (measureRef(cand, family) <= maxRef) {
-      cur = cand;
+  /** Start of the line being filled, which ends before word i. */
+  let from = 0;
+  let i = 0;
+  while (i < ends.length) {
+    const start = i === 0 ? 0 : ends[i - 1] + 1;
+    const n = fitting(ends.length - i, (k) => fits(from, ends[i + k - 1]));
+    if (n > 0) {
+      i += n;
       continue;
     }
-    if (cur !== null) lines.push(cur);
-    if (measureRef(word, family) <= maxRef) {
-      cur = word;
-    } else {
-      const parts = breakWord(word, family, maxRef);
-      lines.push(...parts.slice(0, -1));
-      cur = parts[parts.length - 1];
+    // Word i starts a new line.
+    if (from < start) lines.push(par.slice(from, start - 1));
+    from = start;
+    if (!fits(start, ends[i])) {
+      const parts = breakWord(par.slice(start, ends[i]), family, maxRef);
+      for (const part of parts.slice(0, -1)) lines.push(part);
+      from = ends[i] - parts[parts.length - 1].length;
     }
+    i++;
   }
-  if (cur !== null) lines.push(cur);
-  return lines.length > 0 ? lines : [''];
+  lines.push(par.slice(from));
+  return lines;
 }
 
 /**

@@ -6,6 +6,7 @@
 import {
   type Box,
   CLIP_LIMIT,
+  FLATTEN_TOLERANCE,
   clipPolygon,
   clipPolyline,
   exceedsLimit,
@@ -23,6 +24,19 @@ export interface SubPath {
   closed: boolean;
 }
 
+/**
+ * Curve pieces of one path before the rest of it is drawn more coarsely. Far
+ * more than any drawing needs: a scribble of a hundred thousand points all
+ * over the window gets there.
+ */
+const MAX_PIECES = 500_000;
+/**
+ * The same for the centre line of an outlined stroke: when the view is about
+ * one half-width away from all of a curve, all of it matters, and it can be
+ * any size.
+ */
+const MAX_REACHING = 4096;
+
 export class PathBuilder {
   readonly subs: SubPath[] = [];
   private cur: SubPath | null = null;
@@ -36,10 +50,14 @@ export class PathBuilder {
   // Fields assigned by hand (no parameter properties): the server loads this file with Node's type stripping.
   readonly view: Box;
   readonly reach: number;
+  private tolerance = FLATTEN_TOLERANCE;
+  /** Points that curves may still add beyond one each. */
+  private room: number;
 
   constructor(view: Box, reach = 0) {
     this.view = view;
     this.reach = reach;
+    this.room = reach > 0 ? MAX_REACHING : MAX_PIECES;
   }
 
   moveTo(x: number, y: number): this {
@@ -58,8 +76,23 @@ export class PathBuilder {
 
   quadTo(cx: number, cy: number, x: number, y: number): this {
     if (!this.cur) return this.moveTo(x, y);
-    const p = this.cur.pts;
-    flattenQuad(p, p[p.length - 2], p[p.length - 1], cx, cy, x, y, this.view, undefined, this.reach, this.cur.lens);
+    const { pts, lens } = this.cur;
+    const x0 = pts[pts.length - 2];
+    const y0 = pts[pts.length - 1];
+    return this.curve(this.cur, (tol, cap) => flattenQuad(pts, x0, y0, cx, cy, x, y, this.view, tol, this.reach, lens, cap));
+  }
+
+  /** Adds the pieces of a curve: `flatten` gets the tolerance and how long `pts` may become, and says if that was enough. */
+  private curve({ pts, lens }: SubPath, flatten: (tol: number, cap: number) => boolean): this {
+    const start = pts.length;
+    const measured = lens.length;
+    while (!flatten(this.tolerance, start + 2 * (1 + this.room))) {
+      pts.length = start;
+      lens.length = measured;
+      this.tolerance *= 4;
+      this.room = this.reach > 0 ? MAX_REACHING : MAX_PIECES;
+    }
+    this.room -= (pts.length - start) / 2 - 1;
     return this;
   }
 
@@ -68,8 +101,9 @@ export class PathBuilder {
     const sx = cx + ax * Math.cos(t0) + bx * Math.sin(t0);
     const sy = cy + ay * Math.cos(t0) + by * Math.sin(t0);
     this.lineTo(sx, sy);
-    if (this.cur) flattenArc(this.cur.pts, cx, cy, ax, ay, bx, by, t0, t1, this.view, undefined, this.reach, this.cur.lens);
-    return this;
+    if (!this.cur) return this;
+    const { pts, lens } = this.cur;
+    return this.curve(this.cur, (tol, cap) => flattenArc(pts, cx, cy, ax, ay, bx, by, t0, t1, this.view, tol, this.reach, lens, cap));
   }
 
   close(): this {

@@ -98,13 +98,13 @@ final class RobustContentTests: XCTestCase {
     }
 
     private static func error(_ tex: String) -> String? {
-        if case .error(let text)? = MathEngine.typeset(tex, false) { return text }
+        if case .error(let text, _)? = MathEngine.typeset(tex, false) { return text }
         return nil
     }
     private static func times(_ n: Int, _ part: String, _ end: String = "") -> String { String(repeating: part, count: n) + "x" + String(repeating: end, count: n) }
 
     /// MathJax took 22 s for nested switches, and for commands that typeset their argument twice as long again with each level.
-    /// Tools/web/math-budget.ts counts its steps, so it does not matter how a formula hides that.
+    /// src/math/budget.ts counts its steps, so it does not matter how a formula hides that.
     func testFormulasThatNeverEnd() {
         XCTAssertTrue(MathEngine.loadMathNow())
         for hostile in [
@@ -117,6 +117,24 @@ final class RobustContentTests: XCTestCase {
         }
         // The one after it is as ever.
         XCTAssertNil(Self.error("\\frac{a}{b}"))
+    }
+
+    /// Two hundred of them in one text took 17 s on the web. What each may take goes with its length, and all of a text share a limit.
+    func testManyFormulasThatNeverEnd() {
+        XCTAssertTrue(MathEngine.loadMathNow())
+        func layout(_ formula: (Int) -> String) -> MathLayout.RichLayout {
+            let text = (0..<200).map { "$\(formula($0))$" }.joined(separator: " ")
+            return MathLayout.layoutMath(MathSegments.parseMath(text), { TestSupport.fixedMeasurer($0, .sans) }, nil, false)
+        }
+        let time = Watchdog.run(60) {
+            let errors = layout { "\\pmb{\($0)}" + Self.times(20, "\\pmb{", "}") }.errors
+            XCTAssertEqual(errors.count, 200)
+            XCTAssertEqual(errors.first, "Formula is too complex")
+            XCTAssertEqual(errors.last, "Too many formulas in one text")
+        }
+        XCTAssertLessThan(time ?? 60, 30)
+        // As many ordinary ones as a text can have.
+        XCTAssertEqual(layout { "\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}+\\ce{\($0)H2O + CO2 -> H2CO3}" }.errors, [])
     }
 
     /// Long ones take their time, but not a second for each thousand operators, and none is refused.

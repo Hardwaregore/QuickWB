@@ -5,7 +5,10 @@
 import { MAX_TEX_LENGTH } from './segments';
 import type { MathGraphic } from './svg';
 
-export type Typeset = { readonly graphic: MathGraphic; readonly error?: undefined } | { readonly error: string; readonly graphic?: undefined };
+export type Typeset = ({ readonly graphic: MathGraphic; readonly error?: undefined } | { readonly error: string; readonly graphic?: undefined }) & {
+  /** The work it took (budget.ts). */
+  readonly steps?: number;
+};
 
 type Compiler = (tex: string, display: boolean) => Typeset;
 

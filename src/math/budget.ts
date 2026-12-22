@@ -1,7 +1,9 @@
 /**
- * How much work one formula may be. MathJax typesets some arguments twice (\pmb, \centernot, \xrightarrow) and goes through
- * nested switches (\tiny, \color) again for each of them, so a hundred letters can take it for ever. Counted in steps rather
- * than in time: the same formula is refused on every Mac, or on none.
+ * How much work one formula may be, on the web, on the server and in the Mac app. MathJax typesets some arguments twice
+ * (\pmb, \centernot, \xrightarrow) and goes through nested switches (\tiny, \color) again for each of them, so a hundred
+ * letters can take it for ever. Counted in steps rather than in time: the same formula is refused on every device, or on none.
+ *
+ * Importing this file changes MathJax's own classes; only mathjax.ts does.
  */
 import { MmlMaction } from 'mathjax-full/js/core/MmlTree/MmlNodes/maction.js';
 import { MmlMrow } from 'mathjax-full/js/core/MmlTree/MmlNodes/mrow.js';
@@ -9,13 +11,27 @@ import { AbstractMmlBaseNode, AbstractMmlLayoutNode, AbstractMmlNode } from 'mat
 import { AbstractNodeFactory } from 'mathjax-full/js/core/Tree/NodeFactory.js';
 import TexParser from 'mathjax-full/js/input/tex/TexParser.js';
 
-/** Some 0.3 microseconds each. The longest formulas people may write take a third of it, a full page of chemistry nearly all. */
+/** Up to 0.05 microseconds each. The longest formulas people may write take a third of it, a full page of chemistry nearly all. */
 const MOST = 4_000_000;
+/**
+ * A formula may take steps in proportion to its length, so that hundreds of short ones cannot take the most each. Ordinary ones need
+ * up to 1000 a character, a page of bold chemistry 1800.
+ */
+const PER_CHARACTER = 2_000;
+/** And these, for what is short but not simple. */
+const ANY = 50_000;
+let allowed = 0;
 let left = Infinity;
 
-/** Around each formula. */
-export function startBudget(): void {
-  left = MOST;
+/** Before each formula, of `length` characters: an endless one then ends in a RangeError. */
+export function startBudget(length: number): void {
+  allowed = Math.min(MOST, ANY + PER_CHARACTER * length);
+  left = allowed;
+}
+
+/** The steps of the last formula; all it was allowed if it was refused. */
+export function spent(): number {
+  return left === Infinity ? allowed : allowed - left;
 }
 
 function spend(steps: number): void {
@@ -42,7 +58,7 @@ function count(of: { prototype: object }, names: string[], steps: number): void 
 }
 
 count(AbstractNodeFactory as never, ['create'], 100);
-// (The bundler hands over the module itself.)
+// (Node and the bundler of the Mac app hand over the module itself.)
 count((TexParser as unknown as { default?: typeof TexParser }).default ?? TexParser, ['parse'], 20);
 for (const node of [AbstractMmlNode, AbstractMmlLayoutNode, AbstractMmlBaseNode, MmlMrow, MmlMaction]) {
   count(node as never, ['setInheritedAttributes', 'setTeXclass'], 10);

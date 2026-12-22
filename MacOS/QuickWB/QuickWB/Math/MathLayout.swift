@@ -68,6 +68,8 @@ enum MathLayout {
     private static let gap = Constants.refFontPx * 0.04
     private static let displayPad = Constants.refFontPx * 0.18
     private static let unit = (Constants.refFontPx / 1000) * mathScale
+    /// The steps that the formulas of one text may take together; those after them stay source. As on the web (src/math/layout.ts).
+    private static let maxSteps = 40_000_000
 
     /// An unsplittable stretch: some text, or one formula.
     private struct Piece {
@@ -96,13 +98,15 @@ enum MathLayout {
         let maxRef: Double?
         let shrink: Bool
         var errors: [String] = []
+        private var steps = 0
 
         init(measure: @escaping (String) -> Double, typeset: @escaping (String, Bool) -> MathEngine.Typeset?, maxRef: Double?, shrink: Bool) {
             self.measure = measure; self.typeset = typeset; self.maxRef = maxRef; self.shrink = shrink
         }
 
         mutating func formulaPiece(_ src: String, _ tex: String, _ display: Bool) -> Piece {
-            let result = typeset(tex, display)
+            let result = steps < maxSteps ? typeset(tex, display) : .error("Too many formulas in one text")
+            steps += result?.steps ?? 0
             if let graphic = result?.graphic { return Piece(src: src, text: "", formula: true, graphic: graphic, tex: tex) }
             if let error = result?.error { errors.append(error) }
             return Piece(src: src, text: MathLayout.joinLines(src), formula: true, error: result != nil, tex: tex)

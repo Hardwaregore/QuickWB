@@ -26,6 +26,7 @@ import 'mathjax-full/js/input/tex/textmacros/TextMacrosConfiguration.js';
 import 'mathjax-full/js/input/tex/upgreek/UpgreekConfiguration.js';
 import { mathjax } from 'mathjax-full/js/mathjax.js';
 import { SVG } from 'mathjax-full/js/output/svg.js';
+import { spent, startBudget } from './budget';
 import type { Typeset } from './engine';
 import { compileSvg, type SvgNode } from './svg';
 
@@ -85,7 +86,7 @@ export function createCompiler(): (tex: string, display: boolean) => Typeset {
     });
   let doc = makeDocument();
 
-  return (tex, display) => {
+  const compile = (tex: string, display: boolean): Typeset => {
     // The one definition command `ams` brings: it would outlive the formula.
     if (tex.includes('\\DeclareMathOperator')) return { error: 'Use \\operatorname{...} instead of \\DeclareMathOperator' };
     failure = null;
@@ -97,9 +98,13 @@ export function createCompiler(): (tex: string, display: boolean) => Typeset {
       if (find(svg, (n) => n.attributes?.['data-mml-node'] === 'merror')) return { error: 'Invalid formula' };
       return { graphic: compileSvg(svg) };
     } catch (err) {
-      // Not a TeX error (say, braces nested too deeply): the parser may be in any state.
+      // Not a TeX error (braces nested too deeply, or more steps than budget.ts allows): the parser may be in any state.
       doc = makeDocument();
       return { error: err instanceof RangeError ? 'Formula is too complex' : err instanceof Error ? err.message : String(err) };
     }
+  };
+  return (tex, display) => {
+    startBudget(tex.length);
+    return { ...compile(tex, display), steps: spent() };
   };
 }
