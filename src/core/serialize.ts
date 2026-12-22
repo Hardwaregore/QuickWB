@@ -8,13 +8,15 @@
  * 2e6 path points, invalid colours, ...) and normalise the rest (clamp
  * opacity to 0..1, cornerRadius to 0..0.5 and only on rect / diamond / note,
  * negative w/h -> abs, rotation of lines -> 0, duplicate ids -> re-id'd,
- * `locked` kept only when literally true).
+ * `locked` kept only when literally true, a path's `widths` clamped and kept
+ * only when there is one per point).
  * Element text is the exception to the string limit: text longer than
  * MAX_TEXT_CHARS (1e6) is TRUNCATED and the element kept, so nothing the
  * editor can produce is ever dropped on reload.
  */
 import { FILE_FORMAT_VERSION, MAX_ZOOM, MIN_ZOOM } from './constants';
 import { cornerRadiusValue, takesCornerRadius } from './corners';
+import { sanitizeWidths } from './widths';
 import type {
   ArrowHead,
   Asset,
@@ -267,7 +269,8 @@ function sanitizeElement(value: unknown, usedIds: Set<string>): WBElement | null
     case 'path': {
       const points = flatPoints(get(value, 'points'), (n) => n >= 2 && n % 2 === 0);
       if (!points) return null;
-      el = { ...base, type: 'path', points, highlighter: get(value, 'highlighter') === true };
+      const widths = sanitizeWidths(get(value, 'widths'), points.length / 2);
+      el = { ...base, type: 'path', points, highlighter: get(value, 'highlighter') === true, ...(widths ? { widths } : {}) };
       break;
     }
     case 'line': {

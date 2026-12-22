@@ -11,7 +11,7 @@
  *           user did since, and the only thing ever sent.
  *
  * Field groups (protocol-live.ts 'set'): a change to any of x, y, w, h,
- * rotation, points carries all of those the element has, and a change to
+ * rotation, points, widths carries all of those the element has, and a change to
  * `text` carries w and h too. A w / h that changes together with the text
  * belongs to the text (the box grew with what was typed) and does not pull
  * in x, y, rotation: otherwise typing would put back a position somebody
@@ -21,6 +21,7 @@
  */
 import type { LiveOp } from '../../server/protocol-live';
 import type { WBElement } from '../core/types';
+import { matchWidths } from '../core/widths';
 
 type Rec = Record<string, unknown>;
 
@@ -83,7 +84,7 @@ export function same(a: unknown, b: unknown): boolean {
   return true;
 }
 
-export const GEOMETRY: readonly string[] = ['x', 'y', 'w', 'h', 'rotation', 'points'];
+export const GEOMETRY: readonly string[] = ['x', 'y', 'w', 'h', 'rotation', 'points', 'widths'];
 const FIXED = new Set(['id', 'type']);
 
 /**
@@ -127,8 +128,8 @@ export function withGroups(fields: Set<string>, el: WBElement): Set<string> {
 }
 
 /**
- * `server` with the listed fields taken from `local` (absent there = removed).
- * Returns `local` itself when that is the whole difference.
+ * `server` with the listed fields taken from `local` (absent there = removed;
+ * widths that no longer fit the points go too). Returns `local` itself when that is the whole difference.
  */
 export function overlay(server: WBElement, local: WBElement, fields: ReadonlySet<string>): WBElement {
   const next: Rec = { ...(server as unknown as Rec) };
@@ -145,7 +146,7 @@ export function overlay(server: WBElement, local: WBElement, fields: ReadonlySet
     else delete next[f];
   }
   if (style) next.style = style;
-  return same(next, local) ? local : (next as unknown as WBElement);
+  return same(next, local) ? local : matchWidths(next as unknown as WBElement);
 }
 
 /** id -> first position. */

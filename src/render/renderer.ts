@@ -18,6 +18,7 @@
  *  - Never stroke a clamped width: the canvas strokes widths up to 1e5 px;
  *    wider strokes are filled as their TRUE outline (quads + round cap/join
  *    discs, clipped in JS: path.fillStrokeOutline), dashes from the true width.
+ *    A pen stroke with `widths` is filled as its outline at every width (widths.ts).
  *  - Text and images: use ctx.setTransform with the element's screen-space
  *    matrix (scale = fontSize * z / REF_FONT_PX for text, drawn at
  *    REF_FONT_PX). Skip text smaller than ~1.5 screen px tall (draw nothing or
@@ -31,6 +32,7 @@ import { NOTE_TEXT_COLOR, REF_FONT_PX, THEMES } from '../core/constants';
 import { boxCornerRadius, diamondFillets, labelInset } from '../core/corners';
 import { lineEnds, renderBounds } from '../core/elements';
 import { rectsIntersect } from '../core/geometry';
+import { shownWidths } from '../core/widths';
 import { fontCss, fontStack, labelPadding, layoutText, measureLine, type TextLayout } from '../core/text';
 import { drawGraphic } from '../math/draw';
 import { mathGeneration } from '../math/engine';
@@ -57,7 +59,8 @@ import { isPaper, paperUnder } from './paper';
 import type { ImageCache } from './images';
 import { type UnitRect, covers, visibleUnitRect } from '../pdf/geometry';
 import type { PdfLayer } from '../pdf/pages';
-import { PathBuilder, fillPath, fillStrokeOutline, strokePath, viewBox } from './path';
+import { PathBuilder, fillPath, fillPolygons, fillStrokeOutline, strokePath, viewBox } from './path';
+import { WIDTH_TOLERANCE, flattenWidths, widthsOutline } from './widths';
 import { drawGraph } from '../graph/render';
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -691,7 +694,7 @@ const HIGHLIGHT_PASSES: Readonly<Record<'light' | 'dark', readonly HighlightPass
 
 function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, opts: RenderOptions): void {
   const color = resolveColor(el.style.stroke, opts.theme);
-  const lw = lineWidthPx(el, f.z);
+  let lw = lineWidthPx(el, f.z);
   if (color === 'transparent' || lw <= 0) return;
   const pts = el.points;
   const n = Math.floor(pts.length / 2);
@@ -703,6 +706,28 @@ function drawPathElement(ctx: Ctx2D, el: PathElement, f: Frame, vp: Viewport, op
     xs[i] = sx(f, finite(pts[2 * i]), finite(pts[2 * i + 1]));
     ys[i] = sy(f, finite(pts[2 * i]), finite(pts[2 * i + 1]));
     if (xs[i] !== xs[0] || ys[i] !== ys[0]) same = false;
+  }
+  const widths = shownWidths(el);
+  if (widths) {
+    let min = Infinity;
+    let max = 0;
+    for (const v of widths) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    if (same) lw *= max;
+    else if (!(((max - min) * lw) / 4 > WIDTH_TOLERANCE)) {
+      // Too little to see (and what a board zoomed far out is full of): an even stroke of the width in between.
+      lw *= (min + max) / 2;
+    } else {
+      const view = viewBox(vp.w, vp.h, 8);
+      const half = Float64Array.from(widths, (v) => (v * lw) / 2);
+      ctx.save();
+      ctx.fillStyle = color;
+      fillPolygons(ctx, widthsOutline(flattenWidths(xs, ys, half, view), view));
+      ctx.restore();
+      return;
+    }
   }
   // A highlighter is painted twice: a blend that keeps what is under it readable, and a
   // faint ordinary wash so it still shows where that blend does nothing (multiply over
@@ -1398,7 +1423,8 @@ export function elementScreenOutline(el: WBElement, camera: Camera, viewport: Vi
  *  - style.cornerRadius, when set, replaces those radii (and rounds diamonds): core/corners.ts.
  *  - dashes: dashed = [4, 3] * strokeWidth, dotted = [0.1, 2.2] * strokeWidth with round caps.
  *  - all strokes use round joins and caps, at their true width at every zoom.
- *  - pen paths: smooth quadratic curve through segment midpoints; single point = filled dot.
+ *  - pen paths: smooth quadratic curve through segment midpoints; single point = filled dot;
+ *    with `widths` (pressure, tilt) the width follows them along the curve (widths.ts).
  *  - arrowheads: size ~ max(4 * strokeWidth, small minimum relative to strokeWidth), oriented along
  *    the curve tangent at the end; 'arrow' = open V, 'triangle' = filled, 'dot' = filled circle.
  *  - image: the bitmap; placeholder (subtle grey box + icon) while loading or missing.

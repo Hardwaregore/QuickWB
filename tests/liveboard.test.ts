@@ -260,6 +260,18 @@ describe('helpers', () => {
     expect(sniffMime(new TextEncoder().encode('hello'))).toBe('application/octet-stream');
   });
 
+  it('finds an SVG behind comments, and reads a row of them once', () => {
+    const type = (text: string): string => sniffMime(new TextEncoder().encode(text));
+    expect(type('<?xml version="1.0"?>\n<!-- a -->\r\n<!-- <b> -->\n<svg xmlns="x">')).toBe('image/svg+xml');
+    expect(type('<!-- a --> <!-- b --><SVG>')).toBe('image/svg+xml');
+    expect(type('<!-- a --> text <svg>')).toBe('application/octet-stream');
+    expect(type('<!-- <svg>')).toBe('application/octet-stream');
+    // 28 comments and then no <svg: about 2^28 ways to divide them, seconds of work (36 fit in the 256 bytes that are read).
+    const from = performance.now();
+    expect(type('<!---->'.repeat(28))).toBe('application/octet-stream');
+    expect(performance.now() - from).toBeLessThan(500);
+  });
+
   it('throttles a repeated note', () => {
     let now = 0;
     const due = throttle(1000, () => now);

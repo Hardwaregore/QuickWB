@@ -206,6 +206,17 @@
   align-items: center;
   gap: 12px;
 }
+/* Where the facts stand beside the name (kit.css puts them below it at the other widths): a status among them that
+ * says more than "Saved" wraps, and the name keeps its room. */
+@media (min-width: 600px) and (max-width: 759.98px), (min-width: 920px) {
+  .acct-keys-member > .acct-row-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(60%);
+  }
+  .acct-keys-member .acct-row-meta {
+    white-space: normal;
+  }
+}
 .acct-keys-expand > .icon {
   order: 2;
   transition: transform 0.15s var(--ease);

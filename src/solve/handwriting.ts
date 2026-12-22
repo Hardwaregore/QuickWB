@@ -36,6 +36,7 @@ import { contentBounds, createText, styleForTool } from '../core/elements';
 import type { Store } from '../core/store';
 import { layoutText } from '../core/text';
 import type { Color, PathElement, Rect, Style, TextElement, WBElement } from '../core/types';
+import { shownWidths } from '../core/widths';
 import { ensureMathReady } from '../math';
 import { texToText } from '../math/equation';
 import { renderScene } from '../render/renderer';
@@ -140,13 +141,17 @@ export function strokeCaptureGeometry(ink: Rect): { rect: Rect; width: number; h
   return { rect, width: px(rect.w), height: px(rect.h), scale };
 }
 
-/** The strokes as they are drawn for the picture: ink colour, opaque, never thinner than HANDWRITING_MIN_STROKE_PX. */
+/** The strokes as they are drawn for the picture: ink colour, opaque, never thinner than HANDWRITING_MIN_STROKE_PX (nowhere along a stroke of varying width). */
 export function captureCopies(strokes: readonly PathElement[], scale: number): PathElement[] {
   const minWidth = HANDWRITING_MIN_STROKE_PX / scale;
-  return strokes.map((el) => ({
-    ...el,
-    style: { ...el.style, stroke: 'ink', opacity: 1, dash: 'solid', strokeWidth: Math.max(el.style.strokeWidth, minWidth) },
-  }));
+  return strokes.map((el) => {
+    const strokeWidth = Math.max(el.style.strokeWidth, minWidth);
+    const style: Style = { ...el.style, stroke: 'ink', opacity: 1, dash: 'solid', strokeWidth };
+    const { widths: _own, ...even } = el;
+    // (Dashed strokes do not show theirs on the board either.)
+    const widths = shownWidths(el)?.map((v) => Math.max(v * el.style.strokeWidth, minWidth) / strokeWidth);
+    return widths ? { ...even, style, widths } : { ...even, style };
+  });
 }
 
 /**

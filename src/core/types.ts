@@ -150,6 +150,13 @@ export interface PathElement extends BaseElement {
   readonly points: readonly number[];
   /** Highlighter strokes render semi-transparent and behind-looking (multiply-ish). */
   readonly highlighter: boolean;
+  /**
+   * Pen pressure and tilt: one factor of style.strokeWidth per point
+   * (points.length / 2 values, each in 0.02..4). Shown only by solid,
+   * non-highlighter strokes; absent = a stroke of even width. See
+   * core/widths.ts.
+   */
+  readonly widths?: readonly number[];
 }
 
 /**

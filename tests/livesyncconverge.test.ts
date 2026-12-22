@@ -71,6 +71,8 @@ function changed(t: Touched, before: WBElement, after: WBElement): void {
     field(t, after.id, f);
     // Typing changes w / h with the text; a later edit can take the text back
     // and leave only the size changed, which goes out with all of the geometry.
+    // Points of another number take widths away, somebody else's too.
+    if (f.has('points')) field(t, after.id, ['widths']);
     if (f.has('text') && (before.w !== after.w || before.h !== after.h)) field(t, after.id, GEOMETRY.filter((k) => k in after));
   }
 }
@@ -204,6 +206,10 @@ class Sim {
     }
   }
 
+  widths(n: number): number[] {
+    return Array.from({ length: n }, () => Math.round(this.random() * 300 + 20) / 100);
+  }
+
   // ---- local edits
 
   edit(tab: Tab): void {
@@ -221,7 +227,10 @@ class Sim {
       if (kind < 0.4) el = { id, type: 'rect', x, y: 10, w: 40, h: 30, rotation: 0, style: STYLE, text: '' } satisfies ShapeElement;
       else if (kind < 0.7) el = { id, type: 'text', x, y: 50, w: 20, h: 20, rotation: 0, style: STYLE, text: 'ab' } satisfies TextElement;
       else
-        el = { id, type: 'path', x, y: 90, w: 10, h: 10, rotation: 0, style: STYLE, points: [0, 0, 5, 5, 10, 10], highlighter: false } satisfies PathElement;
+        el = {
+          ...({ id, type: 'path', x, y: 90, w: 10, h: 10, rotation: 0, style: STYLE, points: [0, 0, 5, 5, 10, 10], highlighter: false } satisfies PathElement),
+          ...(this.random() < 0.5 ? { widths: this.widths(3) } : {}),
+        };
       s.addElements([el]);
       s.commit();
       t.created.add(id);
@@ -242,6 +251,17 @@ class Sim {
       s.commit();
       changed(t, el, next);
     } else if (r < 0.57) {
+      if (el.type === 'path') {
+        // Other widths, none, or a stroke of another number of points (with or without widths).
+        const { widths: _old, ...rest } = el;
+        const n = this.random() < 0.5 ? el.points.length / 2 : 2 + Math.floor(this.random() * 3);
+        const points = n * 2 === el.points.length ? el.points : Array.from({ length: n * 2 }, (_, i) => i);
+        const next: PathElement = { ...rest, points, ...(this.random() < 0.7 ? { widths: this.widths(n) } : {}) };
+        s.updateElements([next]);
+        s.commit();
+        changed(t, el, next);
+        return;
+      }
       if (el.type !== 'text' && el.type !== 'rect') return;
       const value = this.pick(WORDS);
       const next = { ...el, text: value, w: value.length * 10 + 5 } as WBElement;

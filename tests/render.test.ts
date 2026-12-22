@@ -9,7 +9,11 @@ import {
   type Box,
 } from '../src/render/clip';
 import { levelFor, levelSize } from '../src/render/images';
-import { drawnStarts } from '../src/render/renderer';
+import { createCanvas } from '@napi-rs/canvas';
+import { createPath, defaultPrefs } from '../src/core/elements';
+import type { PathElement, Style, ThemeName, WBElement } from '../src/core/types';
+import type { ImageCache } from '../src/render/images';
+import { type Ctx2D, drawnStarts, renderScene } from '../src/render/renderer';
 
 const VIEW: Box = { x0: 0, y0: 0, x1: 100, y1: 100 };
 
@@ -191,5 +195,128 @@ describe('drawnStarts (text beside a formula keeps its space)', () => {
     // A width that could not be measured leaves the layout's.
     expect(drawnStarts(parts, [NaN, 20, 50, 30])).toEqual({ starts: [0, 100, 120, 170], grown: 0 });
     expect(drawnStarts([], [])).toEqual({ starts: [], grown: 0 });
+  });
+});
+
+describe('strokes of varying width (PathElement.widths)', () => {
+  const W = 240;
+  const H = 120;
+  const NO_IMAGES = null as unknown as ImageCache;
+  interface Look {
+    readonly z?: number;
+    readonly x?: number;
+    readonly y?: number;
+    readonly theme?: ThemeName;
+    readonly ratio?: number;
+  }
+  /** The board's pixels, drawn by the real renderer on the canvas library the server uses. */
+  function draw(els: readonly WBElement[], { z = 1, x = 0, y = 0, theme = 'light', ratio = 1 }: Look = {}): Uint8ClampedArray {
+    const canvas = createCanvas(W * ratio, H * ratio);
+    const ctx = canvas.getContext('2d');
+    renderScene(ctx as unknown as Ctx2D, els, { x, y, z }, { w: W, h: H }, { theme, pixelRatio: ratio, images: NO_IMAGES, editingId: null });
+    return ctx.getImageData(0, 0, W * ratio, H * ratio).data;
+  }
+  /** Rows of a column that are at least half ink (black on nothing). */
+  function thickness(px: Uint8ClampedArray, col: number): number {
+    let sum = 0;
+    for (let row = 0; row < H; row++) sum += px[(row * W + col) * 4 + 3] / 255;
+    return sum;
+  }
+  const P = (px: number, py: number) => ({ x: px, y: py });
+  const path = (over: Partial<Style> = {}, highlighter = false): PathElement =>
+    createPath([P(20, 60), P(70, 60), P(120, 60), P(170, 60), P(220, 60)], { ...defaultPrefs(), stroke: '#000000', strokeWidth: 10, ...over }, highlighter);
+  const wide = [0.4, 0.4, 1.2, 3, 3];
+
+  it('is as thick as its widths say, everywhere along the stroke', () => {
+    const px = draw([{ ...path(), widths: wide }]);
+    expect(thickness(px, 40)).toBeCloseTo(4, 0);
+    expect(thickness(px, 200)).toBeCloseTo(30, 0);
+    expect(thickness(px, 145)).toBeGreaterThan(17);
+    expect(thickness(px, 145)).toBeLessThan(25);
+    // Round ends: 2 to the left of the first point, 15 to the right of the last.
+    expect(thickness(px, 17)).toBeLessThan(0.5);
+    expect(thickness(px, 233)).toBeGreaterThan(8);
+    expect(thickness(px, 236)).toBeLessThan(0.5);
+  });
+
+  it('is painted once: no darker seams in a stroke that is see-through', () => {
+    const px = draw([{ ...path({ opacity: 0.5 }), widths: wide }]);
+    let max = 0;
+    for (let i = 3; i < px.length; i += 4) max = Math.max(max, px[i]);
+    expect(max).toBeGreaterThan(125);
+    expect(max).toBeLessThan(130);
+  });
+
+  it('has no light lines inside the ink where its pieces meet', () => {
+    // Loops with dense points, magnified: 1 to 18 px wide.
+    const t = Array.from({ length: 90 }, (_, i) => (i / 89) * 6 * Math.PI);
+    const el = createPath(t.map((a) => P(5 * a + 12 * Math.sin(a), 14 * Math.cos(a))), { ...defaultPrefs(), stroke: '#000000', strokeWidth: 2 }, false);
+    const px = draw([{ ...el, widths: t.map((a) => 1.1 + 0.9 * Math.sin(a)) }], { z: 4, x: 20, y: -15 });
+    const alpha = (x: number, y: number): number => px[(y * W + x) * 4 + 3];
+    let inside = 0;
+    for (let y = 2; y < H - 2; y++) {
+      for (let x = 2; x < W - 2; x++) {
+        // Ink two pixels away on opposite sides, both ways: this pixel is ink as well.
+        if (alpha(x - 2, y) < 255 || alpha(x + 2, y) < 255 || alpha(x, y - 2) < 255 || alpha(x, y + 2) < 255) continue;
+        inside++;
+        expect(alpha(x, y), `${x}, ${y}`).toBe(255);
+      }
+    }
+    expect(inside).toBeGreaterThan(1000);
+  });
+
+  it('widths that are all the same are that even stroke, pixel for pixel; so is a dot', () => {
+    expect(draw([{ ...path(), widths: [1, 1, 1, 1, 1] }])).toEqual(draw([path()]));
+    expect(draw([{ ...path(), widths: [2, 2, 2, 2, 2] }])).toEqual(draw([path({ strokeWidth: 20 })]));
+    const dot = createPath([P(50, 50)], { ...defaultPrefs(), strokeWidth: 10 }, false);
+    expect(draw([{ ...dot, widths: [3] }])).toEqual(draw([{ ...dot, style: { ...dot.style, strokeWidth: 30 } }]));
+  });
+
+  it('dashed, dotted and highlighter paths, and widths that do not fit, are drawn even', () => {
+    for (const el of [path({ dash: 'dashed' }), path({ dash: 'dotted' }), path({}, true)]) {
+      expect(draw([{ ...el, widths: wide }])).toEqual(draw([el]));
+    }
+    expect(draw([{ ...path(), widths: [1, 3] }])).toEqual(draw([path()]));
+  });
+
+  it('looks the same at every scale: zoomed far in, on a high-density screen, at tiny and huge coordinates', () => {
+    const at = (s: number): PathElement => {
+      const p = path({ strokeWidth: 10 * s });
+      return { ...p, x: p.x * s, y: p.y * s, w: p.w * s, h: p.h * s, points: p.points.map((v) => v * s), widths: wide };
+    };
+    const one = draw([at(1)]);
+    for (const s of [1e-9, 1e9]) {
+      const px = draw([at(s)], { z: 1 / s });
+      for (const col of [40, 95, 145, 200]) expect(thickness(px, col)).toBeCloseTo(thickness(one, col), 1);
+    }
+    // Inside the thick part only ink is in view, at any depth.
+    for (const z of [30, 1e4, 1e8]) {
+      const px = draw([at(1)], { z, x: 200 - W / 2 / z, y: 60 - H / 2 / z });
+      for (const i of [0, W - 1, W * (H - 1), W * H - 1]) expect(px[i * 4 + 3]).toBe(255);
+    }
+    // The edge of the straight thick end, 15 from the line, magnified a million times.
+    const edge = draw([at(1)], { z: 1e6, x: 210, y: 75 - H / 2 / 1e6 });
+    expect(thickness(edge, 5)).toBeCloseTo(60, 0);
+  });
+
+  it('keeps its overall weight when a board is zoomed out until the widths cannot be told apart', () => {
+    const ink = (px: Uint8ClampedArray): number => {
+      let sum = 0;
+      for (let i = 3; i < px.length; i += 4) sum += px[i] / 255;
+      return sum;
+    };
+    const el: PathElement = { ...path({ strokeWidth: 2 }), widths: [0.5, 1, 1.5, 1, 0.5] };
+    for (const z of [0.5, 0.25, 0.1]) {
+      const got = ink(draw([el], { z })) / z / z;
+      expect(got).toBeGreaterThan(300);
+      expect(got).toBeLessThan(520);
+    }
+  });
+
+  it('follows the theme like any ink', () => {
+    const el: PathElement = { ...path({ stroke: 'ink' }), widths: wide };
+    const at = (px: Uint8ClampedArray) => [...px.subarray((60 * W + 200) * 4, (60 * W + 200) * 4 + 3)];
+    expect(Math.max(...at(draw([el])))).toBeLessThan(60);
+    expect(Math.min(...at(draw([el], { theme: 'dark' })))).toBeGreaterThan(190);
   });
 });

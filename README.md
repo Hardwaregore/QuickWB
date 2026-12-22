@@ -15,6 +15,7 @@ your boards.
 - Pen, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
   never removes uploaded images, PDF pages, file cards or graphs (select them and press Delete) and skips
   locked elements
+- Pen strokes made with pressure and tilt in the Mac app show their varying width here too, in exports as well
 - Rectangles, ellipses, diamonds, lines and arrows (arrowheads, dashed / dotted strokes, curved lines)
 - Free text, shape labels and sticky notes
 - Select, move, resize, rotate, duplicate, copy / paste, z-order, undo / redo

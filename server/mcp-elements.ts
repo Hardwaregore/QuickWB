@@ -17,13 +17,15 @@
  *    are LINE_HEIGHT * fontSize apart and wrapped the same way. A browser
  *    measures real glyphs, so boxes of text from here can differ a little
  *    from what it would have measured; it re-measures labels as it draws.
- * tests/server-mcp.test.ts runs everything made here through the client's
+ * The rules of a path's `widths` are core/widths.ts itself, which imports types
+ * only. tests/server-mcp.test.ts runs everything made here through the client's
  * sanitiser and compares text and notes with the client's own factories.
  *
  * Coordinates are board (world) units, y grows downwards; with the camera at
  * zoom 1 one unit is one CSS pixel.
  */
 import { randomBytes } from 'node:crypto';
+import { sanitizeWidths } from '../src/core/widths.ts';
 
 export type Color = string;
 export type Dash = 'solid' | 'dashed' | 'dotted';
@@ -503,6 +505,24 @@ export function pointsOf(el: El): number[] {
   return Array.isArray(pts) ? pts.map((v) => (isFiniteNumber(v) ? v : 0)) : [];
 }
 
+/** A path's widths (pen pressure and tilt, one factor of strokeWidth per point), or undefined when it has none that fit its points. */
+export function widthsOf(el: El): number[] | undefined {
+  const pts = el['points'];
+  return el['type'] === 'path' && Array.isArray(pts) ? sanitizeWidths(el['widths'], pts.length / 2) : undefined;
+}
+
+/** The widths a path is drawn with: only solid pen strokes show them (core/widths.ts shownWidths). */
+export function shownWidths(el: El): number[] | undefined {
+  return el['highlighter'] !== true && styleOf(el).dash === 'solid' ? widthsOf(el) : undefined;
+}
+
+/** The largest factor a path is drawn with; 1 for anything of even width. */
+export function widestFactor(el: El): number {
+  let max = 0;
+  for (const v of shownWidths(el) ?? []) if (v > max) max = v;
+  return max > 0 ? max : 1;
+}
+
 /** World points of a line or path (rotation applied). */
 export function worldPoints(el: El): Point[] {
   const pts = pointsOf(el);
@@ -623,7 +643,11 @@ export function describe(el: El, options: DescribeOptions | boolean = {}): Recor
     const pts = worldPoints(el);
     out['pointCount'] = pts.length;
     if (el['highlighter'] === true) out['highlighter'] = true;
-    if (withPoints) out['points'] = pts.map((p) => [r2(p.x), r2(p.y)]);
+    if (withPoints) {
+      out['points'] = pts.map((p) => [r2(p.x), r2(p.y)]);
+      const widths = widthsOf(el);
+      if (widths) out['widths'] = widths.map((v) => Math.round(v * 1000) / 1000);
+    }
   }
   if (type === 'image') {
     out['assetId'] = el['assetId'];
@@ -1007,8 +1031,9 @@ export interface Planned {
 
 /**
  * Plans the change of one stored element. Geometry: a sender that changes any
- * of x, y, w, h, rotation, points sends all of those the element has; one that
- * changes text sends w and h too.
+ * of x, y, w, h, rotation, points, widths sends all of those the element has;
+ * one that changes text sends w and h too. Widths belong to the points: a path
+ * given another number of points loses them.
  */
 export function planUpdate(el: El, raw: Record<string, unknown>, what: string, hooks: BuildHooks = ESTIMATE): Planned {
   const unknown = Object.keys(raw).filter((k) => !UPDATE_KEYS.has(k));
@@ -1080,6 +1105,12 @@ export function planUpdate(el: El, raw: Record<string, unknown>, what: string, h
   next = relaid;
   if (geometryChanged) {
     for (const key of ['x', 'y', 'w', 'h', 'rotation', ...(hasPoints ? ['points'] : [])]) props[key] = next[key];
+    const widths = widthsOf(next);
+    if (widths) props['widths'] = next['widths'] = widths;
+    else if (Object.hasOwn(next, 'widths')) {
+      unset.push('widths');
+      delete next['widths'];
+    }
   }
   if (props['text'] !== undefined) {
     props['w'] = next['w'];
@@ -1117,6 +1148,8 @@ export function planMove(el: El, dx: number, dy: number): Planned {
   const next: Record<string, unknown> = { ...el, x: num(el, 'x') + dx, y: num(el, 'y') + dy };
   const props: Record<string, unknown> = { x: next['x'], y: next['y'], w: num(el, 'w'), h: num(el, 'h'), rotation: num(el, 'rotation') };
   if (el['type'] === 'line' || el['type'] === 'path') props['points'] = pointsOf(el);
+  const widths = widthsOf(el);
+  if (widths) props['widths'] = widths;
   return { id: el['id'] as string, props, unset: [], after: next };
 }
 

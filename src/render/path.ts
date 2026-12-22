@@ -154,7 +154,11 @@ export function strokePath(ctx: Ctx2D, path: PathBuilder, dashed: boolean): void
  * blend modes stay uniform. Uses the context's current fillStyle.
  */
 export function fillStrokeOutline(ctx: Ctx2D, path: PathBuilder, lw: number, dash: readonly number[] | null): void {
-  const polys = strokeOutline(path.subs, lw / 2, dash, path.view);
+  fillPolygons(ctx, strokeOutline(path.subs, lw / 2, dash, path.view));
+}
+
+/** Fill the union of polygons that all wind the same way, as one path, with the context's current fillStyle. */
+export function fillPolygons(ctx: Ctx2D, polys: readonly (readonly number[])[]): void {
   if (polys.length === 0) return;
   ctx.beginPath();
   for (const poly of polys) addPolyline(ctx, poly, true);

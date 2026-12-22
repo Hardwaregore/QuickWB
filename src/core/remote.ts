@@ -13,6 +13,7 @@
  *   flattened once at the end, so many inserts do not each splice the array.
  */
 import type { WBElement } from './types';
+import { matchWidths } from './widths';
 
 /**
  * One remote change, the client-side form of protocol-live.ts LiveOp (the
@@ -94,7 +95,11 @@ function blocked(key: string): boolean {
   return key === 'id' || key === '__proto__';
 }
 
-/** `el` with `props` merged in and `unset` removed; `el` itself when that changes nothing. */
+/**
+ * `el` with `props` merged in and `unset` removed; `el` itself when that
+ * changes nothing. A path that got another number of points loses widths that
+ * came without them (an undo snapshot may hold older ones).
+ */
 export function patchElement(
   el: WBElement,
   props: Readonly<Record<string, unknown>>,
@@ -107,7 +112,7 @@ export function patchElement(
   const next: Record<string, unknown> = { ...rec };
   for (const k of keys) next[k] = props[k];
   for (const k of drop) delete next[k];
-  return next as unknown as WBElement;
+  return matchWidths(next as unknown as WBElement);
 }
 
 /** An element inserted by this batch, with the ones later inserted directly above it. */

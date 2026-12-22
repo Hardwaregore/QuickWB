@@ -674,3 +674,54 @@ describe('isErasable', () => {
     expect(isErasable(createShape('note', { x: 0, y: 0, w: 10, h: 10 }, style()))).toBe(true);
   });
 });
+
+describe('strokes of varying width (PathElement.widths)', () => {
+  const widths = [0.5, 3, 1];
+  const pen = (over: Partial<Style> = {}, w: readonly number[] = widths, highlighter = false) => ({
+    ...createPath([P(0, 0), P(100, 0), P(100, 100)], style({ strokeWidth: 4, ...over }), highlighter),
+    widths: w,
+  });
+
+  it('createPath makes a stroke of even width', () => {
+    expect('widths' in createPath([P(0, 0), P(1, 1)], style(), false)).toBe(false);
+  });
+
+  it('the box stays that of the points; the ink bounds reach half the widest width, never less than half the stroke width', () => {
+    const p = pen();
+    expect(elementAABB(p)).toEqual({ x: 0, y: 0, w: 100, h: 100 });
+    expect(renderBounds(p)).toEqual({ x: -6, y: -6, w: 112, h: 112 });
+    expect(renderBounds(pen({}, [0.1, 0.2, 0.1]))).toEqual({ x: -2, y: -2, w: 104, h: 104 });
+    // Not shown: an even stroke.
+    for (const el of [pen({ dash: 'dashed' }), pen({}, widths, true), pen({}, [1, 3])]) {
+      expect(renderBounds(el)).toEqual({ x: -2, y: -2, w: 104, h: 104 });
+    }
+  });
+
+  it('is hit within tolerance + half the widest width', () => {
+    expect(hitTest(pen(), P(50, 6.9), 1)).toBe(true);
+    expect(hitTest(pen(), P(50, 7.1), 1)).toBe(false);
+    expect(hitTest(pen({}, [0.5, 0.25, 0.5]), P(50, 1.9), 1)).toBe(true);
+    expect(hitTest(pen({}, [0.5, 0.25, 0.5]), P(50, 2.1), 1)).toBe(false);
+    expect(hitTest(pen({ dash: 'dotted' }), P(50, 3.1), 1)).toBe(false);
+    expect(segmentHitsElement(pen(), P(20, 6.9), P(80, 6.9), 1)).toBe(true);
+    expect(segmentHitsElement(pen(), P(20, 7.1), P(80, 7.1), 1)).toBe(false);
+    expect(segmentHitsElement(createPath([P(0, 0), P(100, 0)], style({ strokeWidth: 4 }), false), P(20, 3.1), P(80, 3.1), 1)).toBe(false);
+  });
+
+  it('moving, copying, turning and resizing keep them', () => {
+    const p = pen();
+    const kept = (el: WBElement) => expect(el.type === 'path' && el.widths).toEqual(widths);
+    kept(translateElement(p, 5, 5));
+    kept(cloneElement(p, 5, 5));
+    kept(rotateElements([p], P(0, 0), 1)[0]);
+    const frame = selectionFrame([p]);
+    if (!frame) throw new Error('frame');
+    const one = resizeElements([p], frame, 'se', P(200, 300), { keepAspect: false, fromCenter: false }).elements[0];
+    expect(one).toMatchObject({ w: 200, h: 300, style: { strokeWidth: 4 }, widths });
+    const other = createShape('rect', { x: 0, y: 0, w: 100, h: 100 }, style());
+    const both = selectionFrame([p, other]);
+    if (!both) throw new Error('frame');
+    const many = resizeElements([p, other], both, 'se', P(200, 200), { keepAspect: true, fromCenter: false }).elements[0];
+    expect(many).toMatchObject({ w: 200, h: 200, style: { strokeWidth: 8 }, widths });
+  });
+});

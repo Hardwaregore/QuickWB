@@ -7,6 +7,7 @@ import type { PathElement, Point, TextElement } from '../src/core/types';
 import type { SolveClientFactory, SolveMessage, SolveParams } from '../src/solve/client';
 import {
   buildLatexElement,
+  captureCopies,
   cleanLatex,
   HANDWRITING_MAX_SIDE_PX,
   HANDWRITING_SCHEMA,
@@ -188,6 +189,30 @@ describe('capture geometry', () => {
       const huge = strokeCaptureGeometry({ x: 0, y: 0, w: 5000 * unit, h: 3000 * unit });
       expect(Math.max(huge.width, huge.height)).toBeLessThanOrEqual(HANDWRITING_MAX_SIDE_PX);
     }
+  });
+});
+
+describe('the strokes of the picture', () => {
+  it('are ink, opaque, solid, and never thinner than the least width', () => {
+    const [thin, thick] = captureCopies([stroke([{ x: 0, y: 0 }, { x: 9, y: 9 }], { stroke: '#ffff00', dash: 'dashed', opacity: 0.2 }), stroke([{ x: 0, y: 0 }], { strokeWidth: 50 })], 1);
+    expect(thin.style).toMatchObject({ stroke: 'ink', dash: 'solid', opacity: 1 });
+    const least = thin.style.strokeWidth;
+    expect(least).toBeGreaterThanOrEqual(2);
+    expect(thick.style.strokeWidth).toBe(50);
+    expect('widths' in thin).toBe(false);
+  });
+  it('keep their varying width where it is wide enough to read', () => {
+    const points = [{ x: 0, y: 0 }, { x: 9, y: 9 }, { x: 20, y: 0 }];
+    const least = captureCopies([stroke(points, { strokeWidth: 0.001 })], 1)[0].style.strokeWidth;
+    const widths = [0.1, 1, 3];
+    const [wide] = captureCopies([{ ...stroke(points, { strokeWidth: least * 2 }), widths }], 1);
+    expect(wide.style.strokeWidth).toBe(least * 2);
+    expect(wide.widths).toEqual([0.5, 1, 3]);
+    const [narrow] = captureCopies([{ ...stroke(points, { strokeWidth: least / 2 }), widths }], 1);
+    expect(narrow.style.strokeWidth).toBe(least);
+    expect(narrow.widths).toEqual([1, 1, 1.5]);
+    // Dashed strokes do not show their widths, so the solid copy has none.
+    expect('widths' in captureCopies([{ ...stroke(points, { dash: 'dotted' }), widths }], 1)[0]).toBe(false);
   });
 });
 

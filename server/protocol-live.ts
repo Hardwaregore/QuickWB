@@ -124,7 +124,7 @@ export const LIVE_KEY_PATTERN = /^[0-9a-f]{32}$/;
  *   set    shallow-merge `props` into the element; `unset` lists fields to
  *          remove. `id` and `type` cannot be set. `props.style` is merged into
  *          the element's style field by field. Ignored when the element is gone.
- *          A sender that changes any of x, y, w, h, rotation, points sends all
+ *          A sender that changes any of x, y, w, h, rotation, points, widths sends all
  *          of those the element has; one that changes `text` sends w and h too.
  *   del    remove the element.
  *   move   put the element directly above `after` (null = bottom, absent or

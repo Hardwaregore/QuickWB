@@ -69,6 +69,21 @@ describe('sanitizeElements', () => {
     expect(out).toEqual(input);
   });
 
+  it('keeps the widths of a path when there is a number per point, clamped, else drops only them', () => {
+    const p = { ...base, id: 'p', type: 'path', points: [0, 0, 1, 1, 2, 0], highlighter: false };
+    const read = (extra: Record<string, unknown>) => sanitizeElements([{ ...p, ...extra }])[0];
+    expect(read({ widths: [0.5, 1, 2] })).toEqual({ ...p, widths: [0.5, 1, 2] });
+    expect(read({ widths: [0, 1, 99] })).toEqual({ ...p, widths: [0.02, 1, 4] });
+    for (const widths of [[1, 1], [1, 1, 1, 1], [1, 1, null], [1, 1, '1'], [1, 1, NaN], 'abc', 1, null, undefined, {}]) {
+      const out = read({ widths });
+      expect(out).toEqual(p);
+      expect('widths' in out).toBe(false);
+    }
+    // Kept (not shown) by highlighters and dashed strokes; no other type has them.
+    expect(read({ widths: [1, 2, 3], highlighter: true })).toMatchObject({ widths: [1, 2, 3], highlighter: true });
+    expect('widths' in sanitizeElements([{ ...base, id: 'l', type: 'line', points: [0, 0, 1, 1], widths: [1, 1] }])[0]).toBe(false);
+  });
+
   it('round-trips a hand-built element', () => {
     const r = rect('r', 5, 6, 7, 8, 'txt');
     expect(sanitizeElements([r])).toEqual([r]);
@@ -294,7 +309,8 @@ describe('serializeBoard / deserializeBoard', () => {
   }
 
   it('round-trips elements, camera and referenced assets only', async () => {
-    const els: WBElement[] = [rect('r'), img('i', 'a1')];
+    const pen: WBElement = { ...base, id: 'p', type: 'path', points: [0, 0, 3, 4], highlighter: false, widths: [0.25, 1.375] };
+    const els: WBElement[] = [rect('r'), img('i', 'a1'), pen];
     const blob = await serializeBoard({ elements: els, camera: { x: 1, y: 2, z: 3 } }, [png, unused]);
     const { doc, assets } = await deserializeBoard(blob);
     expect(doc.elements).toEqual(els);

@@ -122,7 +122,7 @@ const getBoardTool: ToolDefinition = {
       ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: DELETE_MAX, description: 'Only these elements.' },
       offset: { type: 'integer', minimum: 0, description: 'Index of the first matching element to list. Default 0.' },
       limit: { type: 'integer', minimum: 1, maximum: GET_MAX_LIMIT, description: `How many elements to list. Default ${GET_DEFAULT_LIMIT}.` },
-      include_points: { type: 'boolean', description: 'Also list the points of freehand paths (can be long). Default false.' },
+      include_points: { type: 'boolean', description: 'Also list the points of freehand paths (can be long), and for strokes made with pen pressure their widths (one factor of strokeWidth per point). Default false.' },
       full_text: { type: 'boolean', description: 'Give long texts whole instead of their first 500 characters. Default false.' },
     },
     required: ['board_id'],
@@ -405,8 +405,11 @@ const exportSvgTool: ToolDefinition = {
     try {
       const els = roomElements(tc, access);
       const name = toMeta(tc.ctx, access).name;
-      const { svg, frame } = boardSvg(els, name);
-      if (Buffer.byteLength(svg, 'utf8') > SVG_MAX_BYTES) throw new ToolError(`The SVG of this board is larger than ${SVG_MAX_BYTES / 1024 / 1024} MiB.`);
+      const tooLarge = (text: string): boolean => Buffer.byteLength(text, 'utf8') > SVG_MAX_BYTES;
+      let { svg, frame } = boardSvg(els, name);
+      // Even strokes take a fraction of the outlines that show pen pressure.
+      if (tooLarge(svg)) ({ svg, frame } = boardSvg(els, name, 0));
+      if (tooLarge(svg)) throw new ToolError(`The SVG of this board is larger than ${SVG_MAX_BYTES / 1024 / 1024} MiB.`);
       // The picture itself is the text: clients without structured content get it too.
       return { text: svg, data: { svg, frame: roundBox(frame), elementCount: els.length } };
     } finally {

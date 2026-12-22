@@ -41,6 +41,7 @@ import type {
   ToolId,
   WBElement,
 } from './types';
+import { widestFactor } from './widths';
 
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
@@ -168,7 +169,8 @@ function packPoints(world: readonly Point[]): { box: Rect; points: number[] } {
 
 /**
  * Freehand path through WORLD points (>= 1 point; a single point renders as a dot).
- * Computes the bounding box and stores points relative to it.
+ * Computes the bounding box and stores points relative to it. The stroke has
+ * an even width (no `widths`).
  */
 export function createPath(worldPts: readonly Point[], style: Style, highlighter: boolean): PathElement {
   const { box, points } = packPoints(worldPts);
@@ -334,6 +336,11 @@ function halfStroke(el: WBElement): number {
   return Number.isFinite(sw) && sw > 0 ? sw / 2 : 0;
 }
 
+/** How far the ink of a stroke reaches from its line at most: half the stroke width, at the widest point of a pen stroke. */
+function halfInk(el: WBElement): number {
+  return el.type === 'path' ? halfStroke(el) * widestFactor(el) : halfStroke(el);
+}
+
 /** Shape label overflow: the wrapped label may be taller than the shape. */
 function labelOverflow(el: ShapeElement): number {
   if (el.text === '' || el.type === 'note') return 0;
@@ -344,7 +351,8 @@ function labelOverflow(el: ShapeElement): number {
 
 /**
  * Conservative world bounds of everything the renderer may paint for the
- * element: elementAABB grown by half the stroke width, arrowheads
+ * element: elementAABB grown by half the stroke width (the widest point of a
+ * path with widths), arrowheads
  * (about 4 * strokeWidth around line ends), curve bulge, the note shadow, etc.
  * Used for culling and for export auto-crop.
  */
@@ -353,7 +361,7 @@ export function renderBounds(el: WBElement): Rect {
   switch (el.type) {
     case 'path': {
       const b = boundsOfPoints(worldPoints(el)) ?? elementAABB(el);
-      return expandRect(b, hs);
+      return expandRect(b, Math.max(hs, halfInk(el)));
     }
     case 'line': {
       const { start, end, mid } = lineEnds(el);
@@ -510,14 +518,15 @@ export function elementContainsPoint(el: WBElement, world: Point): boolean {
  *    shapes with a label: anywhere inside the outline counts.
  *  - Unfilled shapes: only within tolerance + strokeWidth/2 of the outline
  *    (the exact ellipse for ellipses).
- *  - Paths / lines: within tolerance + strokeWidth/2 of the stroke.
+ *  - Paths / lines: within tolerance + strokeWidth/2 of the stroke (times the
+ *    largest of a path's widths).
  * Ignores `locked` (hitTestAll filters locked elements).
  */
 export function hitTest(el: WBElement, world: Point, tolerance: number): boolean {
   if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return false;
   const tol = Math.max(0, finite(tolerance));
   if (!rectContainsPoint(nearBounds(el, tol), world)) return false;
-  const reach = tol + halfStroke(el);
+  const reach = tol + halfInk(el);
   const e = ellipseFrame(el);
   if (e) {
     const q = e.local(world);
@@ -599,7 +608,7 @@ export function segmentHitsElement(el: WBElement, a: Point, b: Point, tolerance:
   if (a.x === b.x && a.y === b.y) return hitTest(el, a, tolerance);
   const tol = Math.max(0, finite(tolerance));
   if (!segmentIntersectsRect(a, b, nearBounds(el, tol))) return false;
-  const reach = tol + halfStroke(el);
+  const reach = tol + halfInk(el);
   const e = ellipseFrame(el);
   if (e) return segmentEllipseDistance(e.local(a), e.local(b), e.rx, e.ry, isSolid(el)) <= reach;
   const outline = elementOutline(el);
@@ -679,7 +688,7 @@ const sgn = (n: number): number => (n < 0 ? -1 : 1);
  * element's rotated frame so a rotated rect stays a rect.
  *   - rect/ellipse/diamond/note/image/file: box changes.
  *   - text: uniform scale only; fontSize scales with it; w/h are re-measured.
- *   - path/line: points are scaled with the box.
+ *   - path/line: points are scaled with the box (a path's widths are factors: unchanged).
  * Multiple elements: frame.rotation is 0 and the scale is always uniform
  * (keepAspect forced); every element's position, size, points, strokeWidth and
  * fontSize scale by the same factor about the anchor.

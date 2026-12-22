@@ -46,6 +46,7 @@ import {
   MAX_CORNER_RADIUS,
   newElementId,
   SpecError,
+  widestFactor,
   type Box,
   type El,
   type Measured,
@@ -490,7 +491,7 @@ export function reachOf(el: El): number {
   const style = el['style'];
   const sw = typeof style === 'object' && style !== null ? (style as Record<string, unknown>)['strokeWidth'] : 0;
   const lw = typeof sw === 'number' && Number.isFinite(sw) && sw > 0 ? sw : 0;
-  return el['type'] === 'line' ? lw * 5 : lw;
+  return el['type'] === 'line' ? lw * 5 : lw * Math.max(1, widestFactor(el) / 2);
 }
 
 /** The element's box as drawn: rotated, and grown by its strokes. */
