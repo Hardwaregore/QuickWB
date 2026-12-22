@@ -861,6 +861,18 @@ describe('sampleCurve: bad input', () => {
     const huge = { xMin: -1e9, xMax: 1e9, yMin: -1e9, yMax: 1e9 };
     expect(sampleCurve(curve('implicit', 'x^2 + y^2 = 25e16'), huge)).toHaveLength(1);
   });
+
+  it('comes to an end in a window so low that a 256th of a grid step rounds to 0', () => {
+    // The point makes the window 1e-320 high; the floor() puts jumps on many grid lines of it, which refines the grid.
+    const steps = curve('implicit', 'sqrt(y)*0+sqrt(10^(-300)-y)*0+floor(y*10^300*10^20)=x+0.5');
+    const g = graph([steps], { xMin: -5, xMax: 5, yMin: 0, yMax: 0 });
+    const win = resolveWindow({ ...g, points: [{ x: 0, y: 1e-320, label: '', color: 'ink' }] });
+    expect(win.yMax - win.yMin).toBeLessThan(1e-318);
+    // The endless loop ended in no line at all, once the list of grid lines had filled the memory.
+    const lines = sampleCurve(steps, win);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThan(1000);
+  });
 });
 
 describe('sampleCurve: speed', () => {

@@ -576,7 +576,10 @@ function refineAxis(axis: Float64Array, lines: readonly number[], h: number): Fl
   if (lines.length === 0) return axis;
   const values = Array.from(axis);
   for (const line of lines) {
-    for (let d = h / 4; d >= h / 256; d /= 4) values.push(line - d, line + d);
+    // h / 4 to h / 256. Counted: in a window so small that h / 256 rounds to 0,
+    // d >= h / 256 would stay true until the list fills the memory.
+    let d = h / 4;
+    for (let step = 0; step < 4; step++, d /= 4) values.push(line - d, line + d);
   }
   values.sort((a, b) => a - b);
   const first = axis[0];

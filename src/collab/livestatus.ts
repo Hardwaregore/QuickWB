@@ -156,7 +156,9 @@ export function sniffMime(head: Uint8Array): string {
   if (starts(0x42, 0x4d)) return 'image/bmp';
   let text = '';
   for (let i = 0; i < Math.min(head.length, 256); i++) text += String.fromCharCode(head[i]);
-  if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) return 'image/svg+xml';
+  // One group from the first "<!--" to the last "-->": repeated for each comment, it would try every way to divide a row
+  // of comments, twice as many with each one more.
+  if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*-->\s*)?<svg[\s>]/i.test(text)) return 'image/svg+xml';
   return 'application/octet-stream';
 }
 
