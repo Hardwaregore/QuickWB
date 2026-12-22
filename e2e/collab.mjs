@@ -18,6 +18,7 @@ import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
+  apart,
   KEY,
   PASSWORD,
   accountSection,
@@ -808,6 +809,14 @@ test(
     await form.getByRole('button', { name: 'Share key' }).click();
     await owen.locator('.qwb-keys-status', { hasText: '“Club key” is shared. The key cannot be shown again.' }).waitFor();
     await owen.locator('.acct-keys-row', { hasText: 'Club key' }).first().waitFor();
+    // The long status wraps under the button; it does not press the heading into a column of single words.
+    const head = owen.locator('.qwb-keys-list .acct-card-head');
+    const [row, heading, said, share] = await Promise.all(
+      [head, head.locator('.acct-card-heading'), head.locator('.acct-status-text'), head.getByRole('button', { name: 'Share a key' })].map((l) => l.boundingBox()),
+    );
+    assert.ok(heading.width > row.width * 0.4, `the heading keeps its room: ${heading.width} of ${row.width}`);
+    assert.ok(row.height < 200, `the header stays low: ${row.height}`);
+    assert.ok(apart(heading, said) && apart(said, share) && apart(heading, share), 'nothing in the header overlaps');
     assert.ok(!(await owen.content()).includes(POOLED_KEY), 'the key is not on the page any more');
 
     // Mia's pool: what is left to spend, then she chooses the organization's keys for AI.

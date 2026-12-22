@@ -111,15 +111,27 @@
   border-radius: var(--radius);
   background: var(--surface);
 }
+/* A name of one long word breaks rather than running out of the card, over what stands beside it. */
+.acct-title,
+.acct-card-title {
+  overflow-wrap: anywhere;
+}
+/* The actions take what they need, up to half of the row: a long status wraps
+ * instead of pressing the heading into a column of single words. */
 .acct-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-columns: fit-content(50%);
+  grid-auto-flow: column;
+  align-items: start;
   gap: 8px 16px;
   padding: 16px var(--acct-pad) 0;
 }
+/* A title alone takes its own width, and the actions get all the rest. */
+.acct-card-head:has(> .acct-card-actions):not(:has(.acct-card-desc)) {
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+}
 .acct-card-heading {
-  flex: 1 1 auto;
   min-width: 0;
 }
 .acct-card-title {
@@ -135,10 +147,13 @@
   font-size: 13px;
   line-height: 1.5;
 }
+/* A status that does not fit beside the buttons goes below them (it comes first
+ * in the document, hence the reverse): the buttons stay where they are. */
 .acct-card-actions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap-reverse;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   min-height: 20px;
 }
@@ -861,16 +876,23 @@ button.acct-row-title {
 
 .acct-status {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 5px;
   min-width: 0;
   color: var(--ink-2);
   font-size: 13px;
   line-height: 20px;
 }
+/* As tall as a line, so that it stands beside the first one. */
 .acct-status-mark {
   display: inline-flex;
   flex: none;
+  align-items: center;
+  height: 20px;
+}
+.acct-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .acct-status-mark:empty {
   display: none;
