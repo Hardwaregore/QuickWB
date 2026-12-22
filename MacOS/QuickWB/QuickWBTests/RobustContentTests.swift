@@ -287,29 +287,34 @@ final class RobustContentTests: XCTestCase {
         XCTAssertLessThan(time ?? 60, 0.5)
     }
 
-    /// Dashes of many points each, as in an area shaded with a thick pen: several of them in one stroke took 7 s.
+    /// Dashes of many points each, as in an area shaded with a thick pen: several of them in one stroke took seconds.
     func testAWideDashedStroke() {
         var rng = Rng(7)
         var (x, y) = (400.0, 300.0)
-        let points = (0..<1_000).flatMap { _ -> [JSONValue] in
+        let points = (0..<2_000).flatMap { _ -> [JSONValue] in
             x = min(700, max(100, x + Double.random(in: -10...10, using: &rng)))
             y = min(500, max(100, y + Double.random(in: -10...10, using: &rng)))
             return [.number(x), .number(y)]
         }
-        let els = Self.element("path", ["points": .array(points)], ["strokeWidth": 150, "dash": "dashed"])
+        let els = Self.element("path", ["points": .array(points)], ["strokeWidth": 250, "dash": "dashed"])
         let time = Watchdog.run(60) { Self.picture(els, ratio: 2) }
         XCTAssertLessThan(time ?? 60, 1)
     }
 
-    /// A few tall swings do not make a flat scribble cheap to fill in one go (it grows with the square of the points: 3 s).
+    /// A few tall swings do not make a flat scribble cheap to fill in one go: that grows with the square of its points.
     func testAFlatPressureScribble() {
-        let points = (0..<4_000).flatMap { (i: Int) -> [JSONValue] in
-            [.number(400 + Double(i * 7919 % 1009) / 50), .number(i % 400 == 399 ? (i % 800 == 399 ? 5 : 595) : 300 + Double(i * 613 % 101) / 100)]
+        var rng = Rng(3)
+        let points = (0..<4_000).flatMap { (i: Int) -> [Double] in
+            if i % 1_000 == 999 { return [60, i % 2_000 == 999 ? 0 : 600] }
+            return [Double.random(in: 400...600, using: &rng), Double.random(in: 300...301, using: &rng)]
         }
-        let els = Self.element("path", ["points": .array(points), "widths": .array([JSONValue](repeating: .number(1), count: 4_000))], ["strokeWidth": 2])
+        // Averaged over the height of the swings it is some 25,000.
+        XCTAssertGreaterThan(PathBuilder.fillEffort([points], Box(x0: 0, y0: 0, x1: 800, y1: 600)), 100_000)
+        let widths = (0..<4_000).map { (i: Int) -> JSONValue in .number(i % 3 == 0 ? 0.3 : 1) }
+        let els = Self.element("path", ["points": .array(points.map { .number($0) }), "widths": .array(widths)], ["strokeWidth": 3])
         XCTAssertEqual(els.first?.widths?.count, 4_000)
         let time = Watchdog.run(60) { Self.picture(els, ratio: 2) }
-        XCTAssertLessThan(time ?? 60, 1.5)
+        XCTAssertLessThan(time ?? 60, 2.5)
     }
 
     /// Dashes go on in step along all of a line; Core Graphics itself begins anew every 256 points.
