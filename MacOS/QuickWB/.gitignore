@@ -1,0 +1,5 @@
+# What Xcode keeps for one person, and an archive built here.
+xcuserdata/
+*.xcarchive
+DerivedData/
+.DS_Store
