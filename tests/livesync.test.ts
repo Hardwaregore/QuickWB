@@ -5,8 +5,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { LiveBatch, LiveOp } from '../server/protocol-live';
+import { LIVE_FLUSH_TIMEOUT_MS, LIVE_STRAGGLER_MS } from '../src/collab/livesync';
 import { sanitizeElements } from '../src/core/serialize';
-import type { ShapeElement, TextElement, WBElement } from '../src/core/types';
+import type { PathElement, ShapeElement, TextElement, WBElement } from '../src/core/types';
 import { FakeServer, openLive, settle, VirtualClock, type LiveTestClient } from './accounthelpers';
 import { ids, rect, STYLE } from './helpers';
 
@@ -48,6 +49,11 @@ function posted(server: FakeServer, peer?: string): LiveOp[] {
 
 function batchesOf(server: FakeServer, c: LiveTestClient): LiveBatch[] {
   return server.batches.map((b) => b.batch).filter((b) => b.peer === c.sync.peer);
+}
+
+/** How many batches were posted, repeated ones too. */
+function posts(server: FakeServer): number {
+  return server.log().filter((l) => l === 'POST boards/b1/live/ops').length;
 }
 
 function move(c: LiveTestClient, id: string, x: number, commit = true): void {
@@ -98,6 +104,89 @@ describe('LiveSync basics', () => {
       { t: 'set', id: 'a', props: { x: 7, y: 0, w: 10, h: 10, rotation: 0 } },
       { t: 'set', id: 'a', props: { style: { stroke: '#ff0000' } } },
     ]);
+  });
+});
+
+describe('strokes of varying width (PathElement.widths)', () => {
+  const pts = [0, 0, 10, 0, 20, 5];
+  const pen: PathElement = { id: 'p', type: 'path', x: 0, y: 0, w: 20, h: 5, rotation: 0, style: STYLE, points: pts, highlighter: false, widths: [0.5, 1, 2] };
+  const { widths: _widths, ...even } = pen;
+  /** A client from before the field existed: its sanitiser drops it. */
+  const old = {
+    sanitise: (raw: unknown): WBElement | null => {
+      const el = sanitizeElements([raw])[0] ?? null;
+      if (el?.type !== 'path') return el;
+      const { widths: _unknown, ...rest } = el;
+      return rest;
+    },
+  };
+
+  it('go with the geometry, and are unset when they went away', async () => {
+    const { server, clock } = room(pen);
+    const alice = await join(server, clock);
+    const bob = await join(server, clock);
+    move(alice, 'p', 7);
+    await quiet(clock);
+    restyle(alice, 'p', '#ff0000');
+    await quiet(clock);
+    const { widths: _gone, ...rest } = el(alice, 'p') as PathElement;
+    alice.store.updateElements([{ ...rest, points: [0, 0, 20, 5] }]);
+    alice.store.commit();
+    await quiet(clock);
+    const box = { x: 7, y: 0, w: 20, h: 5, rotation: 0 };
+    expect(posted(server)).toEqual([
+      { t: 'set', id: 'p', props: { ...box, points: pts, widths: [0.5, 1, 2] } },
+      { t: 'set', id: 'p', props: { style: { stroke: '#ff0000' } } },
+      { t: 'set', id: 'p', props: { ...box, points: [0, 0, 20, 5] }, unset: ['widths'] },
+    ]);
+    expectSame(server, alice, bob);
+    alice.store.undo();
+    await quiet(clock);
+    expect(el(bob, 'p')).toMatchObject({ points: pts, widths: [0.5, 1, 2] });
+    expectSame(server, alice, bob);
+  });
+
+  it('survive what a client that does not know them does to the stroke', async () => {
+    const { server, clock } = room(pen);
+    const alice = await join(server, clock);
+    const bob = await join(server, clock, old);
+    expect(el(bob, 'p')).toEqual(even);
+    // Bob moves and scales it: the points alone go out, and the widths still fit them.
+    bob.store.updateElements([{ ...(el(bob, 'p') as PathElement), x: 100, w: 40, h: 10, points: pts.map((v) => v * 2) }]);
+    bob.store.commit();
+    await quiet(clock);
+    expect(posted(server)).toEqual([{ t: 'set', id: 'p', props: { x: 100, y: 0, w: 40, h: 10, rotation: 0, points: pts.map((v) => v * 2) } }]);
+    expect(el(alice, 'p')).toEqual({ ...pen, x: 100, w: 40, h: 10, points: pts.map((v) => v * 2) });
+    expectSame(server, alice);
+    // Alice moves it: Bob follows, and never sends anything about widths.
+    move(alice, 'p', 5);
+    await quiet(clock);
+    expect(el(bob, 'p')).toEqual({ ...even, x: 5, w: 40, h: 10, points: pts.map((v) => v * 2) });
+    expect(posted(server, bob.sync.peer).length).toBe(1);
+    expect(alice.sync.status).toBe('saved');
+    expect(bob.sync.status).toBe('saved');
+  });
+
+  it('are dropped by everyone when somebody replaced the points by another number of them', async () => {
+    const { server, clock } = room(pen);
+    const alice = await join(server, clock);
+    const bob = await join(server, clock, old);
+    move(alice, 'p', 5);
+    await quiet(clock);
+    bob.store.updateElements([{ ...(el(bob, 'p') as PathElement), points: [0, 0, 20, 5] }]);
+    bob.store.commit();
+    await quiet(clock);
+    expect(server.roomElements('b1')[0]).toMatchObject({ points: [0, 0, 20, 5], widths: [0.5, 1, 2] });
+    expect(el(alice, 'p')).toEqual({ ...even, x: 5, points: [0, 0, 20, 5] });
+    // Alice's undo takes back her move only, and nothing with stale widths comes up.
+    const sent = posted(server, alice.sync.peer).length;
+    alice.store.undo();
+    await quiet(clock);
+    const now = el(alice, 'p') as PathElement;
+    expect(now.points.length).toBe(4);
+    expect('widths' in now).toBe(false);
+    expect(posted(server, alice.sync.peer).length).toBeLessThanOrEqual(sent + 1);
+    expectSame(server, alice);
   });
 });
 
@@ -302,6 +391,80 @@ describe('lost answers, reconnects and resync', () => {
     expect(alice.sync.status).toBe('saved');
   });
 
+  it('sends nothing new while a repeated post is on its way: the room would do the late one again, over newer values', async () => {
+    const { server, clock } = room(rect('a'));
+    server.liveNewestAnswerOnly = true;
+    const alice = await join(server, clock);
+    const bob = await join(server, clock);
+    // The room does the batch, but Alice hears neither the answer nor (yet) the ack: she posts it again.
+    streamOf(server, alice).held = true;
+    server.fail('POST boards/b1/live/ops', 'lost-answer');
+    restyle(alice, 'a', '#ff0000');
+    await clock.advance(100);
+    const arrive = server.hold('POST boards/b1/live/ops');
+    await clock.advance(2000);
+    expect(posts(server)).toBe(2);
+    // The second post is slow. Meanwhile the stream tells that the first one worked, and Alice goes on.
+    restyle(alice, 'a', '#00ff00');
+    streamOf(server, alice).held = false;
+    streamOf(server, alice).deliver();
+    await clock.advance(1000);
+    const meanwhile = posts(server);
+    arrive();
+    await quiet(clock);
+    expect(els(server)[0].style.stroke).toBe('#00ff00');
+    expect(meanwhile).toBe(2);
+    expect(batchesOf(server, alice)).toHaveLength(2);
+    expectSame(server, alice, bob);
+    expect(alice.sync.status).toBe('saved');
+  });
+
+  it('holds the next batch back for LIVE_STRAGGLER_MS at most, and flush() lasts longer than that', async () => {
+    const { server, clock } = room(rect('a'));
+    const alice = await join(server, clock);
+    // The ack comes on the stream, the answer to the post does not.
+    const answer = server.holdAnswer('POST boards/b1/live/ops');
+    move(alice, 'a', 5);
+    expect(await clock.fireNext()).toBe(true);
+    expect(els(server)[0].x).toBe(5);
+    move(alice, 'a', 6);
+    const flushed = alice.sync.flush();
+    await clock.advance(LIVE_STRAGGLER_MS - 1);
+    expect(posts(server)).toBe(1);
+    await clock.advance(1);
+    expect(els(server)[0].x).toBe(6);
+    expect(LIVE_STRAGGLER_MS).toBeLessThan(LIVE_FLUSH_TIMEOUT_MS);
+    await expect(flushed).resolves.toBe(true);
+    expect(alice.sync.status).toBe('saved');
+    // The answer that comes in the end changes nothing, and the next batch waits for nothing.
+    answer();
+    await quiet(clock);
+    move(alice, 'a', 7);
+    await clock.advance(100);
+    expect(els(server)[0].x).toBe(7);
+    expect(posts(server)).toBe(3);
+    expectSame(server, alice);
+  });
+
+  it('leaves no timer behind when it is disposed while a batch is held back', async () => {
+    const { server, clock } = room(rect('a'));
+    const alice = await join(server, clock);
+    const answer = server.holdAnswer('POST boards/b1/live/ops');
+    move(alice, 'a', 5);
+    await clock.fireNext();
+    // Only the limit of the hold-back is running.
+    expect(clock.pending).toBe(1);
+    expect(clock.nextAt).toBe(clock.now + LIVE_STRAGGLER_MS);
+    move(alice, 'a', 6);
+    alice.sync.dispose();
+    expect(clock.pending).toBe(0);
+    // Nor does the answer start one.
+    answer();
+    await settle();
+    expect(clock.pending).toBe(0);
+    expect(posts(server)).toBe(1);
+  });
+
   it('merges three ways after being away too long: local work kept, remote adds, edits and deletes kept', async () => {
     const { server, clock } = room(rect('x'), rect('z', 20), rect('w', 40));
     server.liveLogLimit = 1;
@@ -475,6 +638,51 @@ describe('roles and access', () => {
     expect(server.batches).toEqual([]);
   });
 
+  it('tells a viewer who was made an editor while the stream was down, once', async () => {
+    const { server, clock } = bobsRoom('viewer', rect('a'));
+    const bob = await join(server, clock);
+    const told = () => bob.events.filter((e) => e.type === 'access');
+    const reconnect = async () => {
+      for (const s of server.open('b1')) s.error();
+      await quiet(clock);
+      expect(bob.sync.live).toBe(true);
+    };
+    // A reconnect that changes nothing tells nothing.
+    await reconnect();
+    expect(told()).toEqual([]);
+    // The room's 'access' event finds no stream: only the next hello says so.
+    server.boards.get('b1')!.members.set('u2', { role: 'editor', addedAt: 1 });
+    await reconnect();
+    expect(bob.sync.you?.canEdit).toBe(true);
+    expect(told()).toEqual([{ type: 'access', change: 'role' }]);
+    // This engine stays a viewer's: the board starts another one.
+    expect(bob.sync.mayEdit).toBe(false);
+  });
+
+  it('a role change while a batch is held back is noticed at once, and the batch goes out when they may edit again', async () => {
+    const { server, clock } = bobsRoom('editor', rect('a'));
+    const bob = await join(server, clock);
+    const answer = server.holdAnswer('POST boards/b1/live/ops');
+    move(bob, 'a', 5);
+    await clock.fireNext();
+    move(bob, 'a', 6);
+    server.boards.get('b1')!.members.set('u2', { role: 'viewer', addedAt: 1 });
+    server.drop('b1', { userId: 'u2' }, 'role');
+    await clock.advance(1000);
+    expect(bob.sync.mayEdit).toBe(false);
+    expect(bob.sync.unsaved).toBe(true);
+    expect(bob.sync.status).toBe('failed');
+    answer();
+    await quiet(clock);
+    expect(posts(server)).toBe(1);
+    server.boards.get('b1')!.members.set('u2', { role: 'editor', addedAt: 1 });
+    server.drop('b1', { userId: 'u2' }, 'role');
+    await quiet(clock);
+    expect(els(server)[0].x).toBe(6);
+    expect(bob.sync.status).toBe('saved');
+    expectSame(server, bob);
+  });
+
   it('access gone ends the stream for good with status gone', async () => {
     const { server, clock } = bobsRoom('editor', rect('a'));
     const bob = await join(server, clock);
@@ -559,6 +767,35 @@ describe('saved, flush and the status surface', () => {
     expect(done).toBe(true);
   });
 
+  it('is saved while only the answer to a stored batch is missing; a change held back meanwhile is unsaved and flush() waits for it', async () => {
+    const { server, clock } = room(rect('a'));
+    const alice = await join(server, clock);
+    const answer = server.holdAnswer('POST boards/b1/live/ops');
+    move(alice, 'a', 5);
+    await clock.fireNext();
+    // Nothing is at stake, and leaving the board need not wait.
+    expect(alice.sync.status).toBe('saved');
+    expect(alice.sync.unsaved).toBe(false);
+    await expect(alice.sync.flush()).resolves.toBe(true);
+    move(alice, 'a', 6);
+    let done: boolean | null = null;
+    void alice.sync.flush().then((ok) => (done = ok));
+    await clock.advance(LIVE_STRAGGLER_MS - 500);
+    expect(els(server)[0].x).toBe(5);
+    expect(alice.sync.status).toBe('saving');
+    expect(alice.sync.unsaved).toBe(true);
+    expect(alice.sync.onlyViewChanged).toBe(false);
+    expect(done).toBeNull();
+    // It goes out with the answer, not when the limit is over.
+    answer();
+    await settle();
+    await clock.advance(0);
+    expect(done).toBe(true);
+    expect(els(server)[0].x).toBe(6);
+    expect(alice.sync.unsaved).toBe(false);
+    expect(alice.statuses).toEqual(['saving', 'saved', 'saving', 'saved']);
+  });
+
   it('flush() gives up after its timeout while the room is unreachable', async () => {
     const { server, clock } = room(rect('a'));
     const alice = await join(server, clock, { flushTimeout: 1000 });
@@ -580,6 +817,28 @@ describe('saved, flush and the status surface', () => {
     alice.sync.resume();
     await quiet(clock);
     expectSame(server, alice);
+  });
+
+  it('pause() waits for the newest post, also when the one before is answered late', async () => {
+    const { server, clock } = room(rect('a'));
+    const alice = await join(server, clock);
+    const first = server.holdAnswer('POST boards/b1/live/ops');
+    move(alice, 'a', 5);
+    await clock.fireNext();
+    move(alice, 'a', 6);
+    const second = server.hold('POST boards/b1/live/ops');
+    await clock.advance(LIVE_STRAGGLER_MS + 100);
+    expect(posts(server)).toBe(2);
+    first();
+    await settle();
+    let paused = false;
+    void alice.sync.pause().then(() => (paused = true));
+    await settle();
+    expect(paused).toBe(false);
+    second();
+    await settle();
+    expect(paused).toBe(true);
+    expect(els(server)[0].x).toBe(6);
   });
 
   it('keeps the camera per person through saveView, debounced', async () => {
@@ -794,6 +1053,173 @@ describe('files', () => {
     expect(puts()).toBe(2);
   });
 
+  it('uploads a file that was refused while they were a viewer for a moment, once they may edit again', async () => {
+    const { server, clock } = room(rect('a'));
+    server.addUser({ id: 'u2', username: 'bob' });
+    const members = server.boards.get('b1')!.members;
+    members.set('u2', { role: 'editor', addedAt: 1 });
+    server.signInAs('u2');
+    const bob = await join(server, clock, { assets: holding });
+    members.set('u2', { role: 'viewer', addedAt: 1 });
+    bob.store.addElements([image('i', 'f1')]);
+    bob.store.commit();
+    await quiet(clock);
+    expect(bob.sync.mayEdit).toBe(false);
+    expect(server.boards.get('b1')!.assets.has('f1')).toBe(false);
+    members.set('u2', { role: 'editor', addedAt: 1 });
+    server.drop('b1', { userId: 'u2' }, 'role');
+    await quiet(clock);
+    expect(bob.sync.mayEdit).toBe(true);
+    expect(server.boards.get('b1')!.assets.has('f1')).toBe(true);
+    expect(ids(els(server))).toEqual(['a', 'i']);
+    expect(bob.sync.unsaved).toBe(false);
+    expect(bob.sync.status).toBe('saved');
+  });
+
+  it('a file the quota refused stays refused when they were a viewer for a moment: the status never outlives the reason', async () => {
+    const { server, clock } = room(rect('a'));
+    server.addUser({ id: 'u2', username: 'bob' });
+    const members = server.boards.get('b1')!.members;
+    members.set('u2', { role: 'editor', addedAt: 1 });
+    server.signInAs('u2');
+    server.fail('PUT boards/b1/assets/f1', { status: 413, code: 'quota' });
+    const bob = await join(server, clock, { assets: holding });
+    bob.store.addElements([image('i', 'f1')]);
+    bob.store.commit();
+    await quiet(clock);
+    expect(bob.sync.status).toBe('toolarge');
+    for (const role of ['viewer', 'editor'] as const) {
+      members.set('u2', { role, addedAt: 1 });
+      server.drop('b1', { userId: 'u2' }, 'role');
+      await quiet(clock);
+    }
+    expect(bob.sync.mayEdit).toBe(true);
+    // "Too large" for as long as the room lacks the file, and no longer.
+    expect(bob.sync.unsaved).toBe(true);
+    expect(bob.sync.status).toBe('toolarge');
+    const done = bob.sync.flush();
+    await quiet(clock);
+    await expect(done).resolves.toBe(true);
+    expect(server.boards.get('b1')!.assets.has('f1')).toBe(true);
+    expect(bob.sync.status).toBe('saved');
+  });
+
+  it('a new engine fetches the files the one it replaced was still missing', async () => {
+    const { server, clock } = room();
+    const have = new Set<string>();
+    const asked: string[] = [];
+    const assets = {
+      get: (id: string) => (have.has(id) ? { ...PNG, id } : undefined),
+      download: async (id: string) => {
+        asked.push(id);
+        if (server.boards.get('b1')!.assets.has(id)) have.add(id);
+        return have.has(id);
+      },
+    };
+    const before = await join(server, clock, { assets });
+    server.remoteOps('b1', [{ t: 'put', el: image('i', 'f2') as unknown as Record<string, unknown> }]);
+    await quiet(clock);
+    expect(asked).toEqual(['f2']);
+    // A role change: another engine takes over, and the file is stored before it hears anything.
+    before.sync.dispose();
+    await server.api.putAsset('b1', 'f2', { blob: PNG.blob, name: 'b.png', mime: 'image/png' });
+    const after = await join(server, clock, { assets });
+    await quiet(clock);
+    expect(asked).toEqual(['f2', 'f2']);
+    expect(have.has('f2')).toBe(true);
+    expect(after.sync.unsaved).toBe(false);
+    expect(server.log().filter((l) => l.startsWith('PUT'))).toHaveLength(1);
+  });
+
+  it('asks once per connection for a file the server does not have', async () => {
+    const { server, clock } = room(image('i', 'f2'), image('k', 'f2'));
+    const asked: string[] = [];
+    await join(server, clock, { assets: { get: () => undefined, download: async (id) => (asked.push(id), false) } });
+    await quiet(clock);
+    await clock.advance(600_000);
+    expect(asked).toEqual(['f2']);
+    for (const st of server.open('b1')) st.end();
+    await quiet(clock);
+    expect(asked).toEqual(['f2', 'f2']);
+  });
+
+  it('asks again for a file the room reported while its download was being refused, once', async () => {
+    const { server, clock } = room();
+    const refuse: (() => void)[] = [];
+    await join(server, clock, {
+      assets: { get: () => undefined, download: () => new Promise<boolean>((resolve) => refuse.push(() => resolve(false))) },
+    });
+    server.remoteOps('b1', [{ t: 'put', el: image('i', 'f2') as unknown as Record<string, unknown> }]);
+    await quiet(clock);
+    expect(refuse).toHaveLength(1);
+    // The room has it now, but the refusal is still on its way.
+    server.broadcast('b1', { type: 'asset', id: 'f2' });
+    await quiet(clock);
+    expect(refuse).toHaveLength(1);
+    refuse[0]();
+    await quiet(clock);
+    expect(refuse).toHaveLength(2);
+    // Refused again with nothing new from the room: that is that.
+    refuse[1]();
+    await quiet(clock);
+    expect(refuse).toHaveLength(2);
+  });
+
+  it.each([
+    ['the answer comes first', true],
+    ['the ack comes first', false],
+  ])('sends a file the room reports missing again until it has it (%s)', async (_, slowStream) => {
+    const { server, clock } = room();
+    const alice = await join(server, clock, { assets: holding });
+    streamOf(server, alice).held = slowStream;
+    // The server loses the file between the upload and the batch, and the next uploads fail.
+    const arrive = server.hold('POST boards/b1/live/ops');
+    alice.store.addElements([image('i', 'f1')]);
+    alice.store.commit();
+    await clock.advance(100);
+    const { assets } = server.boards.get('b1')!;
+    expect(assets.delete('f1')).toBe(true);
+    server.fail('PUT boards/b1/assets/f1', 'network', 'network');
+    arrive();
+    await settle();
+    streamOf(server, alice).held = false;
+    streamOf(server, alice).deliver();
+    await settle();
+    expect(alice.sync.unsaved).toBe(true);
+    await quiet(clock);
+    expect(assets.has('f1')).toBe(true);
+    expect(alice.sync.unsaved).toBe(false);
+    expect(alice.sync.status).toBe('saved');
+  });
+
+  it.each([
+    ['the answer comes first', true],
+    ['the ack comes first', false],
+  ])('sends a file the room reports missing only once (%s)', async (_, slowStream) => {
+    const { server, clock } = room();
+    const alice = await join(server, clock, { assets: holding });
+    streamOf(server, alice).held = slowStream;
+    const arrive = server.hold('POST boards/b1/live/ops');
+    alice.store.addElements([image('i', 'f1')]);
+    alice.store.commit();
+    await clock.advance(100);
+    const { assets } = server.boards.get('b1')!;
+    assets.delete('f1');
+    // A large file: the upload takes a while.
+    const uploaded = server.hold('PUT boards/b1/assets/f1');
+    arrive();
+    await settle();
+    streamOf(server, alice).held = false;
+    streamOf(server, alice).deliver();
+    await clock.advance(5000);
+    uploaded();
+    await quiet(clock);
+    expect(assets.has('f1')).toBe(true);
+    expect(server.log().filter((l) => l === 'PUT boards/b1/assets/f1')).toHaveLength(2);
+    expect(alice.sync.unsaved).toBe(false);
+    expect(alice.sync.status).toBe('saved');
+  });
+
   it('uploads a file of an element the room already has but never got the file of', async () => {
     // A board saved whole while the quota refused its file, now shared: the element is there, its file is not.
     const { server, clock } = room(image('i', 'f1'));
@@ -801,6 +1227,88 @@ describe('files', () => {
     expect(alice.sync.unsaved).toBe(true);
     await quiet(clock);
     expect(server.boards.get('b1')!.assets.has('f1')).toBe(true);
+    expect(alice.sync.status).toBe('saved');
+    expect(alice.sync.unsaved).toBe(false);
+  });
+
+  it.each([
+    ['a new file', false],
+    ['a file the room reported missing', true],
+  ])('sends %s refused with a 401 once they have signed in again', async (_, missing) => {
+    const { server, clock } = room();
+    const alice = await join(server, clock, { assets: holding });
+    const refuse = (): void => server.fail('PUT boards/b1/assets/f1', { status: 401, code: 'unauthenticated' });
+    const arrive = missing ? server.hold('POST boards/b1/live/ops') : null;
+    if (!missing) refuse();
+    alice.store.addElements([image('i', 'f1')]);
+    alice.store.commit();
+    await clock.advance(100);
+    if (arrive) {
+      server.boards.get('b1')!.assets.delete('f1');
+      refuse();
+      arrive();
+    }
+    await quiet(clock);
+    expect(alice.sync.status).toBe('signedout');
+    alice.sync.resume();
+    await quiet(clock);
+    expect(server.boards.get('b1')!.assets.has('f1')).toBe(true);
+    expect(alice.sync.status).toBe('saved');
+    expect(alice.sync.unsaved).toBe(false);
+    expectSame(server, alice);
+  });
+
+  it('sends a file whose upload keeps failing less and less often, and at once with the next change', async () => {
+    const { server, clock } = room();
+    const alice = await join(server, clock, { assets: holding });
+    const uploads = (): number => server.log().filter((l) => l === 'PUT boards/b1/assets/f1').length;
+    for (let i = 0; i < 40; i++) server.fail('PUT boards/b1/assets/f1', { status: 503, code: 'unavailable' });
+    alice.store.addElements([image('i', 'f1')]);
+    alice.store.commit();
+    await clock.advance(300_000);
+    expect(uploads()).toBeGreaterThan(8);
+    expect(uploads()).toBeLessThan(25);
+    const before = uploads();
+    alice.store.addElements([rect('a')]);
+    alice.store.commit();
+    await clock.advance(200);
+    expect(uploads()).toBe(before + 1);
+    await clock.advance(40 * 40_000);
+    expect(server.boards.get('b1')!.assets.has('f1')).toBe(true);
+    expect(alice.sync.status).toBe('saved');
+  });
+
+  it('is saved in the end when a batch is posted again while the files its answer named are being sent', async () => {
+    const { server, clock } = room();
+    server.liveNewestAnswerOnly = true;
+    const both = { get: (id: string) => ({ ...PNG, id }) };
+    const alice = await join(server, clock, { assets: both });
+    const arrive = server.hold('POST boards/b1/live/ops');
+    alice.store.addElements([image('i', 'f1'), image('k', 'f2')]);
+    alice.store.commit();
+    await clock.advance(100);
+    const first = streamOf(server, alice);
+    first.held = true;
+    const { assets } = server.boards.get('b1')!;
+    assets.clear();
+    const second = server.hold('PUT boards/b1/assets/f2');
+    arrive();
+    await settle();
+    expect(assets.has('f1')).toBe(true);
+    // The stream breaks before the ack: the batch goes out again, and its answer names both files once more.
+    server.holdStreams = true;
+    first.error();
+    await settle();
+    await clock.advance(1200);
+    const stream = streamOf(server, alice);
+    stream.deliver(1);
+    await settle();
+    second();
+    await settle();
+    stream.held = false;
+    stream.deliver();
+    await quiet(clock);
+    expect([...assets.keys()].sort()).toEqual(['f1', 'f2']);
     expect(alice.sync.status).toBe('saved');
     expect(alice.sync.unsaved).toBe(false);
   });

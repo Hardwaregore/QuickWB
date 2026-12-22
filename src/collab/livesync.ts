@@ -176,6 +176,8 @@ export const LIVE_FLUSH_TIMEOUT_MS = 12_000;
 export const LIVE_PRESENCE_SEND_MS = 66;
 export const LIVE_RETRY_FIRST_MS = 1000;
 export const LIVE_RETRY_MAX_MS = 30_000;
+/** How long a post may hold back the next batch (see `straggler`). */
+export const LIVE_STRAGGLER_MS = 3000;
 /** Room for the batch envelope around the ops. */
 const BATCH_HEADROOM = 64 * 1024;
 const MAX_BATCH_BYTES = LIVE_MAX_BATCH_BYTES - BATCH_HEADROOM;
@@ -304,6 +306,15 @@ export class LiveSync {
   private readonly downloadFailures = new Map<string, number>();
   private readonly downloadRetries = new Map<string, unknown>();
   private uploading = false;
+  /** Files being downloaded that the room reported meanwhile. */
+  private readonly arrived = new Set<string>();
+  /**
+   * A batch seen acked on the stream while a post of it is still out: a repeated one, or one the browser sends again
+   * because its connection broke. The server knows a peer's newest batch only: were another sent first, the late one
+   * would be applied again, over what was changed since.
+   */
+  private straggler: Inflight | null = null;
+  private stragglerTimer: unknown = null;
 
   // ---- connection
   private conn: LiveConnection | null = null;
@@ -313,6 +324,7 @@ export class LiveSync {
   private resyncing: { buffer: Sequenced[] } | null = null;
   private streamFailures = 0;
   private postFailures = 0;
+  private uploadFailures = 0;
   private reconnectTimer: unknown = null;
   private sendTimer: unknown = null;
   private retryTimer: unknown = null;
@@ -522,7 +534,7 @@ export class LiveSync {
     this.disposed = true;
     this.unsubscribe();
     this.closeStream();
-    for (const t of ['sendTimer', 'retryTimer', 'reconnectTimer', 'presenceTimer', 'viewTimer'] as const) this.clearTimer(t);
+    for (const t of ['sendTimer', 'retryTimer', 'stragglerTimer', 'reconnectTimer', 'presenceTimer', 'viewTimer'] as const) this.clearTimer(t);
     for (const t of this.downloadRetries.values()) this.timers.clearTimeout(t);
     this.downloadRetries.clear();
     this.wake();
@@ -923,6 +935,7 @@ export class LiveSync {
       !this.heldUntilChange &&
       this.connected &&
       this.inflight === null &&
+      this.straggler === null &&
       !this.uploading
     );
   }
@@ -1053,6 +1066,7 @@ export class LiveSync {
         try {
           await this.opts.api.putAsset(this.opts.boardId, id, asset);
           this.knownAssets.add(id);
+          this.uploadFailures = 0;
           this.recovered();
         } catch (err) {
           if (err instanceof ApiFailure && err.status === 413) {
@@ -1061,10 +1075,11 @@ export class LiveSync {
             this.detail = err.code === 'quota' ? 'The board owner’s storage is full: a file on this board is not shared.' : 'A file on this board is too large to share.';
           } else if (isTransient(err)) {
             retry = true;
-            this.retryLater(err);
+            this.retryLater(err, ++this.uploadFailures);
             break;
           } else {
-            this.rejectedAssets.set(id, err instanceof ApiFailure ? err.code : 'error');
+            // (Signed out: nothing is sent until they are back, and then the file is as welcome as before.)
+            if (!(err instanceof ApiFailure && err.status === 401)) this.rejectedAssets.set(id, err instanceof ApiFailure ? err.code : 'error');
             await this.failed(err);
             break;
           }
@@ -1077,34 +1092,18 @@ export class LiveSync {
     this.emitStatus();
   }
 
+  /** The room lacks files it was thought to have: like any other file not sent yet, but at once. */
   private uploadMissing(ids: readonly string[]): void {
-    const wanted = ids.filter((id) => !this.rejectedAssets.has(id) && this.opts.assets?.get(id));
     for (const id of ids) this.knownAssets.delete(id);
-    if (wanted.length === 0) return;
-    void (async () => {
-      for (const id of wanted) {
-        const asset = this.opts.assets?.get(id);
-        if (!asset || this.disposed) continue;
-        try {
-          await this.opts.api.putAsset(this.opts.boardId, id, asset);
-          this.knownAssets.add(id);
-        } catch (err) {
-          if (err instanceof ApiFailure && err.status === 413) {
-            this.rejectedAssets.set(id, err.code);
-            this.problem = 'toolarge';
-            this.detail = err.code === 'quota' ? 'The board owner’s storage is full: a file on this board is not shared.' : 'A file on this board is too large to share.';
-            this.emitStatus();
-          }
-          // Anything else: the next batch that references it tries again.
-        }
-      }
-    })();
+    const wanted = ids.filter((id) => !this.rejectedAssets.has(id) && this.opts.assets?.get(id));
+    // (An upload under way is followed by a run, which takes them along.)
+    if (wanted.length > 0 && !this.uploading) void this.uploadThenRun(wanted);
   }
 
   private post(b: Inflight): void {
     if (b.posting || this.inflight !== b) return;
     b.posting = true;
-    const done = (async () => {
+    const done: Promise<void> = (async () => {
       try {
         const ack: LiveAck = await this.opts.api.live.sendOps(
           this.opts.boardId,
@@ -1130,10 +1129,13 @@ export class LiveSync {
         if (this.inflight !== b || this.disposed) return;
         await this.postFailed(b, err);
       } finally {
-        this.posting = null;
+        if (this.straggler === b) this.stragglerOver();
         this.emitStatus();
       }
-    })();
+    })().finally(() => {
+      // (A newer post may be out by now, see LIVE_STRAGGLER_MS.)
+      if (this.posting === done) this.posting = null;
+    });
     this.posting = done;
   }
 
@@ -1146,7 +1148,21 @@ export class LiveSync {
     this.afterRemote();
   }
 
+  private stragglerOver(): void {
+    this.straggler = null;
+    this.clearTimer('stragglerTimer');
+    this.kick();
+  }
+
   private ownBatch(seq: number, b: Inflight): void {
+    if (b.posting) {
+      this.straggler = b;
+      this.clearTimer('stragglerTimer');
+      this.stragglerTimer = this.timers.setTimeout(() => {
+        this.stragglerTimer = null;
+        this.stragglerOver();
+      }, LIVE_STRAGGLER_MS);
+    }
     this.lastOwnSeq = Math.max(this.lastOwnSeq, seq);
     if (seq > this.savedSeq) this.ownUnsaved.push({ seq, ops: b.ops });
     if (b.whole && this.problem === 'toolarge' && this.oversize.size === 0 && !this.fileRefused()) {
@@ -1154,6 +1170,8 @@ export class LiveSync {
       this.problem = null;
       this.detail = '';
     }
+    // A repeated answer may have named files that were sent since: they are asked for again now that nothing is in flight.
+    if (this.unsentFiles().length > 0) this.kick();
   }
 
   /** A file the store still references was refused for its size or the quota. */
@@ -1255,10 +1273,10 @@ export class LiveSync {
     }
   }
 
-  private retryLater(err: unknown): void {
+  private retryLater(err: unknown, failures = this.postFailures): void {
     this.problem = 'retrying';
     this.detail = errorText(err);
-    const delay = this.backoff(this.postFailures);
+    const delay = this.backoff(failures);
     this.clearTimer('retryTimer');
     this.retryTimer = this.timers.setTimeout(() => {
       this.retryTimer = null;
@@ -1448,6 +1466,8 @@ export class LiveSync {
         return;
       case 'asset':
         this.knownAssets.add(e.id);
+        // (A download under way may have asked too early.)
+        if (this.downloading.has(e.id)) this.arrived.add(e.id);
         if (this.awaitingAssets.delete(e.id) || this.referenced(e.id)) this.download(e.id);
         return;
       case 'join':
@@ -1501,8 +1521,13 @@ export class LiveSync {
       if (!e.you.canEdit) this.becomeReadOnly();
       else if (this.readOnly) {
         this.readOnly = false;
+        // Files refused to the viewer are the editor's to upload (those too large, or over the quota, still are).
+        for (const [id, code] of this.rejectedAssets) if (code === 'read_only') this.rejectedAssets.delete(id);
         this.emit({ type: 'access', change: 'role' });
       }
+    } else if (e.you.canEdit) {
+      // Made an editor while the stream was down: no 'access' event told of it.
+      this.emit({ type: 'access', change: 'role' });
     }
     if (e.epoch === this.epoch && !e.resync) {
       this.savedSeq = Math.max(this.savedSeq, e.saved);
@@ -1523,11 +1548,10 @@ export class LiveSync {
     }
     this.presenceSent = '';
     this.schedulePresence();
-    // Files that could not be had before: the room may have them now.
-    for (const id of [...this.awaitingAssets]) {
-      if (this.referenced(id)) this.download(id);
-      else this.awaitingAssets.delete(id);
-    }
+    // Files that could not be had before, or that the engine of the former role was still after: the room may have them now.
+    const used = this.referencedFiles();
+    for (const id of [...this.awaitingAssets]) if (!used.includes(id)) this.awaitingAssets.delete(id);
+    if (this.opts.assets) for (const id of used) if (!this.opts.assets.get(id)) this.download(id);
     const b = this.inflight;
     if (b && !b.posting && !this.blocked && !this.paused) this.post(b);
     else this.kick();
@@ -1705,12 +1729,17 @@ export class LiveSync {
       (ok) => {
         this.downloading.delete(assetId);
         this.downloadFailures.delete(assetId);
+        const again = this.arrived.delete(assetId);
         if (ok) this.serverHas(assetId);
-        else this.awaitingAssets.add(assetId);
+        else {
+          this.awaitingAssets.add(assetId);
+          if (again && this.referenced(assetId)) this.download(assetId);
+        }
       },
       () => {
         // A passing failure: again a little later, slower each time, while the board still shows the file.
         this.downloading.delete(assetId);
+        this.arrived.delete(assetId);
         this.awaitingAssets.add(assetId);
         if (this.disposed) return;
         const n = (this.downloadFailures.get(assetId) ?? 0) + 1;
@@ -1773,7 +1802,7 @@ export class LiveSync {
 
   // ================================================================ plumbing
 
-  private clearTimer(name: 'sendTimer' | 'retryTimer' | 'reconnectTimer' | 'presenceTimer' | 'viewTimer'): void {
+  private clearTimer(name: 'sendTimer' | 'retryTimer' | 'stragglerTimer' | 'reconnectTimer' | 'presenceTimer' | 'viewTimer'): void {
     const t = this[name];
     if (t !== null) this.timers.clearTimeout(t);
     this[name] = null;

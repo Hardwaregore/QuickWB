@@ -287,6 +287,8 @@ export class FakeServer {
   liveAutoSave = true;
   /** Batches a room keeps for replay. */
   liveLogLimit = 1000;
+  /** Keep the answer to each peer's newest batch only, as the real room does (a late repeat of an older one is done again); when false, of all. */
+  liveNewestAnswerOnly = false;
   /** Largest board (JSON characters of its elements) a batch may grow it to; null = no limit. */
   liveMaxChars: number | null = null;
   /** New live streams start held (see FakeLiveStream.held). */
@@ -295,6 +297,8 @@ export class FakeServer {
   private readonly faults: { match: string; fault: Fault }[] = [];
   /** Requests matching this wait until release() is called. */
   private held: { match: string; wait: Promise<void>; release: () => void } | null = null;
+  /** The same for a request that is carried out at once: only its answer waits. */
+  private heldAnswer: { match: string; wait: Promise<void> } | null = null;
   private seq = 0;
   private time = 1_000_000;
   private inFlight = 0;
@@ -416,6 +420,16 @@ export class FakeServer {
       release = resolve;
     });
     this.held = { match, wait, release };
+    return release;
+  }
+
+  /** The next request matching this is carried out, but its answer comes only once the returned function is called. */
+  holdAnswer(match: string): () => void {
+    let release = (): void => {};
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.heldAnswer = { match, wait };
     return release;
   }
 
@@ -548,7 +562,13 @@ export class FakeServer {
         throw new TypeError('fetch failed');
       }
       if (fault) return this.error(fault.status, fault.code ?? 'error');
-      return this.route(method, path, query, headers, body, init.signal ?? null);
+      const answer = this.route(method, path, query, headers, body, init.signal ?? null);
+      if (this.heldAnswer && key.startsWith(this.heldAnswer.match)) {
+        const { wait } = this.heldAnswer;
+        this.heldAnswer = null;
+        await wait;
+      }
+      return answer;
     } finally {
       this.inFlight--;
     }
@@ -1112,6 +1132,7 @@ export class FakeServer {
       else s.send({ type: 'ops', seq, from: batch.peer, ops });
     }
     const ack: LiveAck = { seq, missingAssets: (batch.assetIds ?? []).filter((a) => !board.assets.has(a)), ignored };
+    if (this.liveNewestAnswerOnly) for (const k of [...board.acks.keys()]) if (k.startsWith(`${batch.peer} `)) board.acks.delete(k);
     board.acks.set(key, ack);
     this.afterBatch(board);
     return Response.json(ack);
@@ -1567,7 +1588,8 @@ export async function openLive(
   const { api, clock, ...rest } = options;
   const record = await api.getBoard(boardId);
   const store = new Store();
-  store.loadDocument({ elements: sanitizeElements(elementsOf(record.data)) });
+  const own = rest.sanitise;
+  store.loadDocument({ elements: own ? elementsOf(record.data).map(own).filter((el) => el !== null) : sanitizeElements(elementsOf(record.data)) });
   const events: LiveSyncEvent[] = [];
   const statuses: SyncStatus[] = [];
   const sync = new LiveSync({
