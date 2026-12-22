@@ -78,9 +78,10 @@ final class MathCompiler: @unchecked Sendable {
             context.exception = nil
             return .error("Formula is too complex")
         }
-        if let message = v["error"]?.stringValue { return .error(message) }
+        let steps = v["steps"]?.doubleValue.flatMap { Int(exactly: $0) } ?? 0
+        if let message = v["error"]?.stringValue { return .error(message, steps: steps) }
         guard let g = v["graphic"], let graphic = MathGraphic.decode(g, outline: glyph) else { return .error("Could not typeset this formula") }
-        return .graphic(graphic)
+        return .graphic(graphic, steps: steps)
     }
 
     private func glyph(_ d: String) -> MathOutline {

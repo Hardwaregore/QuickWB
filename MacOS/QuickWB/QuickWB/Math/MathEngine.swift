@@ -9,11 +9,13 @@ import os
 /// never sees mathReady() turn true between a test and an onMathReady().
 enum MathEngine {
     enum Typeset: Sendable {
-        case graphic(MathGraphic)
-        case error(String)
+        /// `steps`: the work it took (src/math/budget.ts).
+        case graphic(MathGraphic, steps: Int = 0)
+        case error(String, steps: Int = 0)
 
-        var graphic: MathGraphic? { if case .graphic(let g) = self { return g } else { return nil } }
-        var error: String? { if case .error(let e) = self { return e } else { return nil } }
+        var graphic: MathGraphic? { if case .graphic(let g, _) = self { return g } else { return nil } }
+        var error: String? { if case .error(let e, _) = self { return e } else { return nil } }
+        var steps: Int { switch self { case .graphic(_, let steps), .error(_, let steps): return steps } }
     }
 
     static func mathReady() -> Bool { state.withLock { $0.compiler != nil } }

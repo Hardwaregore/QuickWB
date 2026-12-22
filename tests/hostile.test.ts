@@ -59,6 +59,62 @@ describe('formulas', () => {
     expect(next).toBeNull();
   }, WAIT);
 
+  it('hundreds of short ones do not take the most each', async () => {
+    const { result, ms } = await apart<Timed<string[]>>(`
+      const compile = (await load('math/mathjax.ts')).createCompiler();
+      return timed(() => Array.from({ length: 100 }, (_, i) => compile(times(20, '\\\\pmb{', '_{' + i + '}}'), false).error ?? 'typeset'));`);
+    expect(new Set(result)).toEqual(new Set(['Formula is too complex']));
+    expect(ms).toBeLessThan(5000);
+  }, WAIT);
+
+  it('what a formula may take grows with its length', () => {
+    const compile = createCompiler();
+    // Some 3,000,000 steps for 67 characters; the same steps are fine for a page of chemistry.
+    expect(compile(times(11, '\\pmb{', '}'), false).error).toBe('Formula is too complex');
+    expect(compile(`\\pmb{${'\\ce{^{227}_{90}Th+} '.repeat(99)}}`, false).error).toBeUndefined();
+    // Short, and as much for each character as ordinary ones ever need.
+    for (const tex of [
+      'x',
+      '\\ce{^0_{-1}n^{-}}',
+      '\\pmb{\\ce{^0_{-1}n^{-}}}',
+      '\\pmb{\\pmb{\\pmb{x}}}',
+      '\\xrightarrow{\\xrightarrow{\\xrightarrow{a}}}',
+      '\\LaTeX',
+      '\\pmb{\\frac{a}{b}}\\centernot\\implies',
+      '\\begin{CD}A@>a>>B\\\\@VVbV@VVcV\\\\C@>d>>D\\end{CD}',
+      '\\begin{pmatrix}1&2&3\\\\4&5&6\\\\7&8&9\\end{pmatrix}',
+      '\\ce{Zn^2+ <=>[+ 2OH-][+ 2H+] $\\underset{\\text{amphoteres Hydroxid}}{\\ce{Zn(OH)2 v}}$}',
+    ]) {
+      expect(compile(tex, true).error, tex).toBeUndefined();
+    }
+  });
+
+  it('all formulas of one text share a limit', async () => {
+    const { result, ms } = await apart<Timed<string[]>>(`
+      const { layoutText } = await load('core/text.ts');
+      await (await load('math/engine.ts')).loadMath();
+      // Two hundred of 1,700 characters, each as slow as its length allows.
+      const text = Array.from({ length: 200 }, (_, i) => '$' + ('\\\\pmb{'.repeat(9) + i + '}'.repeat(9)).repeat(29) + '$').join(' ');
+      return timed(() => layoutText(text, { fontSize: 20, fontFamily: 'sans' }, null).errors);`);
+    expect(result).toHaveLength(200);
+    expect(result[0]).toBe('Formula is too complex');
+    expect(result[199]).toBe('Too many formulas in one text');
+    expect(ms).toBeLessThan(8000);
+  }, WAIT);
+
+  it('as many ordinary formulas as a text can have are typeset', async () => {
+    const errors = await apart<string[]>(`
+      const { layoutText } = await load('core/text.ts');
+      await (await load('math/engine.ts')).loadMath();
+      const texts = [
+        (i) => 'x_{' + i + '}',
+        (i) => '\\\\ce{' + i + 'H2O + CO2 -> H2CO3}',
+        (i) => '\\\\begin{aligned}' + Array(10).fill('\\\\int_0^{\\\\infty} e^{-x^2}\\\\,dx&=\\\\frac{\\\\sqrt{\\\\pi}}{2}+' + i).join('\\\\\\\\') + '\\\\end{aligned}',
+      ].map((f) => Array.from({ length: 200 }, (_, i) => '$' + f(i) + '$').join(' '));
+      return texts.flatMap((text) => layoutText(text, { fontSize: 20, fontFamily: 'sans' }, null).errors);`);
+    expect(errors).toEqual([]);
+  }, WAIT);
+
   it('refuses no formula for its length', () => {
     const compile = createCompiler();
     for (const tex of [

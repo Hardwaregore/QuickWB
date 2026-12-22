@@ -60,6 +60,13 @@ const GAP = REF_FONT_PX * 0.04;
 const DISPLAY_PAD = REF_FONT_PX * 0.18;
 const UNIT = (REF_FONT_PX / 1000) * MATH_SCALE;
 
+/**
+ * The steps (budget.ts) that the formulas of one text may take together, some two seconds. Two hundred (MAX_FORMULAS) may take
+ * 200,000 each: twice a derivation of ten lines. Those after them stay source. As in the Mac app (MathLayout.swift).
+ */
+const MAX_STEPS = 40_000_000;
+const TOO_MANY = { error: 'Too many formulas in one text', graphic: undefined, steps: 0 } as const;
+
 const plain = (src: string, text = src): Piece => ({ src, text, formula: false, error: false, graphic: null, tex: '' });
 
 interface Line {
@@ -75,9 +82,11 @@ export function layoutMath(
   shrink: boolean,
 ): RichLayout {
   const errors: string[] = [];
+  let steps = 0;
 
   const formulaPiece = (seg: Extract<Segment, { type: 'math' }>): Piece => {
-    const result = typeset(seg.tex, seg.display);
+    const result = steps < MAX_STEPS ? typeset(seg.tex, seg.display) : TOO_MANY;
+    steps += result?.steps ?? 0;
     if (result?.graphic) return { src: seg.src, text: '', formula: true, error: false, graphic: result.graphic, tex: seg.tex };
     if (result?.error !== undefined) errors.push(result.error);
     return { src: seg.src, text: seg.src.replace(/\s*\n\s*/g, ' '), formula: true, error: result !== null, graphic: null, tex: seg.tex };

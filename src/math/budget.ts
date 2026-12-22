@@ -11,13 +11,27 @@ import { AbstractMmlBaseNode, AbstractMmlLayoutNode, AbstractMmlNode } from 'mat
 import { AbstractNodeFactory } from 'mathjax-full/js/core/Tree/NodeFactory.js';
 import TexParser from 'mathjax-full/js/input/tex/TexParser.js';
 
-/** Some 0.3 microseconds each. The longest formulas people may write take a third of it, a full page of chemistry nearly all. */
+/** Up to 0.05 microseconds each. The longest formulas people may write take a third of it, a full page of chemistry nearly all. */
 const MOST = 4_000_000;
+/**
+ * A formula may take steps in proportion to its length, so that hundreds of short ones cannot take the most each. Ordinary ones need
+ * up to 1000 a character, a page of bold chemistry 1800.
+ */
+const PER_CHARACTER = 2_000;
+/** And these, for what is short but not simple. */
+const ANY = 50_000;
+let allowed = 0;
 let left = Infinity;
 
-/** Before each formula: an endless one then ends in a RangeError. */
-export function startBudget(): void {
-  left = MOST;
+/** Before each formula, of `length` characters: an endless one then ends in a RangeError. */
+export function startBudget(length: number): void {
+  allowed = Math.min(MOST, ANY + PER_CHARACTER * length);
+  left = allowed;
+}
+
+/** The steps of the last formula; all it was allowed if it was refused. */
+export function spent(): number {
+  return left === Infinity ? allowed : allowed - left;
 }
 
 function spend(steps: number): void {
