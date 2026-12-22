@@ -45,6 +45,7 @@ import {
   accessOptions,
   AI_TOOL_INFO,
   aiFact,
+  aiScope,
   checkUsername,
   FILTER_FROM,
   filterMembers,
@@ -588,7 +589,7 @@ function aiCard(model: OrgModel, userId: string, self: boolean): HTMLElement {
   return card(
     {
       title: 'AI tools',
-      description: `${self ? 'For you' : 'For them'} on the organization’s boards and with its shared API keys. Their own key on their personal boards is not affected.`,
+      description: aiScope(self ? 'you' : 'them'),
       actions: [status.el],
       className: 'qwb-org-member-ai',
     },

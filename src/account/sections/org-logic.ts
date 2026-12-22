@@ -192,6 +192,12 @@ export function aiFact(member: Pick<OrgMember, 'ai'>, policy: Pick<OrgPolicy, 'a
   return `AI tools: ${parts.join(', ')} for ${who}`;
 }
 
+/** What a member's AI switches apply to, on their own page or on yours. */
+export function aiScope(who: 'them' | 'you' = 'them'): string {
+  const own = who === 'you' ? 'Your own key on your' : 'Their own key on their';
+  return `For ${who} on the organization’s boards and with its shared API keys. ${own} personal boards is not affected.`;
+}
+
 // ------------------------------------------------------------------ rights
 
 export interface OrgRights {

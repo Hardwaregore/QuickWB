@@ -11,6 +11,7 @@ import {
   accessFact,
   accessOptions,
   aiFact,
+  aiScope,
   checkOrgName,
   checkUsername,
   effectiveAccess,
@@ -147,6 +148,10 @@ describe('AI switches', () => {
     expect(toolOnFor(m, policy, 'solve')).toBe(false);
     expect(aiFact(m, policy)).toBe('AI tools: 1 off, 1 on for them');
     expect(aiFact(member('x', 'member', { ai: { figures: false } }), policy)).toBeNull();
+  });
+  it('says on whose page it is', () => {
+    expect(aiScope()).toBe('For them on the organization’s boards and with its shared API keys. Their own key on their personal boards is not affected.');
+    expect(aiScope('you')).toBe('For you on the organization’s boards and with its shared API keys. Your own key on your personal boards is not affected.');
   });
   it('changes one tool and leaves the rest', () => {
     expect(withToolState({ solve: false }, 'figures', 'on')).toEqual({ solve: false, figures: true });
