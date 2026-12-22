@@ -13,7 +13,7 @@ import { configureLatex } from '../server/latex.ts';
 import { LIVE_MCP_PEER_PREFIX } from '../server/protocol-live.ts';
 import { MAX_TOKENS_PER_USER, MCP_FULL_TOOLS, MCP_PROTOCOL_VERSIONS, MCP_READ_TOOLS, MCP_TOOLS, TOKEN_PREFIX, mcpHowTo } from '../server/protocol-mcp.ts';
 import { layoutRequest } from '../server/mcp-prepare.ts';
-import { TOOLS } from '../server/mcp-tools.ts';
+import { SVG_MAX_BYTES, TOOLS } from '../server/mcp-tools.ts';
 import { renderService } from '../server/render/service.ts';
 import { createShape, createText, relayout, styleForTool, defaultPrefs } from '../src/core/elements';
 import { sanitizeElements } from '../src/core/serialize';
@@ -685,6 +685,100 @@ describe('MCP tools', () => {
     expect(out.frame.width).toBeGreaterThan(220);
     const empty = await ok(agent, 'export_svg', { board_id: await alice.board('Empty') });
     expect(empty.elementCount).toBe(0);
+  });
+
+  it('strokes of varying width (pen pressure): read, exported, moved, scaled and copied with their widths', async () => {
+    const { server, alice, agent } = await world();
+    const boardId = await alice.board('Pressure');
+    const { openBoard } = await import('../server/access.ts');
+    const access = openBoard(server.ctx, alice.principal(), boardId)!;
+    const style = { ...styleForTool(defaultPrefs(), 1, 'pen'), strokeWidth: 4 };
+    const pen = { id: 'pen1', type: 'path', x: 0, y: 0, w: 20, h: 10, rotation: 0, style, points: [0, 0, 10, 10, 20, 0], highlighter: false, widths: [0.5, 1.23456, 3] };
+    server.ctx.live.apply(
+      access,
+      [
+        { t: 'put', el: pen },
+        // What an old client leaves behind when it gave the path other points: nothing shows them.
+        { t: 'put', el: { ...pen, id: 'pen2', y: 100, points: [0, 0, 20, 10] } },
+      ],
+      'test-peer',
+    );
+    const stored = async (id: string) => ((await elementsOf(alice, boardId)) as any[]).find((e) => e.id === id);
+
+    const plain = (await ok(agent, 'get_board', { board_id: boardId })).elements;
+    expect(plain[0]).not.toHaveProperty('widths');
+    const read = (await ok(agent, 'get_board', { board_id: boardId, include_points: true })).elements;
+    expect(read[0].widths).toEqual([0.5, 1.235, 3]);
+    expect(read[1]).not.toHaveProperty('widths');
+
+    const svg: string = (await ok(agent, 'export_svg', { board_id: boardId })).svg;
+    // One is an outline that is filled, the other an even stroke.
+    expect(svg.match(/<path d="M[^"]*Z" fill="#1b1b1f"\/>/g)).toHaveLength(1);
+    expect(svg.match(/stroke-width="4"/g)).toHaveLength(1);
+    expect(svg).not.toMatch(/NaN|Infinity|undefined/);
+
+    await ok(agent, 'move_elements', { board_id: boardId, ids: ['pen1'], dx: 5, dy: 0 });
+    expect(await stored('pen1')).toMatchObject({ x: 5, points: pen.points, widths: pen.widths });
+    await ok(agent, 'update_elements', { board_id: boardId, elements: [{ id: 'pen1', width: 40 }, { id: 'pen2', width: 40 }] });
+    expect(await stored('pen1')).toMatchObject({ w: 40, points: [0, 0, 20, 10, 40, 0], widths: pen.widths });
+    expect(await stored('pen2')).toMatchObject({ w: 40, points: [0, 0, 40, 10] });
+    expect(await stored('pen2')).not.toHaveProperty('widths');
+    const copy = await ok(agent, 'duplicate_elements', { board_id: boardId, ids: ['pen1'], dx: 0, dy: 50 });
+    expect(await stored(copy.created[0].id)).toMatchObject({ y: 50, widths: pen.widths });
+
+    // A turned path is turned once: its points in the picture are world points already.
+    const { boardSvg } = await import('../server/mcp-svg.ts');
+    const flat = { ...pen, h: 0, points: [0, 0, 10, 0, 20, 0], rotation: Math.PI / 2 };
+    const { widths: _widths, ...even } = flat;
+    expect(boardSvg([even], 't').svg).toContain('<path d="M10 -10');
+    for (const el of [flat, even]) expect(boardSvg([el], 't').svg).not.toContain('rotate(');
+  });
+
+  it('export_svg bounds what strokes of varying width may take: huge ones, and too many, are drawn with an even width', async () => {
+    const { boardSvg } = await import('../server/mcp-svg.ts');
+    const style = { stroke: 'ink', fill: 'transparent', strokeWidth: 4, dash: 'solid', opacity: 1, fontSize: 24, fontFamily: 'sans', textAlign: 'left' };
+    const stroke = (id: string, x: number, points: number[]) => ({
+      id, type: 'path', x, y: 0, w: 100, h: 100, rotation: 0, style, points, highlighter: false,
+      widths: Array.from({ length: points.length / 2 }, (_, i) => (i % 2 ? 0.5 : 1.5)),
+    });
+    // Without a limit each of these makes over 100 MB: the size of the curve decides, not the number of points.
+    for (const size of [1e8, 1e12, 1e300]) {
+      const zigzag = Array.from({ length: 40 }, (_, i) => (i % 2 ? (i % 3) * size / 2 : Math.floor(i / 2) % 2 ? size : 0));
+      const { svg } = boardSvg([stroke('a', 0, zigzag)], 't');
+      expect(svg.length).toBeLessThan(10_000);
+      expect(svg).toContain('stroke-width="4"'); // the mean of 0.5 and 1.5, times 4
+    }
+    // A page full of handwriting: as many as there is room for, the rest even, and small enough to be sent.
+    const loop = Array.from({ length: 120 }, (_, i) => (i % 2 ? 30 * Math.sin(i / 7) : 30 * Math.cos(i / 9) + i / 4));
+    const page = Array.from({ length: 1000 }, (_, i) => stroke(`s${i}`, i * 60, loop));
+    const { svg } = boardSvg(page, 't');
+    const filled = svg.split(' fill="#1b1b1f"/>').length - 1;
+    const even = svg.split('stroke-width="4"').length - 1;
+    expect(filled).toBeGreaterThan(100);
+    expect(even).toBeGreaterThan(100);
+    expect(filled + even).toBe(1000);
+    expect(svg.length).toBeLessThan(SVG_MAX_BYTES);
+  });
+
+  it('export_svg gives pages of pen strokes that only fit without their widths, instead of refusing them', async () => {
+    const { server, alice, agent } = await world();
+    const boardId = await alice.board('Lecture');
+    const { openBoard } = await import('../server/access.ts');
+    const { boardSvg } = await import('../server/mcp-svg.ts');
+    const style = { stroke: 'ink', fill: 'transparent', strokeWidth: 3, dash: 'solid', opacity: 1, fontSize: 24, fontFamily: 'sans', textAlign: 'left' };
+    const letter = Array.from({ length: 25 }, (_, i) => [Math.round((i + 6 * Math.cos(i / 3)) * 100) / 100, Math.round(12 * Math.sin(i / 4) * 100) / 100]).flat();
+    const els = Array.from({ length: 4200 }, (_, i) => ({
+      id: `s${i}`, type: 'path', x: (i % 60) * 31.37, y: Math.floor(i / 60) * 41.13, w: 30, h: 24, rotation: 0, style, points: letter, highlighter: false,
+      widths: Array.from({ length: 25 }, (_, k) => 0.6 + Math.round(400 * Math.sin((i + k) / 5) ** 2) / 1000),
+    }));
+    // What this is about: too large with outlines, small enough without.
+    expect(boardSvg(els, 'Lecture').svg.length).toBeGreaterThan(SVG_MAX_BYTES);
+    const access = openBoard(server.ctx, alice.principal(), boardId)!;
+    for (let i = 0; i < els.length; i += 300) server.ctx.live.apply(access, els.slice(i, i + 300).map((el) => ({ t: 'put' as const, el })), 'test-peer');
+    const out = await ok(agent, 'export_svg', { board_id: boardId });
+    expect(out.elementCount).toBe(4200);
+    expect(out.svg.length).toBeLessThan(SVG_MAX_BYTES);
+    expect(out.svg.split('<path ').length - 1).toBe(4200);
   });
 
   it('export_svg falls back to the sans font for a fontFamily such as toString, and to defaults for other odd style values', async () => {

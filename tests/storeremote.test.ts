@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { patchElement, type RemoteChange } from '../src/core/remote';
 import { Store } from '../src/core/store';
-import type { ChangeKind, ShapeElement, WBElement } from '../src/core/types';
+import type { ChangeKind, PathElement, ShapeElement, WBElement } from '../src/core/types';
 import { ids, rect } from './helpers';
 
 function spy(store: Store) {
@@ -147,6 +147,31 @@ describe('applyRemote change kinds', () => {
       { t: 'what', id: 'a' } as unknown as RemoteChange,
     ]);
     expect(s.elements).toBe(before);
+  });
+});
+
+describe('applyRemote and the widths of a path', () => {
+  const pen: PathElement = { ...rect('p'), type: 'path', points: [0, 0, 5, 5, 10, 10], highlighter: false, widths: [1, 2, 3] };
+
+  it('patchElement keeps widths that fit the points and drops those that do not', () => {
+    expect(patchElement(pen, { points: [0, 0, 6, 6, 12, 12] })).toMatchObject({ widths: [1, 2, 3] });
+    const other = patchElement(pen, { points: [0, 0, 6, 6] });
+    expect('widths' in other).toBe(false);
+    expect(other).toMatchObject({ points: [0, 0, 6, 6] });
+    expect(patchElement(pen, { points: [0, 0, 6, 6], widths: [1, 2] })).toMatchObject({ widths: [1, 2] });
+    expect('widths' in patchElement(pen, {}, ['widths'])).toBe(false);
+    expect(patchElement(pen, { widths: pen.widths })).toBe(pen);
+  });
+
+  it('an undo step holding the old widths does not bring them back onto other points', () => {
+    const s = new Store();
+    s.loadDocument({ elements: [pen] });
+    s.updateElements([{ ...pen, x: 9 }]);
+    s.commit();
+    s.applyRemote([{ t: 'set', id: 'p', props: { points: [0, 0, 6, 6] } }]);
+    s.undo();
+    expect(s.elements[0]).toMatchObject({ x: 0, points: [0, 0, 6, 6] });
+    expect('widths' in s.elements[0]).toBe(false);
   });
 });
 

@@ -4,7 +4,8 @@
  * in the light theme: rounded rectangles (radius min(8% of the shorter side,
  * 12 x stroke width)), notes as filled cards with dark text, labels wrapped
  * and centred in their shapes, lines as quadratic curves with the same
- * arrowheads, freehand paths smoothed through their segment midpoints,
+ * arrowheads, freehand paths smoothed through their segment midpoints (filled
+ * as their outline where pen pressure and tilt vary the width),
  * highlighters translucent, dashes as [4w, 3w] and dots as [0.1w, 2.2w].
  * Text uses the system font stacks and the client's line height; formulas
  * appear as their source. Images, PDF pages, files and graphs are drawn as
@@ -22,14 +23,18 @@ import {
   layoutText,
   num,
   pointsOf,
+  shownWidths,
   styleOf,
   unionBoxes,
+  widestFactor,
   worldPoints,
   type Box,
   type El,
   type Fillet,
+  type Point,
   type Style,
 } from './mcp-elements.ts';
+import { flattenWidths, widthsOutline } from '../src/render/widths.ts';
 
 const INK = '#1b1b1f';
 const BACKGROUND = '#ffffff';
@@ -44,6 +49,18 @@ const FONTS: Readonly<Record<string, string>> = {
 /** The font stack of a stored fontFamily: any string may be stored, and 'toString' is no family. */
 const fontStack = (family: string): string => (Object.hasOwn(FONTS, family) ? FONTS[family]! : FONTS['sans']!);
 const PADDING = 0.04;
+/** Strokes of varying width: the whole outline (no view to cut it to), a little finer than on the screen since a picture may be enlarged. */
+const EVERYWHERE = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity };
+const OUTLINE_TOLERANCE = 0.05;
+/**
+ * Characters all such outlines of one picture may take together. A stroke that no longer fits is drawn with an even
+ * width: a page of handwriting stays small enough to send, and a stored stroke with huge coordinates (thousands of
+ * outline points per point) cannot keep the server busy.
+ */
+const OUTLINE_CHARS = 1.5 * 1024 * 1024;
+interface Room {
+  chars: number;
+}
 const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 const esc = (s: string): string =>
@@ -179,15 +196,50 @@ function textElement(el: El, style: Style): string {
   return textBlock(layout.lines, style, num(el, 'x'), num(el, 'y'), Math.max(num(el, 'w'), layout.width), layout.lineHeight, style.textAlign, textColor(el, style));
 }
 
-function pathElement(el: El, style: Style): string {
+/** About how many points the outline of a stroke of varying width gets (see render/widths.ts): both sides of every piece of its curve, and the arcs around its turns. */
+function outlinePoints(pts: readonly Point[], half: readonly number[]): number {
+  let count = 2 * pts.length;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [a, b, c] = [pts[i - 1]!, pts[i]!, pts[i + 1]!];
+    const err = Math.max(Math.hypot(a.x - 2 * b.x + c.x, a.y - 2 * b.y + c.y) / 8, Math.abs(half[i - 1]! - 2 * half[i]! + half[i + 1]!) / 4);
+    const turn = Math.abs(Math.atan2((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x), (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)));
+    const swell = Math.min(1, Math.abs(half[i + 1]! - half[i - 1]!) / Math.hypot(c.x - a.x, c.y - a.y) || 0) * Math.PI;
+    count += 2 * Math.sqrt(err / OUTLINE_TOLERANCE) + (turn + swell) * Math.sqrt(half[i]! / (8 * OUTLINE_TOLERANCE));
+  }
+  return count + Math.PI * Math.sqrt((half[0]! + half[half.length - 1]!) / (4 * OUTLINE_TOLERANCE));
+}
+
+function pathElement(el: El, style: Style, room: Room): string {
   const c = color(style.stroke);
-  const lw = style.strokeWidth;
+  let lw = style.strokeWidth;
   if (c === 'none' || !(lw > 0)) return '';
   const pts = worldPoints(el);
   if (pts.length === 0) return '';
   const highlight = el['highlighter'] === true ? ' opacity="0.5" style="mix-blend-mode:multiply"' : '';
   const same = pts.every((p) => p.x === pts[0]!.x && p.y === pts[0]!.y);
-  if (same) return `<circle cx="${n(pts[0]!.x)}" cy="${n(pts[0]!.y)}" r="${n(lw / 2)}" fill="${c}"${highlight}/>`;
+  if (same) return `<circle cx="${n(pts[0]!.x)}" cy="${n(pts[0]!.y)}" r="${n((lw / 2) * widestFactor(el))}" fill="${c}"${highlight}/>`;
+  const widths = shownWidths(el);
+  if (widths) {
+    const half = widths.map((v) => (v * lw) / 2);
+    // (A point is two numbers of about 7 characters.)
+    if (outlinePoints(pts, half) * 14 <= room.chars) {
+      const line = flattenWidths(
+        pts.map((p) => p.x),
+        pts.map((p) => p.y),
+        half,
+        EVERYWHERE,
+        OUTLINE_TOLERANCE,
+      );
+      const d = widthsOutline(line, EVERYWHERE, OUTLINE_TOLERANCE)
+        .map((poly) => `M${poly.map(n).join(' ')}Z`)
+        .join('');
+      room.chars -= d.length;
+      return `<path d="${d}" fill="${c}"/>`;
+    }
+    let min = Infinity;
+    for (const v of widths) if (v < min) min = v;
+    lw *= (min + widestFactor(el)) / 2;
+  }
   let d = `M${n(pts[0]!.x)} ${n(pts[0]!.y)}`;
   if (pts.length === 2) d += `L${n(pts[1]!.x)} ${n(pts[1]!.y)}`;
   else {
@@ -198,7 +250,7 @@ function pathElement(el: El, style: Style): string {
     d += `L${n(pts[pts.length - 1]!.x)} ${n(pts[pts.length - 1]!.y)}`;
   }
   const solid = el['highlighter'] === true;
-  return `<path d="${d}" fill="none"${strokeAttrs(style, solid)}${highlight}/>`;
+  return `<path d="${d}" fill="none"${strokeAttrs(lw === style.strokeWidth ? style : { ...style, strokeWidth: lw }, solid)}${highlight}/>`;
 }
 
 /** renderer.ts drawLineElement at zoom 1. */
@@ -272,7 +324,7 @@ function placeholder(el: El, label: string): string {
   return box + text;
 }
 
-function element(el: El): string {
+function element(el: El, room: Room): string {
   const style = styleOf(el);
   let body: string;
   switch (el['type']) {
@@ -286,7 +338,7 @@ function element(el: El): string {
       body = textElement(el, style);
       break;
     case 'path':
-      body = pathElement(el, style);
+      body = pathElement(el, style, room);
       break;
     case 'line':
       body = lineElement(el, style);
@@ -304,7 +356,8 @@ function element(el: El): string {
       return '';
   }
   if (body === '') return '';
-  const rot = el['type'] === 'line' ? 0 : num(el, 'rotation');
+  // Lines have no rotation of their own; a path's is in its world points already.
+  const rot = el['type'] === 'line' || el['type'] === 'path' ? 0 : num(el, 'rotation');
   const attrs: string[] = [];
   if (rot) attrs.push(`transform="rotate(${n((rot * 180) / Math.PI)} ${n(num(el, 'x') + num(el, 'w') / 2)} ${n(num(el, 'y') + num(el, 'h') / 2)})"`);
   if (style.opacity < 1) attrs.push(`opacity="${n(Math.max(0, style.opacity))}"`);
@@ -315,7 +368,7 @@ function element(el: El): string {
 function reach(el: El): number {
   const style = styleOf(el);
   const lw = style.strokeWidth > 0 ? style.strokeWidth : 0;
-  return el['type'] === 'line' ? lw * 5 : lw;
+  return el['type'] === 'line' ? lw * 5 : lw * Math.max(1, widestFactor(el) / 2);
 }
 
 export interface Svg {
@@ -324,8 +377,11 @@ export interface Svg {
   readonly frame: Box;
 }
 
-/** The SVG of the elements (bottom to top). An empty board gives a small blank picture. */
-export function boardSvg(elements: readonly El[], title: string): Svg {
+/**
+ * The SVG of the elements (bottom to top). An empty board gives a small blank picture.
+ * `outlineChars`: how much of it strokes of varying width may take as outlines; the rest of them are even (0: all).
+ */
+export function boardSvg(elements: readonly El[], title: string, outlineChars: number = OUTLINE_CHARS): Svg {
   const boxes = elements.map((el) => {
     const b = aabb(el);
     const r = reach(el);
@@ -339,9 +395,10 @@ export function boardSvg(elements: readonly El[], title: string): Svg {
     `<title>${esc(title)}</title>`,
     `<rect x="${n(frame.x)}" y="${n(frame.y)}" width="${n(frame.w)}" height="${n(frame.h)}" fill="${BACKGROUND}"/>`,
   ];
+  const room: Room = { chars: outlineChars };
   for (const el of elements) {
     if (pointsOf(el).length === 0 && (el['type'] === 'line' || el['type'] === 'path')) continue;
-    parts.push(element(el));
+    parts.push(element(el, room));
   }
   parts.push('</svg>');
   return { svg: parts.join('\n'), frame };

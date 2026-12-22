@@ -1481,6 +1481,140 @@ test('save .qwb, clear, open .qwb round trip', async ({ page }) => {
   assert.equal(await count(page), before.length);
 });
 
+/** Pen strokes with a width per point, as a pressure-sensitive pen in the Mac app records them (the web app itself has none to record). */
+function pressureStrokes(style) {
+  const make = (id, n, at, extra = {}) => {
+    const pts = Array.from({ length: n }, (_, i) => at(i / (n - 1)));
+    const x = Math.min(...pts.map((p) => p[0]));
+    const y = Math.min(...pts.map((p) => p[1]));
+    return {
+      id,
+      type: 'path',
+      x,
+      y,
+      w: Math.max(...pts.map((p) => p[0])) - x,
+      h: Math.max(...pts.map((p) => p[1])) - y,
+      rotation: 0,
+      points: pts.flatMap((p) => [p[0] - x, p[1] - y]),
+      widths: pts.map((p) => p[2]),
+      highlighter: false,
+      ...extra,
+      style: { ...style, stroke: 'ink', strokeWidth: 8, ...extra.style },
+    };
+  };
+  const turn = 2 * Math.PI;
+  return [
+    // A straight line pressed harder and harder: 1.6 to 24 wide.
+    make('taper', 41, (t) => [300 + 500 * t, 180, 0.2 + 2.8 * t]),
+    // Handwriting-like loops, heavy on the way down and light on the way up.
+    make('loops', 160, (t) => [330 + 460 * t + 38 * Math.sin(turn * 6 * t), 330 - 60 * Math.cos(turn * 6 * t), 0.9 + 0.75 * Math.sin(turn * 6 * t)]),
+    // See-through, crossing itself, few points with sharp corners.
+    make('zigzag', 7, (t) => [300 + 500 * t, 460 + (Math.round(t * 6) % 2) * 90, [0.3, 2.5, 0.3, 2.5, 0.3, 2.5, 0.3][Math.round(t * 6)]], { style: { stroke: '#e03131', opacity: 0.5 } }),
+    make('spiral', 120, (t) => [1040 + 130 * t * Math.cos(turn * 3 * t), 300 + 130 * t * Math.sin(turn * 3 * t), 0.2 + 2 * t], { style: { stroke: '#1971c2' } }),
+    make('dot', 1, () => [900, 500, 3]),
+    // Kept but not shown.
+    make('mark', 20, (t) => [950 + 250 * t, 520, 0.2 + 3 * t], { highlighter: true, style: { stroke: '#ffd43b', strokeWidth: 24 } }),
+  ];
+}
+
+test('strokes of varying width: drawn, picked, erased, resized, copied, exported, saved', async ({ page }) => {
+  await page.evaluate((list) => {
+    const { store } = window.__quickwb;
+    store.addElements(list);
+    store.commit();
+  }, pressureStrokes(await page.evaluate(() => window.__quickwb.store.prefs)));
+  await page.mouse.move(1430, 890);
+  const board = { x: 260, y: 120, width: 960, height: 480 };
+  const shoot = async (name) => {
+    const png = await page.screenshot({ clip: board, path: path.join(OUT, `widths-${name}.png`) });
+    return decodePng(page, png);
+  };
+  /** Rows of dark (light on the dark theme) pixels around (x, y). */
+  const thick = (img, x, y, lit = false) => {
+    let n = 0;
+    for (let d = -30; d <= 30; d++) {
+      const p = img.px(x - board.x, y + d - board.y);
+      const sum = p[0] + p[1] + p[2];
+      if (lit ? sum > 450 : sum < 380) n++;
+    }
+    return n;
+  };
+  const light = await shoot('light');
+  for (const [x, w] of [[310, 2], [420, 7], [550, 12.8], [675, 18.4], [790, 23.6]]) approx(thick(light, x, 180), w, 1.5, `the line at ${x}`);
+  // One coat of the see-through ink, joints and thick parts alike.
+  const coat = light.px(383 - board.x, 550 - board.y);
+  for (let x = 380; x <= 388; x += 2) assert.ok(nearColor(light.px(x - board.x, 548 - board.y), coat.slice(0, 3), 4), `even coat at ${x}`);
+  await page.evaluate(() => window.__quickwb.store.setTheme('dark'));
+  const night = await shoot('dark');
+  approx(thick(night, 790, 180, true), 23.6, 1.5, 'dark theme');
+  await page.evaluate(() => window.__quickwb.store.setTheme('light'));
+
+  // Magnified, the outline stays smooth and the right size.
+  await page.evaluate(() => window.__quickwb.store.setCamera({ x: 470, y: 255, z: 8 }));
+  await page.screenshot({ path: path.join(OUT, 'widths-zoomed.png') });
+  await page.evaluate(() => window.__quickwb.store.setCamera({ x: 0, y: 0, z: 1 }));
+
+  // Picked at the edge of the thick end (12 from the points), not further off.
+  await key(page, 'v');
+  await page.mouse.click(780, 215);
+  assert.deepEqual(await selection(page), []);
+  await page.mouse.click(780, 191);
+  assert.deepEqual(await selection(page), ['taper']);
+
+  // Resized with a handle, copied, undone: the widths stay with the points.
+  await page.mouse.click(330, 270);
+  assert.deepEqual(await selection(page), ['loops']);
+  const { widths, w } = (await els(page))[1];
+  const h = await handle(page, 'e');
+  await drag(page, h.x, h.y, h.x + 60, h.y);
+  const loops = (await els(page))[1];
+  approx(loops.w, w + 60, 2, 'wider');
+  assert.deepEqual(loops.widths, widths);
+  await key(page, 'ControlOrMeta+c');
+  await page.mouse.move(700, 680);
+  await key(page, 'ControlOrMeta+v');
+  await waitCount(page, 7);
+  assert.deepEqual((await els(page)).at(-1).widths, widths);
+  await key(page, 'ControlOrMeta+z');
+  await key(page, 'ControlOrMeta+z');
+  await waitCount(page, 6);
+  approx((await els(page))[1].w, w, 0.01, 'resize undone');
+  await key(page, 'Escape');
+
+  // PNG export: the crop holds all of the ink, and the picture shows it.
+  const before = await els(page);
+  await startExport(page);
+  const crop = await page.evaluate(() => window.__quickwb.store.crop);
+  assert.ok(crop.y < 168 && crop.x < 300, 'crop holds the line');
+  const { bytes } = await exportNow(page);
+  await writeFile(path.join(OUT, 'widths-export.png'), bytes);
+  const out = await decodePng(page, bytes);
+  const k = out.width / crop.w;
+  let rows = 0;
+  for (let y = 150; y < 210; y += 1 / k) if (dark(out.px((790 - crop.x) * k, (y - crop.y) * k))) rows++;
+  approx(rows / k, 23.6, 1.5, 'exported thickness');
+  await page.waitForFunction(() => window.__quickwb.store.mode === 'board');
+
+  // A saved board and a reload bring them back as they were.
+  const saved = await download(page, () => menu(page, 'Save to file'));
+  const file = path.join(OUT, 'widths.qwb');
+  await writeFile(file, saved.bytes);
+  await menu(page, 'Clear board');
+  await page.getByRole('dialog').getByRole('button', { name: 'Clear board' }).click();
+  await waitCount(page, 0);
+  await chooseFiles(page, () => key(page, 'ControlOrMeta+o'), [file]);
+  await waitCount(page, before.length);
+  assert.deepEqual(await els(page), before);
+
+  // The eraser takes the line at the edge of its thick end too.
+  await key(page, 'Escape');
+  await page.evaluate(() => window.__quickwb.store.setCamera({ x: 0, y: 0, z: 1 }));
+  await useTool(page, 'e', 'eraser');
+  await drag(page, 770, 160, 790, 170);
+  await waitCount(page, before.length - 1);
+  assert.ok(!(await els(page)).some((e) => e.id === 'taper'), 'the line erased');
+});
+
 test('export: auto crop, PNG content cropped, crop editing, auto crop restores', async ({ page }) => {
   await sampleBoard(page);
   const list = await els(page);
@@ -3786,6 +3920,16 @@ test('PDF: Export with a page selected downloads the original pages with the ann
     s.updateElements([{ ...rect, style: { ...rect.style, stroke: '#e03131', fill: '#e03131', fillStyle: 'solid' } }]);
     s.commit();
   });
+  // Below it a pen stroke of varying width, from (150, 550) 4 thick to (450, 550) 40 thick, in points of the page.
+  await page.evaluate(
+    ({ x, y, k }) => {
+      const s = window.__quickwb.store;
+      const style = { ...s.prefs, stroke: '#1971c2', strokeWidth: 20 * k, dash: 'solid', opacity: 1 };
+      s.addElements([{ id: 'pressure', type: 'path', x: x + 150 * k, y: y + 550 * k, w: 300 * k, h: 0, rotation: 0, style, points: [0, 0, 300 * k, 0], widths: [0.2, 2], highlighter: false }]);
+      s.commit();
+    },
+    { x: pages[0].x, y: pages[0].y, k },
+  );
   await key(page, 'v');
   await key(page, 'Escape');
   const text = await toScreen(page, pages[0].x + 100 * k, pages[0].y + 400 * k);
@@ -3819,13 +3963,15 @@ test('PDF: Export with a page selected downloads the original pages with the ann
     const canvas = await source.render(1, 1, 0, 0, 612, 792);
     const g = canvas.getContext('2d');
     const at = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
-    const result = { annotation: at(410, 150), block: at(200, 150), blank: at(410, 300) };
+    const result = { annotation: at(410, 150), block: at(200, 150), blank: at(410, 300), thick: at(445, 566), beside: at(160, 556), thin: at(160, 550) };
     await source.destroy();
     return result;
   }, Buffer.from(out.bytes).toString('base64'));
   assert.ok(nearColor(painted.annotation, [0xe0, 0x31, 0x31], 12), `red where it was drawn: ${painted.annotation}`);
   assert.ok(dark(painted.block), `the original block: ${painted.block}`);
   assert.ok(nearColor(painted.blank, [255, 255, 255], 3), `blank elsewhere: ${painted.blank}`);
+  for (const at of ['thick', 'thin']) assert.ok(nearColor(painted[at], [0x19, 0x71, 0xc2], 12), `the pen stroke, ${at}: ${painted[at]}`);
+  assert.ok(nearColor(painted.beside, [255, 255, 255], 3), `its thin end is thin: ${painted.beside}`);
 });
 
 test('equation mode: int becomes an integral with slots, unused limits go, and LaTeX can be typed', async ({ page }) => {
