@@ -1,7 +1,7 @@
 /**
  * The Links part of the Share dialog: the board's share links ("Anyone with
- * the link can edit / view"), each with Copy link, how many people joined
- * through it and Delete (asking whether those people keep their access), and
+ * the link can edit / view"), each with Copy link, when it was last opened, how
+ * many people joined through it and Delete (asking whether those people keep their access), and
  * making a new one with a role.
  *
  * Copying confirms in place ("Copied"); where the browser has no clipboard
@@ -12,10 +12,9 @@ import { h, isMac } from '../ui/dom';
 import { icon } from '../ui/icons';
 import { iconButton } from '../ui/widgets';
 import { badge, button, select, setBusy, setButtonLabel, textInput } from '../account/page/kit';
-import { formatAgo } from '../account/page/format';
 import {
-  joinedText,
   joinedThrough,
+  linkDetail,
   linksNote,
   linkTitle,
   people,
@@ -122,9 +121,7 @@ export function linksSection(model: ShareModel): HTMLElement {
   const updateRow = (row: LinkRow, linkId: string): void => {
     const link = linkOf(linkId);
     if (!link) return;
-    const joined = joinedThrough(model.state.sharing, linkId);
-    const made = link.createdAt > 0 ? formatAgo(link.createdAt, Date.now()) : '';
-    row.detail.textContent = made ? `${joinedText(joined)} · Made ${made}` : joinedText(joined);
+    row.detail.textContent = linkDetail(link, joinedThrough(model.state.sharing, linkId), Date.now());
     const paused = !model.state.sharing.outsideSharing;
     row.el.classList.toggle('paused', paused);
     const existing = row.el.querySelector('.sharedlg-link-paused');

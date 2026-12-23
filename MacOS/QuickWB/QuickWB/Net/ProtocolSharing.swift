@@ -28,6 +28,8 @@ struct BoardLink: Equatable, Sendable, Identifiable {
     /// base64url; put after Contract.linkUrlPrefix.
     var token: String
     var createdAt: Double
+    /// When someone last opened the board through it; 0 = not yet; nil = not known (made before the server recorded it).
+    var openedAt: Double?
 }
 
 /// An organization member's access to one board. `.none` would clash with Optional.none, hence `noAccess`.

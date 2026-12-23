@@ -81,7 +81,9 @@ struct SharingClient: Sendable {
     private static func toLink(_ v: JSONValue) -> BoardLink? {
         guard let id = Wire.id(v["id"]), let role = Wire.oneOf(v["role"], ShareRole.self), let token = v["token"]?.stringValue, Contract.isId(token)
         else { return nil }
-        return BoardLink(id: id, role: role, token: token, createdAt: Wire.num(v["createdAt"]))
+        // Anything but a time (a server that does not record it) reads as "not known".
+        let opened = v["openedAt"]?.doubleValue.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        return BoardLink(id: id, role: role, token: token, createdAt: Wire.num(v["createdAt"]), openedAt: opened)
     }
 
     static func toSharing(_ v: JSONValue) -> BoardSharing? {

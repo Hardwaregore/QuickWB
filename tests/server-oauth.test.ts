@@ -1148,8 +1148,10 @@ describe('schema v3', () => {
     const file = join(server.dir, DB_FILE);
     const db = new sqlite.DatabaseSync(file);
     for (const table of ['oauth_tokens', 'oauth_codes', 'oauth_grants', 'oauth_clients']) db.exec(`DROP TABLE ${table}`);
+    db.exec('ALTER TABLE board_links DROP COLUMN opened_at');
     db.exec('PRAGMA user_version = 2');
-    const before = db.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'oauth_%' ORDER BY name").all();
+    // (board_links gets a column with v4: tests/server-sharing.test.ts.)
+    const before = db.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'oauth_%' AND name <> 'board_links' ORDER BY name").all();
     const rows = (table: string): unknown => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
     const counts = ['users', 'boards', 'sessions', 'api_tokens'].map(rows);
     db.close();
@@ -1157,8 +1159,8 @@ describe('schema v3', () => {
     server.restart();
     const after = new sqlite.DatabaseSync(file);
     expect((after.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(3);
-    expect(after.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'oauth_%' ORDER BY name").all()).toEqual(before);
+    expect(SCHEMA_VERSION).toBe(4);
+    expect(after.prepare("SELECT name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'oauth_%' AND name <> 'board_links' ORDER BY name").all()).toEqual(before);
     expect(['users', 'boards', 'sessions', 'api_tokens'].map((table) => after.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get())).toEqual(counts);
     expect((after.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'oauth_%' ORDER BY name").all() as { name: string }[]).map((t) => t.name)).toEqual([
       'oauth_clients',

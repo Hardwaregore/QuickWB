@@ -28,8 +28,15 @@ enum ShareLogic {
     /// "1 person", "3 people".
     static func people(_ n: Int) -> String { n == 1 ? "1 person" : "\(n) people" }
 
-    /// How many signed-in people became members through a link.
-    static func joinedText(_ n: Int) -> String { n == 0 ? "No one has joined through it yet" : "\(people(n)) joined through it" }
+    /// What is known about a link, as the line under its title: how many people with an account became members through
+    /// it (nothing about none, since anyone may have opened it without joining), when it was last opened and when it was made.
+    static func linkDetail(_ link: BoardLink, joined: Int, now: Double) -> String {
+        [
+            joined > 0 ? "\(people(joined)) joined through it" : nil,
+            link.openedAt.map { $0 > 0 ? "Last opened \(Format.formatAgo($0, now))" : "Not opened yet" },
+            link.createdAt > 0 ? "Made \(Format.formatAgo(link.createdAt, now))" : nil,
+        ].compactMap(\.self).joined(separator: " · ")
+    }
 
     /// What to call someone: their display name, else their username.
     static func nameOf(_ user: some UserIdentity) -> String {

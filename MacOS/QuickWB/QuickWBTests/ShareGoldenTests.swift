@@ -25,7 +25,8 @@ final class ShareGoldenTests: XCTestCase {
         BoardMember(user: user(v["user"]), role: ShareRole(rawValue: text(v["role"])) ?? .viewer, addedAt: 1, viaLink: v["viaLink"]?.stringValue)
     }
     private func link(_ v: JSONValue) -> BoardLink {
-        BoardLink(id: text(v["id"]), role: ShareRole(rawValue: text(v["role"])) ?? .viewer, token: text(v["token"]), createdAt: v["createdAt"]?.doubleValue ?? 0)
+        BoardLink(id: text(v["id"]), role: ShareRole(rawValue: text(v["role"])) ?? .viewer, token: text(v["token"]), createdAt: v["createdAt"]?.doubleValue ?? 0,
+            openedAt: v["openedAt"]?.doubleValue)
     }
     private func sharing(_ v: JSONValue?) -> BoardSharing {
         BoardSharing(
@@ -39,7 +40,12 @@ final class ShareGoldenTests: XCTestCase {
             "members": .array(s.members.map {
                 ["user": json($0.user), "role": .string($0.role.rawValue), "addedAt": .number($0.addedAt), "viaLink": JSONValue($0.viaLink)]
             }),
-            "links": .array(s.links.map { ["id": .string($0.id), "role": .string($0.role.rawValue), "token": .string($0.token), "createdAt": .number($0.createdAt)] }),
+            "links": .array(s.links.map {
+                [
+                    "id": .string($0.id), "role": .string($0.role.rawValue), "token": .string($0.token), "createdAt": .number($0.createdAt),
+                    "openedAt": $0.openedAt.map(JSONValue.number) ?? .null,
+                ]
+            }),
             "overrides": .array(s.overrides.map { ["user": json($0.user), "access": .string($0.access.rawValue)] }),
         ]
     }
@@ -90,7 +96,13 @@ final class ShareGoldenTests: XCTestCase {
         }
         for r in rows(w["counts"]) {
             let n = r[0].intValue ?? -1
-            XCTAssertEqual([ShareLogic.people(n), ShareLogic.joinedText(n)], [text(r[1]), text(r[2])])
+            XCTAssertEqual(ShareLogic.people(n), text(r[1]))
+        }
+        let now = try XCTUnwrap(w["now"]?.doubleValue), details = rows(w["linkDetails"])
+        XCTAssertEqual(details.count, 30)
+        for r in details {
+            let link = BoardLink(id: "l", role: .viewer, token: "t", createdAt: r[2].doubleValue ?? -1, openedAt: r[1].doubleValue)
+            XCTAssertEqual(ShareLogic.linkDetail(link, joined: r[0].intValue ?? -1, now: now), text(r[3]))
         }
         for r in rows(w["names"]) {
             let u = user(r[0])
@@ -145,7 +157,7 @@ final class ShareGoldenTests: XCTestCase {
         same(json(ShareLogic.withRole(full, bob.id, .viewer)), c["withRole"])
         same(json(ShareLogic.withRole(full, "nobody", .viewer)), c["withRoleOfNobody"])
         same(json(ShareLogic.withoutMember(full, bob.id)), c["withoutMember"])
-        same(json(ShareLogic.withLink(full, BoardLink(id: "l2", role: .editor, token: "tokl2", createdAt: 40))), c["withLink"])
+        same(json(ShareLogic.withLink(full, BoardLink(id: "l2", role: .editor, token: "tokl2", createdAt: 40, openedAt: nil))), c["withLink"])
         same(json(ShareLogic.withoutLink(full, "l1", false)), c["withoutLink"])
         same(json(ShareLogic.withoutLink(full, "l1", true)), c["withoutLinkKept"])
         same(json(ShareLogic.withOverride(full, bob, .view)), c["withOverride"])

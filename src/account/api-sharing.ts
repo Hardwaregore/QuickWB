@@ -94,7 +94,9 @@ function toLink(v: unknown): BoardLink | null {
   const linkId = id(v.id);
   const role = oneOf(v.role, SHARE_ROLES);
   if (linkId === null || role === null || typeof v.token !== 'string' || !TOKEN_RE.test(v.token)) return null;
-  return { id: linkId, role, token: v.token, createdAt: num(v.createdAt) };
+  // Anything but a time (a server that does not record it) reads as "not known".
+  const openedAt = typeof v.openedAt === 'number' && Number.isFinite(v.openedAt) && v.openedAt >= 0 ? v.openedAt : null;
+  return { id: linkId, role, token: v.token, createdAt: num(v.createdAt), openedAt };
 }
 
 function toOverride(v: unknown): BoardSharing['overrides'][number] | null {

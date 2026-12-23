@@ -324,13 +324,21 @@ describe('sharing and organizations', () => {
         you: 'owner',
         owner: PUB,
         members: [{ user: PUB, role: 'editor', addedAt: 1, viaLink: 'l1' }, { user: PUB, role: 'owner' }, { user: PUB, role: 'viewer', viaLink: 5 }],
-        links: [{ id: 'l1', role: 'viewer', token: 'abc_-1', createdAt: 2 }, { id: 'l2', role: 'viewer', token: 'bad token' }],
+        links: [
+          { id: 'l1', role: 'viewer', token: 'abc_-1', createdAt: 2, openedAt: 3 },
+          { id: 'l2', role: 'viewer', token: 'bad token' },
+          { id: 'l3', role: 'viewer', token: 'new', createdAt: 2, openedAt: 0 },
+          { id: 'l4', role: 'viewer', token: 'old', createdAt: 2 },
+          { id: 'l5', role: 'viewer', token: 'odd', createdAt: 2, openedAt: 'today' },
+        ],
         overrides: [{ user: PUB, access: 'view' }, { user: PUB, access: 'all' }],
         outsideSharing: false,
       }),
     );
     const s = await api.sharing.get('b1');
-    expect([s.members.length, s.links.length, s.overrides.length, s.outsideSharing]).toEqual([2, 1, 1, false]);
+    expect([s.members.length, s.links.length, s.overrides.length, s.outsideSharing]).toEqual([2, 4, 1, false]);
+    // 0 = not opened yet; without a time (an older server) it is not known, which is something else.
+    expect(s.links.map((l) => l.openedAt)).toEqual([3, 0, null, null]);
     expect(s.members.map((m) => m.viaLink)).toEqual(['l1', null]);
   });
 
