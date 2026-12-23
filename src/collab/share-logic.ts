@@ -21,6 +21,7 @@ import {
   type ShareRole,
 } from '../../server/protocol-sharing';
 import { ApiFailure, errorText } from '../account/api';
+import { formatAgo } from '../account/page/format';
 
 // ------------------------------------------------------------------ words
 
@@ -46,9 +47,20 @@ export function people(n: number): string {
   return n === 1 ? '1 person' : `${n} people`;
 }
 
-/** How many signed-in people became members through a link. */
-export function joinedText(n: number): string {
-  return n === 0 ? 'No one has joined through it yet' : `${people(n)} joined through it`;
+/**
+ * What is known about a link, as the line under its title: how many people with an account became members through
+ * it (`joined`; nothing about none, since anyone may have opened it without joining), when it was last opened
+ * and when it was made.
+ */
+export function linkDetail(link: Pick<BoardLink, 'createdAt' | 'openedAt'>, joined: number, now: number): string {
+  const { createdAt, openedAt } = link;
+  return [
+    joined > 0 ? `${people(joined)} joined through it` : '',
+    openedAt === null ? '' : openedAt > 0 ? `Last opened ${formatAgo(openedAt, now)}` : 'Not opened yet',
+    createdAt > 0 ? `Made ${formatAgo(createdAt, now)}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** What to call someone: their display name, else their username. */

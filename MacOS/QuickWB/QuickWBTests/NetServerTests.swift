@@ -288,6 +288,9 @@ final class NetServerTests: XCTestCase {
         let info = try await guest.sharing.linkInfo(link.token)
         XCTAssertEqual(info.boardId, meta.id)
         XCTAssertEqual(info.role, .viewer)
+        XCTAssertEqual(link.openedAt, 0)
+        let opened = try await owner.sharing.get(meta.id).links.first?.openedAt
+        XCTAssertGreaterThan(opened ?? 0, 0, "the owner sees that the link was opened")
         XCTAssertEqual(info.boardName, "Plan")
         let seen = try await guest.getBoard(meta.id)
         XCTAssertEqual(seen.meta.access, BoardAccessInfo(role: .viewer, manage: false, via: .link))

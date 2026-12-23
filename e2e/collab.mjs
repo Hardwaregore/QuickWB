@@ -529,6 +529,7 @@ test('share links: an edit link and a view link without an account, a signed-in 
   const dlg = await openShare(olivia);
   const edit = await createLink(olivia, dlg, 'editor');
   const view = await createLink(olivia, dlg, 'viewer');
+  assert.equal(await edit.row.locator('.sharedlg-row-sub').innerText(), 'Not opened yet · Made today');
   await closeShare(olivia);
   const id = await boardIdOf(olivia);
 
@@ -561,6 +562,10 @@ test('share links: an edit link and a view link without an account, a signed-in 
 
   // The owner deletes the edit link (keeping sam): the edit guest is shown the door; sam and the view guest stay.
   const d2 = await openShare(olivia);
+  // Guests count as well as people who joined.
+  const detail = (link) => d2.locator(`.sharedlg-link-row[data-link-id="${link.id}"] .sharedlg-row-sub`).innerText();
+  assert.equal(await detail(edit), '1 person joined through it · Last opened today · Made today');
+  assert.equal(await detail(view), 'Last opened today · Made today');
   await d2.locator(`.sharedlg-link-row[data-link-id="${edit.id}"] .sharedlg-delete-link`).click();
   await olivia.locator('.sharedlg-ask input[value="keep"]').check();
   await confirmShare(olivia, 'Delete link');

@@ -33,6 +33,7 @@
  * sent in a URL. The client sends it in LINK_HEADER.
  *
  *   GET    /api/share          (LINK_HEADER)    -> ShareInfo, 404 'not_found' for a dead link
+ *                                               (this and join are what BoardLink.openedAt records)
  *   POST   /api/share/join     (LINK_HEADER + session) -> BoardMeta: the signed-in user becomes a member
  *                                               with the link's role (a member or owner keeps the higher one)
  *
@@ -120,6 +121,12 @@ export interface BoardLink {
   /** base64url; put after LINK_URL_PREFIX. */
   readonly token: string;
   readonly createdAt: number;
+  /**
+   * When someone last opened the board through it, with or without an account and the people who
+   * have the board anyway included (to the minute); 0 = not yet; null = not known, for a link made
+   * before this was recorded and not opened since.
+   */
+  readonly openedAt: number | null;
 }
 
 /** An organization member's access to one board. */

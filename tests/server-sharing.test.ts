@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { seal } from '../server/crypto.ts';
+import { DB_FILE } from '../server/db.ts';
 import { MAX_BOARD_LINKS, type BoardSharing } from '../server/protocol-sharing.ts';
 import { joinedThrough, withoutLink } from '../src/collab/share-logic.ts';
 import {
@@ -18,6 +19,8 @@ import {
   tokenClient,
   type Harness,
 } from './serverhelpers.ts';
+
+const sqlite = process.getBuiltinModule('node:sqlite');
 
 async function diskBytes(dir: string): Promise<Buffer> {
   const files = await readdir(dir);
@@ -194,10 +197,69 @@ describe('share links', () => {
     // The manager can copy the links again.
     const sharing = await alice.get(`/api/boards/${id}/sharing`);
     expect(sharing.body.links).toEqual([
-      { id: edit.id, role: 'editor', token: edit.token, createdAt: expect.any(Number) },
-      { id: view.id, role: 'viewer', token: view.token, createdAt: expect.any(Number) },
+      { id: edit.id, role: 'editor', token: edit.token, createdAt: expect.any(Number), openedAt: expect.any(Number) },
+      { id: view.id, role: 'viewer', token: view.token, createdAt: expect.any(Number), openedAt: 0 },
     ]);
     expect(code(await alice.send('POST', `/api/boards/${id}/links`, { role: 'owner' }))).toEqual([400, 'invalid']);
+  });
+
+  it('records when a link was last opened: by a guest, a new member, a member and the owner', async () => {
+    let now = 1_000_000;
+    const server = await start({ now: () => now });
+    const [alice, bob] = await three(server);
+    const id = await alice.board('Opened');
+    const made = await alice.send('POST', `/api/boards/${id}/links`, { role: 'viewer' });
+    expect(made.body).toMatchObject({ createdAt: now, openedAt: 0 });
+    const guest = new Client(server, { link: made.body.token });
+    const other = await newLink(alice, id, 'editor');
+    const openedAt = async (): Promise<(number | null)[]> => (await alice.get(`/api/boards/${id}/sharing`)).body.links.map((l: { openedAt: number | null }) => l.openedAt);
+    const join = (who: Client) => who.send('POST', '/api/share/join', undefined, { 'x-quickwb-link': made.body.token });
+    expect(await openedAt()).toEqual([0, 0]);
+
+    // Without an account.
+    expect((await guest.get('/api/share')).status).toBe(200);
+    const first = now;
+    expect(await openedAt()).toEqual([first, 0]);
+    // Written once a minute at most.
+    now += 59_000;
+    expect((await guest.get('/api/share')).status).toBe(200);
+    expect(await openedAt()).toEqual([first, 0]);
+    // With an account: joining, coming back as a member, and the owner trying the link.
+    for (const who of [bob, bob, alice]) {
+      now += 60_000;
+      expect((await join(who)).status).toBe(200);
+      expect(await openedAt()).toEqual([now, 0]);
+    }
+    // Working on the board is not opening the link, and neither is a refused request.
+    const last = now;
+    now += 60_000;
+    expect((await guest.get(`/api/boards/${id}`)).status).toBe(200);
+    expect((await guest.send('POST', '/api/share/join')).status).toBe(401);
+    expect(await openedAt()).toEqual([last, 0]);
+    // Only managers see it.
+    expect((await bob.get(`/api/boards/${id}/sharing`)).body.links).toEqual([]);
+    expect((await other.guest.get('/api/share')).body).not.toHaveProperty('openedAt');
+  });
+
+  it('a link made before openings were recorded says so (null) until it is opened', async () => {
+    const server = await start();
+    const [alice] = await three(server);
+    const id = await alice.board('Old links');
+    const link = await newLink(alice, id, 'viewer');
+    // Back to a v3 database.
+    server.api.close();
+    const db = new sqlite.DatabaseSync(join(server.dir, DB_FILE));
+    db.exec('ALTER TABLE board_links DROP COLUMN opened_at');
+    db.exec('PRAGMA user_version = 3');
+    db.close();
+    server.restart();
+    const links = async () => (await alice.get(`/api/boards/${id}/sharing`)).body.links;
+    expect(await links()).toEqual([{ id: link.id, role: 'viewer', token: link.token, createdAt: expect.any(Number), openedAt: null }]);
+    expect((await link.guest.get('/api/share')).status).toBe(200);
+    expect((await links())[0].openedAt).toBeGreaterThan(0);
+    // Opening the database again keeps it.
+    server.restart();
+    expect((await links())[0].openedAt).toBeGreaterThan(0);
   });
 
   it('join through a link; deleting the link removes who joined through it unless members=keep', async () => {

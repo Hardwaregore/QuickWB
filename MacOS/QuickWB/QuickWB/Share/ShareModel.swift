@@ -292,8 +292,7 @@ import SwiftUI
     }
 
     func linkDetail(_ link: BoardLink, now: Double = Format.nowMs) -> String {
-        let joined = ShareLogic.joinedText(board.map { ShareLogic.joinedThrough($0.sharing, link.id) } ?? 0)
-        return link.createdAt > 0 ? "\(joined) · Made \(Format.formatAgo(link.createdAt, now))" : joined
+        ShareLogic.linkDetail(link, joined: board.map { ShareLogic.joinedThrough($0.sharing, link.id) } ?? 0, now: now)
     }
 
     /// The web address to hand out.

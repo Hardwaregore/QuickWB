@@ -161,14 +161,15 @@ export function sharingOf(ctx: Ctx, auth: UserPrincipal, boardId: string): Board
   const links: BoardLink[] = [];
   if (!access.key.legacy) {
     const rows = ctx.db
-      .prepare('SELECT id, role, created_at, token_sealed FROM board_links WHERE board_id = ? ORDER BY created_at, rowid')
-      .all(boardId) as unknown as { id: string; role: string; created_at: number; token_sealed: Uint8Array }[];
+      .prepare('SELECT id, role, created_at, token_sealed, opened_at FROM board_links WHERE board_id = ? ORDER BY created_at, rowid')
+      .all(boardId) as unknown as { id: string; role: string; created_at: number; token_sealed: Uint8Array; opened_at: number | null }[];
     for (const row of rows) {
       links.push({
         id: row.id,
         role: row.role === 'editor' ? 'editor' : 'viewer',
         token: linkToken(access, row.id, row.token_sealed),
         createdAt: row.created_at,
+        openedAt: row.opened_at,
       });
     }
   }
@@ -309,7 +310,7 @@ export async function newLink(ctx: Ctx, auth: UserPrincipal, boardId: string, ro
     allowed(access);
     if (access.key.legacy) throw new HttpError(409, 'conflict', 'The board is being prepared for sharing. Try again.');
     const made = createLink(ctx, access, role);
-    return { id: made.id, role, token: made.token, createdAt: made.createdAt };
+    return { id: made.id, role, token: made.token, createdAt: made.createdAt, openedAt: 0 };
   });
   ctx.live.revalidate({ boardId });
   return link;
@@ -365,6 +366,15 @@ async function setAccess(ctx: Ctx, r: RouteRequest, boardId: string, userId: str
 
 // ---- share links
 
+/** A link's opened_at is written at most this often. */
+const OPENED_EVERY_MS = 60_000;
+
+/** Someone opens the board through the link: BoardLink.openedAt. Only when, never who. */
+function linkOpened(ctx: Ctx, linkId: string): void {
+  const now = ctx.now();
+  ctx.db.prepare('UPDATE board_links SET opened_at = ? WHERE id = ? AND (opened_at IS NULL OR opened_at <= ?)').run(now, linkId, now - OPENED_EVERY_MS);
+}
+
 function shareInfo(ctx: Ctx, r: RouteRequest): void {
   const link = findLink(ctx, r);
   const access = link ? openBoard(ctx, link, link.boardId) : null;
@@ -375,6 +385,7 @@ function shareInfo(ctx: Ctx, r: RouteRequest): void {
     role: link.role,
     owner: owner(ctx, access),
   };
+  linkOpened(ctx, link.linkId);
   sendJson(r.res, 200, info);
 }
 
@@ -398,6 +409,7 @@ function join(ctx: Ctx, r: RouteRequest): void {
     }
     const now = openBoard(ctx, auth, boardId);
     if (!now) throw notFound();
+    linkOpened(ctx, link.linkId);
     return toMeta(ctx, now);
   });
   ctx.live.revalidate({ boardId });

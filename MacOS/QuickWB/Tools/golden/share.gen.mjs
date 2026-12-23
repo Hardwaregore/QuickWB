@@ -13,7 +13,7 @@ const people = [
   user('u-zoe', 'zoe.k', 'Zoë Müller'), user('u-sam1', 'zed', 'Sam'), user('u-sam2', 'amy', 'sam'), user('u-sp', 'plain', '   '), user('u-ang', 'angstrom', 'Ångström'),
 ];
 const member = (u, role = 'editor', viaLink = null) => ({ user: u, role, addedAt: 1, viaLink });
-const link = (id, role, createdAt) => ({ id, role, token: `tok${id}`, createdAt });
+const link = (id, role, createdAt, openedAt = null) => ({ id, role, token: `tok${id}`, createdAt, openedAt });
 const [ada, bob, cy, dee, zoe, zed, amy, plain, ang] = people;
 const sharing = (patch = {}) => ({ you: 'owner', owner: ada, members: [], links: [], overrides: [], outsideSharing: true, ...patch });
 const roles = ['owner', 'editor', 'viewer'];
@@ -21,11 +21,18 @@ const orgA = { id: 'o-a', name: 'Physics lab' };
 const orgB = { id: 'o-b', name: 'Æon club' };
 const policy = (defaultAccess, outsideSharing = true, membersCreateBoards = true) => ({ defaultAccess, outsideSharing, membersCreateBoards, ai: {} });
 
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 11, 22, 12);
 const words = {
   roles: roles.map((r) => [r, S.roleLabel(r), S.youCanText(r)]),
   options: S.ROLE_OPTIONS,
   links: ['editor', 'viewer'].map((r) => [r, S.linkTitle(r), L.guestLabel(r)]),
-  counts: [0, 1, 2, 20].map((n) => [n, S.people(n), S.joinedText(n)]),
+  counts: [0, 1, 2, 20].map((n) => [n, S.people(n)]),
+  // Times under 30 days ago only: from then on the text is a date of the place and its time zone.
+  linkDetails: [0, 1, 3].flatMap((joined) =>
+    [null, 0, NOW, NOW - DAY, NOW - 9 * DAY].flatMap((openedAt) => [0, NOW - 10 * DAY].map((at) => [joined, openedAt, at, S.linkDetail(link('l', 'viewer', at, openedAt), joined, NOW)])),
+  ),
+  now: NOW,
   names: people.map((p) => [p, S.nameOf(p), S.storageOwner(p, 'u-ada'), S.linksNote(p, 'u-ada')]),
   access: S.ACCESS_ORDER.flatMap((a) => ['none', 'view', 'edit'].map((f) => [a, f, S.accessLabel(a, f)])),
   via: ['owner', 'member', 'org', 'link'].flatMap((v) => [null, orgA].map((o) => [v, o, S.viaText(v, o), S.canLeave(v)])),

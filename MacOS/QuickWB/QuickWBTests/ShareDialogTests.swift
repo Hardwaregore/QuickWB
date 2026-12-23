@@ -32,7 +32,7 @@ import XCTest
     // MARK: opening
 
     func testAManagerSeesWhoHasAccess() async throws {
-        board(F.sharing(ada, members: [F.member(cy), F.member(bob, "viewer", link: "l1")], links: [F.link("l1", "viewer"), F.link("l2", "editor")]))
+        board(F.sharing(ada, members: [F.member(cy), F.member(bob, "viewer", link: "l1")], links: [F.link("l1", "viewer"), F.link("l2", "editor", opened: Format.nowMs)]))
         let m = model()
         await m.load()
         XCTAssertEqual(m.title, "Share “Physics notes”")
@@ -42,6 +42,7 @@ import XCTest
         XCTAssertEqual(m.links.map(\.id), ["l2", "l1"])
         XCTAssertEqual(m.linksHeading, "Links · 2")
         XCTAssertEqual(m.linkDetail(m.links[1]), "1 person joined through it")
+        XCTAssertEqual(m.linkDetail(m.links[0]), "Last opened today")
         XCTAssertEqual(m.linkUrl(m.links[0]), "https://quickwb.example/#s/token-of-l2")
         XCTAssertEqual(m.linksNote, "Anyone with an edit link can change the board without an account. Files they add count against your storage.")
         try await shareUntil("the organizations") { m.orgs.value != nil }
@@ -264,12 +265,12 @@ import XCTest
         let m = model()
         await m.load()
         let now = Format.nowMs
-        server.on("POST boards/b1/links", F.link("l2", "viewer", now))
+        server.on("POST boards/b1/links", F.link("l2", "viewer", now, opened: 0))
         await m.createLink()
         XCTAssertEqual(server.body("POST boards/b1/links"), ["role": "viewer"])
         XCTAssertEqual(m.links.map(\.id), ["l1", "l2"])
         XCTAssertEqual(m.newLink, "l2")
-        XCTAssertEqual(m.linkDetail(m.links[1]), "No one has joined through it yet · Made today")
+        XCTAssertEqual(m.linkDetail(m.links[1]), "Not opened yet · Made today")
         XCTAssertEqual(m.status.text, "Link created. Copy it to share it.")
 
         server.on("DELETE boards/b1/links/l1?members=keep", [:])

@@ -696,7 +696,7 @@ export function createLink(ctx: Ctx, access: BoardAccess, role: ShareRole): NewL
   const token = raw.toString('base64url');
   ctx.db
     .prepare(
-      'INSERT INTO board_links (id, board_id, token_hash, role, created_at, wrapped_key, token_sealed) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO board_links (id, board_id, token_hash, role, created_at, wrapped_key, token_sealed, opened_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
     )
     .run(
       id,

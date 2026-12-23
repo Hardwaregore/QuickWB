@@ -10,12 +10,14 @@
  * registered themselves (their names and redirect addresses are a stranger's
  * own claims, in the clear), which user connected which client with what
  * scope, and the hashes of authorization codes and tokens, each with the
- * user's data key wrapped under a key derived from that secret. Large blobs are the last columns of their table, so listing, session
+ * user's data key wrapped under a key derived from that secret. Schema v4 adds
+ * board_links.opened_at: when a link was last opened, never by whom. Large blobs are the last columns of their table, so listing, session
  * and quota queries do not read through them (SQLite walks a row's overflow
  * pages to reach a later column).
  *
  * The current schema is made directly on a fresh database. A v2 database gets
- * the OAuth tables at open (v3 changes nothing else). A v1 database is migrated
+ * the OAuth tables at open (v3 changes nothing else), a v2 or v3 one the column
+ * of v4. A v1 database is migrated
  * at open in one transaction: the three tables that gain columns are rebuilt
  * (ADD COLUMN could only append them after the large blobs), the new tables
  * are created, every board gets a live epoch, and the oldest account becomes
@@ -46,7 +48,7 @@ import { join } from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 
 export const DB_FILE = 'quickwb.sqlite';
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** `%` is replaced by the table's name (the v1 migration builds `<name>_v2` first). */
 const TABLES: readonly (readonly [string, string])[] = [
@@ -158,7 +160,8 @@ const TABLES: readonly (readonly [string, string])[] = [
   role TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   wrapped_key BLOB NOT NULL,
-  token_sealed BLOB NOT NULL
+  token_sealed BLOB NOT NULL,
+  opened_at INTEGER
 ) STRICT`,
   ],
   [
@@ -540,12 +543,16 @@ export class Database {
         this.db.exec(`UPDATE boards SET live_epoch = ${NEW_EPOCH}`);
         this.bootstrapOldest();
       } else {
-        // v2 -> v3: only new tables, so nothing that is stored is read or rewritten.
-        // A v2 database made before boards.live_acks existed: ADD COLUMN can only append it,
-        // after data, unlike TABLES, which reads the same.
-        const columns = this.db.prepare('PRAGMA table_info(boards)').all() as { name: string }[];
-        if (!columns.some((c) => c.name === 'live_acks')) this.db.exec('ALTER TABLE boards ADD COLUMN live_acks TEXT');
-        for (const name of V3_TABLES) this.db.exec(table(name));
+        if (found === 2) {
+          // v2 -> v3: only new tables, so nothing that is stored is read or rewritten.
+          // A v2 database made before boards.live_acks existed: ADD COLUMN can only append it,
+          // after data, unlike TABLES, which reads the same.
+          const columns = this.db.prepare('PRAGMA table_info(boards)').all() as { name: string }[];
+          if (!columns.some((c) => c.name === 'live_acks')) this.db.exec('ALTER TABLE boards ADD COLUMN live_acks TEXT');
+          for (const name of V3_TABLES) this.db.exec(table(name));
+        }
+        // v3 -> v4. NULL in the links that are there: whether they were opened was not recorded.
+        this.db.exec('ALTER TABLE board_links ADD COLUMN opened_at INTEGER');
       }
       this.db.exec(INDEXES);
       // Only where tables were rebuilt: new, empty tables point nowhere.

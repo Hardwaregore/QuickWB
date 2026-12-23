@@ -66,8 +66,9 @@ enum ShareFixture {
     static func member(_ u: PublicUser, _ role: String = "editor", link: String? = nil) -> JSONValue {
         ["user": json(u), "role": .string(role), "addedAt": 1, "viaLink": JSONValue(link)]
     }
-    static func link(_ id: String, _ role: String, _ at: Double = 0) -> JSONValue {
-        ["id": .string(id), "role": .string(role), "token": .string("token-of-\(id)"), "createdAt": .number(at)]
+    /// `opened` nil: a server that does not say.
+    static func link(_ id: String, _ role: String, _ at: Double = 0, opened: Double? = nil) -> JSONValue {
+        ["id": .string(id), "role": .string(role), "token": .string("token-of-\(id)"), "createdAt": .number(at), "openedAt": opened.map(JSONValue.number) ?? .null]
     }
     static func sharing(_ owner: PublicUser, you: String = "owner", members: [JSONValue] = [], links: [JSONValue] = [], overrides: [JSONValue] = [], outside: Bool = true) -> JSONValue {
         [

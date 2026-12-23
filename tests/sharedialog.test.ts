@@ -23,8 +23,8 @@ import {
   inviteTyped,
   isShared,
   isStale,
-  joinedText,
   joinedThrough,
+  linkDetail,
   linksNote,
   linkTitle,
   mayEditExceptions,
@@ -57,7 +57,7 @@ const bob = user('u-bob', 'bob');
 const cy = user('u-cy', 'cyr', 'Cyrus');
 const dee = user('u-dee', 'dee', 'deirdre');
 const member = (u: PublicUser, role: 'editor' | 'viewer' = 'editor', viaLink: string | null = null): BoardMember => ({ user: u, role, addedAt: 1, viaLink });
-const link = (id: string, role: 'editor' | 'viewer', createdAt = 1): BoardLink => ({ id, role, token: `tok${id}`, createdAt });
+const link = (id: string, role: 'editor' | 'viewer', createdAt = 1): BoardLink => ({ id, role, token: `tok${id}`, createdAt, openedAt: null });
 const sharing = (patch: Partial<BoardSharing> = {}): BoardSharing => ({
   you: 'owner',
   owner: ada,
@@ -78,10 +78,21 @@ describe('words', () => {
     expect(linkTitle('viewer')).toBe('Anyone with the link can view');
     expect(people(1)).toBe('1 person');
     expect(people(3)).toBe('3 people');
-    expect(joinedText(0)).toBe('No one has joined through it yet');
-    expect(joinedText(2)).toBe('2 people joined through it');
     expect(nameOf(ada)).toBe('Ada Lovelace');
     expect(nameOf(user('x', 'plain', '   '))).toBe('plain');
+  });
+
+  it('says of a link only what is known', () => {
+    const DAY = 86_400_000;
+    const now = new Date(2026, 11, 22, 12).getTime();
+    const made = now - 5 * DAY;
+    expect(linkDetail({ createdAt: now, openedAt: 0 }, 0, now)).toBe('Not opened yet · Made today');
+    expect(linkDetail({ createdAt: made, openedAt: now }, 0, now)).toBe('Last opened today · Made 5 days ago');
+    expect(linkDetail({ createdAt: made, openedAt: now - DAY }, 1, now)).toBe('1 person joined through it · Last opened yesterday · Made 5 days ago');
+    // Made before opening was recorded: not a word about it, least of all that nobody opened it.
+    expect(linkDetail({ createdAt: made, openedAt: null }, 0, now)).toBe('Made 5 days ago');
+    expect(linkDetail({ createdAt: made, openedAt: null }, 2, now)).toBe('2 people joined through it · Made 5 days ago');
+    expect(linkDetail({ createdAt: 0, openedAt: null }, 0, now)).toBe('');
   });
 
   it('says whose storage guest files use', () => {
