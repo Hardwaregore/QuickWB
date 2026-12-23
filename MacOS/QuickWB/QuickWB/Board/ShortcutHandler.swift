@@ -6,6 +6,8 @@ import AppKit
 ///  - Keys that belong to what has the focus stay there: all of them while text is typed (a field, the text on the
 ///    board, the equation field), arrows / Home / End / Page keys / Space / Return on a control reached with the
 ///    keyboard, on a slider Backspace and Delete too; on text that is only read (the thinking summary) Escape too. A dialog is a window of its own and keeps its keys.
+///  - A key that the tablet's driver sends for a side button of the pen (PenKeys) is the board's while the pen is over it,
+///    whatever has the focus; only text on the board keeps it.
 ///  - The menu bar goes first with Command: undo, copy, paste and every binding it shows (Edit menu -> Actions).
 ///  - Escape (with or without modifiers, so it also cancels an Alt-duplicate drag): cancel the gesture, else leave
 ///    export mode, else clear the selection, else back to the select tool. From a control with a group of tools open:
@@ -91,7 +93,9 @@ import AppKit
         switch event.type {
         case .keyDown:
             guard ours, !app.window.hasModal, !MenuKeys.isFullScreen(event) else { return false }
-            let focus = Self.focus(event.window, app.canvasView, inControl: app.chromeModel.focused)
+            let pens = PenKeys.isPens(event)
+            if pens { PenKeys.shared.saw(key) }
+            let focus = focusOf(event.window, pens: pens)
             if focus == .text || store.editingId != nil { return false }
             // What the menu bar has (and can do now) is done there.
             if key.meta {
@@ -109,6 +113,12 @@ import AppKit
         default:
             return false
         }
+    }
+
+    /// `pens`: the key is a side button of the pen.
+    func focusOf(_ window: NSWindow?, pens: Bool) -> Focus {
+        if pens, app.canvas?.input.inside == true { return .board }
+        return Self.focus(window, app.canvasView, inControl: app.chromeModel.focused)
     }
 
     private func holdKey(_ k: KeyLike) -> HoldKey { HoldKey(code: k.code, key: k.key, mod: k.meta, alt: k.alt, shift: k.shift) }

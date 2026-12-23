@@ -1,7 +1,15 @@
 import AppKit
 
 /// What a held pen button, or the other end of the pen, does instead of the tool.
-enum PenOverride: Equatable, Sendable { case erase, pan }
+enum PenOverride: Equatable, Sendable {
+    case erase
+    /// Pans at once, also in the air.
+    case pan
+    /// The hand tool: the tip pans, as while Space is held.
+    case hand
+
+    var pans: Bool { self != .erase }
+}
 
 /// A press, move or release as the canvas passes it on: positions in canvas points, oldest first.
 struct PointerInput: Sendable {
@@ -197,7 +205,8 @@ struct PointerInput: Sendable {
 
         let erases = e.override == .erase && !store.readOnly
         let g: Gesture?
-        if spaceDown || store.tool == .hand || e.override == .pan {
+        let pans = e.override?.pans == true
+        if spaceDown || store.tool == .hand || pans {
             g = PanGesture(ctx, s)
         } else if store.mode == .export {
             g = CropGesture(ctx, s)
@@ -210,7 +219,7 @@ struct PointerInput: Sendable {
         } else {
             g = DrawTools.creationGesture(ctx, s, store.tool, model: e.source == .pen ? penModel() : nil)
         }
-        if let g { begin(e.source, g, s, e.override == .pan || erases ? e.override : nil) }
+        if let g { begin(e.source, g, s, pans || erases ? e.override : nil) }
     }
 
     private func isDoublePress(_ s: PointerSample) -> Bool {
@@ -377,7 +386,7 @@ struct PointerInput: Sendable {
     }
 
     private var idleCursor: BoardCursor {
-        if spaceDown || penOverride == .pan { return .init(.grab) }
+        if spaceDown || penOverride?.pans == true { return .init(.grab) }
         if penOverride == .erase, !store.readOnly, store.mode != .export { return .init(.eraser) }
         return Self.cursor(for: store.tool)
     }
@@ -386,7 +395,7 @@ struct PointerInput: Sendable {
         let world = CameraMath.screenToWorld(store.camera, screen)
         var next = idleCursor
         var hoverId: String?
-        if spaceDown || store.tool == .hand || penOverride == .pan {
+        if spaceDown || store.tool == .hand || penOverride?.pans == true {
             next = .init(.grab)
         } else if store.mode == .export {
             next = CropGesture.cursorAt(store, screen, world)

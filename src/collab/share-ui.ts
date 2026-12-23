@@ -122,7 +122,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 
 /** The square picture at the start of a link row: a pencil for an edit link, an eye for a view link. */
 export function linkMark(kind: 'editor' | 'viewer'): HTMLElement {
-  const name: IconName = kind === 'editor' ? 'pen' : 'eye';
+  const name: IconName = kind === 'editor' ? 'pencil' : 'eye';
   return h('span', { class: 'share-mark', 'aria-hidden': 'true' }, icon(name, 18));
 }
 

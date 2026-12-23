@@ -7,7 +7,7 @@
 
 export type IconName =
   // tools
-  | 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser'
+  | 'select' | 'hand' | 'pen' | 'pencil' | 'highlighter' | 'eraser'
   | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'text' | 'note' | 'image'
   | 'lock' | 'unlock' | 'pin' | 'solve' | 'settings' | 'graph' | 'mouse' | 'handwriting'
   // accounts
@@ -41,7 +41,14 @@ const ICONS: Record<IconName, readonly Shape[]> = {
     p('M14 10.5V5.5a1.5 1.5 0 0 1 3 0v6'),
     p('M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1.2a6 6 0 0 1-4.6-2.2L4 15a1.6 1.6 0 0 1 2.4-2.1L8 14.5'),
   ],
-  pen: [p('M15.5 4.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L8.5 19.5 4 20.5l1-4.5z'), p('M13.5 6.5l4 4')],
+  // A nib. The pencil also stands for editing and renaming.
+  pen: [
+    p('M12 6l6 6 2.6-2.6-6-6z'),
+    p('M17.2 11.1l-1.3 6.5L3.4 20.6l3-12.5 6.5-1.3'),
+    p('M3.4 20.6l6.5-6.5'),
+    ['circle', { cx: 11.1, cy: 12.9, r: 1.7 }],
+  ],
+  pencil: [p('M15.5 4.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L8.5 19.5 4 20.5l1-4.5z'), p('M13.5 6.5l4 4')],
   highlighter: [p('M9 11.5l-5.5 5.5v3.5h8.5l3-3'), p('M20.5 12.5l-4.4 4.4a1.8 1.8 0 0 1-2.5 0l-5-5a1.8 1.8 0 0 1 0-2.5L13 5')],
   eraser: [
     p('M8 20.5l-4.3-4.3a1.5 1.5 0 0 1 0-2.1l9.6-9.6a1.5 1.5 0 0 1 2.1 0l4.6 4.6a1.5 1.5 0 0 1 0 2.1L11.2 20.5'),

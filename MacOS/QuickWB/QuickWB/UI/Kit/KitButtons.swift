@@ -189,7 +189,35 @@ extension Kit {
         }
 
         var body: some View {
-            Toggle(label, isOn: $checked).labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.accent).disabled(disabled)
+            Toggle(label, isOn: $checked).toggleStyle(Knob()).disabled(disabled)
+        }
+    }
+
+    /// The look of every switch: a track and its knob. The system's own switch shows a coloured track without a knob on
+    /// some Macs once it is tinted, and then on and off are hard to tell apart.
+    private struct Knob: ToggleStyle {
+        @Environment(\.controlSize) private var size
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.accessibilityReduceMotion) private var still
+
+        func makeBody(configuration: Configuration) -> some View {
+            let height: CGFloat = size == .mini ? 15 : 19
+            let on = configuration.isOn
+            SwiftUI.Button {
+                configuration.isOn.toggle()
+            } label: {
+                Capsule()
+                    .fill(on ? Theme.accent : Theme.fieldLine)
+                    .overlay(alignment: on ? .trailing : .leading) {
+                        Circle().fill(.white).shadow(color: .black.opacity(0.25), radius: 1, y: 0.5).padding(2)
+                    }
+                    .frame(width: (height * 1.75).rounded(), height: height)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .opacity(enabled ? 1 : 0.45)
+            .animation(still ? nil : .snappy(duration: 0.18), value: on)
+            .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
         }
     }
 

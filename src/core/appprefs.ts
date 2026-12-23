@@ -116,3 +116,14 @@ export function resetAppPrefsCache(): void {
   cached = null;
   unsaved.clear();
 }
+
+const PEN_PAN_KEY = 'quickwb.penpan';
+
+/** The stylus of this browser has a button that pans: Space came while it hovered over the board (tools/controller.ts). */
+export function penButtonPans(): boolean {
+  return readStored(PEN_PAN_KEY) === true;
+}
+
+export function notePenButtonPans(): void {
+  if (!penButtonPans()) writeStored(PEN_PAN_KEY, true);
+}

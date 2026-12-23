@@ -39,6 +39,7 @@ import Observation
     /// Which group of the toolbar shows its tools.
     var openGroup: ToolGroup?
     /// The tool each group shows and picks.
+    var lastPen = ToolId.pen
     var lastShape = ToolId.rect
     var lastLine = ToolId.arrow
 

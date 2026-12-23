@@ -5,7 +5,7 @@ import SwiftUI
 /// arrowheads) have no symbol that reads as a line, so they are drawn as on the web.
 enum Icon: String, CaseIterable, Sendable {
     // tools
-    case select, hand, pen, highlighter, eraser, rect, ellipse, diamond, line, arrow, text, note, image
+    case select, hand, pen, pencil, highlighter, eraser, rect, ellipse, diamond, line, arrow, text, note, image
     case lock, unlock, pin, solve, settings, graph, mouse, handwriting
     // accounts
     case user, boards, signout
@@ -27,7 +27,8 @@ enum Icon: String, CaseIterable, Sendable {
         switch self {
         case .select: return "cursorarrow"
         case .hand: return "hand.raised"
-        case .pen: return "pencil"
+        case .pen: return "pencil.tip"
+        case .pencil: return "pencil"
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
         case .rect: return "rectangle"

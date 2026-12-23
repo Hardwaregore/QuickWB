@@ -66,6 +66,7 @@ import XCTest
         ShellTestSupport.prepare()
         TextMetrics.setMeasurer(TestSupport.fixedMeasurer)
         PenSettings.shared.reset()
+        PenKeys.shared.forget()
         b = BoardToolBench([Build.rect("a", 100, 100, 200, 120), Build.rect("b", 600, 100, 200, 120)], canvas: true)
         e = BoardEvents(window: b.nsWindow!, canvas: b.canvas!)
     }
@@ -77,6 +78,7 @@ import XCTest
         b = nil
         TextMetrics.setMeasurer(nil)
         PenSettings.shared.reset()
+        PenKeys.shared.forget()
     }
 
     private func drag(_ points: [Point], pen: PenReading? = nil, buttons: Int = 0, flags: CGEventFlags = []) throws {
@@ -102,8 +104,8 @@ import XCTest
         XCTAssertEqual(s.elements.last?.h ?? 0, 40, accuracy: 0.01)
     }
 
-    func testAPenDrawsWithPressureAndFractions() throws {
-        s.setTool(.pen)
+    func testThePencilDrawsWithPressureAndFractions() throws {
+        s.setTool(.pencil)
         PenInput.shared.proximity(try e.proximity(true))
         let points = (0...40).map { Point(20 + 4 * Double($0) + 0.25, 300.5 + 0.4 * Double($0)) }
         try drag(points, pen: PenReading(pressure: 0.9, lean: 0.4, azimuth: 0))
@@ -112,6 +114,13 @@ import XCTest
         XCTAssertEqual(el.x, 20.25, accuracy: 0.01)
         XCTAssertEqual(el.y, 300.5, accuracy: 0.01)
         XCTAssertEqual(el.h, 16, accuracy: 0.05)
+        // The pen tool draws an even line, however hard the pen is pressed.
+        s.setTool(.pen)
+        try drag(points, pen: PenReading(pressure: 0.9, lean: 0.4, azimuth: 0))
+        let even = try XCTUnwrap(s.elements.last)
+        XCTAssertNil(even.widths)
+        XCTAssertEqual(even.x, 20.25, accuracy: 0.01)
+        XCTAssertEqual(even.y, 300.5, accuracy: 0.01)
     }
 
     /// (Trackpads report pressure with every click: it must not count.)
@@ -159,6 +168,167 @@ import XCTest
         try drag([Point(580, 160), Point(700, 160)], pen: writing)
         XCTAssertEqual(s.elements.count, 2)
         XCTAssertEqual(s.elements.last?.type, .path)
+    }
+
+    /// The Wacom One's pen has no eraser. With its upper button down before it comes near, the tablet says it has.
+    func testAButtonHeldBeforeThePenComesNear() throws {
+        s.setTool(.pen)
+        let air = PenReading(pressure: 0, lean: 0, azimuth: 0)
+        func use() throws -> CursorKind {
+            PenInput.shared.proximity(try e.proximity(true, eraser: true))
+            defer { PenInput.shared.proximity(try! e.proximity(false)) }
+            canvas.mouseMoved(with: try e.mouse(.mouseMoved, 80, 160, pen: air))
+            XCTAssertFalse(b.tools.isBusy(), "it pans with the tip only")
+            let kind = b.tools.cursor.kind
+            try drag([Point(80, 160), Point(200, 170)], pen: writing)
+            return kind
+        }
+        // The driver sent Space for a button before: that is what the button does.
+        PenKeys.shared.saw(KeyLike(key: " ", code: "Space"))
+        PenKeys.shared.saw(KeyLike(key: "e", code: "KeyE"))
+        XCTAssertEqual(try use(), .grab)
+        XCTAssertEqual(s.camera, Camera(x: -120, y: -10, z: 1))
+        XCTAssertEqual(s.elements.map(\.id), ["a", "b"])
+        s.setCamera(Camera(x: 0, y: 0, z: 1))
+        // What the settings say goes first.
+        PenSettings.shared.values.upperButton = .erase
+        XCTAssertEqual(try use(), .eraser)
+        XCTAssertEqual(s.elements.map(\.id), ["b"])
+        s.undo()
+        PenKeys.shared.forget()
+        PenSettings.shared.values.upperButton = .pan
+        XCTAssertEqual(try use(), .grab)
+        XCTAssertEqual(s.elements.count, 2)
+        s.setCamera(Camera(x: 0, y: 0, z: 1))
+        // A pen that really has an eraser.
+        PenSettings.shared.values.hasEraser = true
+        XCTAssertEqual(try use(), .eraser)
+        XCTAssertEqual(s.elements.map(\.id), ["b"])
+        XCTAssertEqual(s.tool, .pen)
+    }
+
+    func testTheKeysOfAPensButtons() throws {
+        let space = KeyLike(key: " ", code: "Space"), e = KeyLike(key: "e", code: "KeyE"), f = KeyLike(key: "F13", code: "F13")
+        let keys = PenKeys.shared
+        XCTAssertFalse(keys.pan)
+        for k in [space, e, e, space, e] { keys.saw(k) }
+        XCTAssertEqual(keys.recent, [space, e])
+        XCTAssertTrue(keys.pan)
+        XCTAssertTrue(PenKeys().pan, "kept")
+        // Two buttons: the third key took the place of the oldest.
+        keys.saw(f)
+        XCTAssertEqual(keys.recent, [e, f])
+        XCTAssertFalse(keys.pan)
+        keys.saw(KeyLike(key: "h", code: "KeyH"))
+        XCTAssertTrue(keys.pan, "the shortcut of the hand tool")
+        XCTAssertEqual(PenKeys.describe(space), "Space (Pan)")
+        XCTAssertEqual(PenKeys.describe(e), "E (Eraser)")
+        XCTAssertEqual(PenKeys.describe(f), "F13 (no shortcut)")
+        // Keys that a program sends, and those of a keyboard.
+        let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true))
+        cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        XCTAssertFalse(PenKeys.isPosted(try XCTUnwrap(NSEvent(cgEvent: cg))))
+        cg.setIntegerValueField(.eventSourceUnixProcessID, value: 4711)
+        let sent = try XCTUnwrap(NSEvent(cgEvent: cg))
+        XCTAssertTrue(PenKeys.isPosted(sent))
+        XCTAssertFalse(PenKeys.isPens(sent), "no pen is near")
+        PenInput.shared.proximity(try self.e.proximity(true))
+        XCTAssertTrue(PenKeys.isPens(sent))
+    }
+
+    /// A button of the bar has the keys: Space presses it, unless it comes from the pen over the board.
+    func testAPensKeyIsForTheBoard() throws {
+        let keys = ShortcutHandler(app: b.app, listens: false)
+        defer { keys.dispose() }
+        let button = NSButton(title: "Button", target: nil, action: nil)
+        canvas.superview?.addSubview(button)
+        defer { button.removeFromSuperview() }
+        let window = try XCTUnwrap(b.nsWindow)
+        // (Whether a button takes the keys is a setting of the Mac: a text field always does.)
+        let field = NSTextField(string: "")
+        canvas.superview?.addSubview(field)
+        defer { field.removeFromSuperview() }
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertEqual(keys.focusOf(window, pens: false), .text)
+        XCTAssertEqual(keys.focusOf(window, pens: true), .text, "the pen is elsewhere")
+        PenInput.shared.proximity(try e.proximity(true))
+        canvas.mouseMoved(with: try e.mouse(.mouseMoved, 80, 400, pen: PenReading(pressure: 0, lean: 0, azimuth: 0)))
+        XCTAssertEqual(keys.focusOf(window, pens: false), .text)
+        XCTAssertEqual(keys.focusOf(window, pens: true), .board)
+        window.makeFirstResponder(canvas)
+    }
+
+    /// SwiftUI sets the arrow after a click in the toolbar: the next move over the board puts the tool's cursor back.
+    func testTheCursorComesBack() throws {
+        s.setTool(.pen)
+        canvas.mouseMoved(with: try e.mouse(.mouseMoved, 400, 300))
+        XCTAssertEqual(NSCursor.current, NSCursor.crosshair)
+        NSCursor.arrow.set()
+        canvas.mouseMoved(with: try e.mouse(.mouseMoved, 401, 300))
+        XCTAssertEqual(NSCursor.current, NSCursor.crosshair)
+        s.setTool(.hand)
+        XCTAssertEqual(NSCursor.current, b.tools.cursor.nsCursor)
+        NSCursor.arrow.set()
+    }
+
+    /// A button pressed while the pen keeps still in the air: only its tablet data tells.
+    func testAButtonWithoutAMove() throws {
+        s.setTool(.pen)
+        PenSettings.shared.values.lowerButton = .erase
+        PenInput.shared.proximity(try e.proximity(true))
+        canvas.mouseMoved(with: try e.mouse(.mouseMoved, 400, 300, pen: PenReading(pressure: 0, lean: 0, azimuth: 0)))
+        XCTAssertEqual(b.tools.cursor.kind, .crosshair)
+        let cg = try XCTUnwrap(CGEvent(source: nil))
+        cg.type = .tabletPointer
+        cg.location = try XCTUnwrap(e.mouse(.mouseMoved, 400, 300).cgEvent).location
+        cg.setIntegerValueField(.tabletEventDeviceID, value: 7)
+        cg.setIntegerValueField(.tabletEventPointButtons, value: 2)
+        canvas.tabletPoint(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        XCTAssertEqual(b.tools.cursor.kind, .eraser)
+        cg.setIntegerValueField(.tabletEventPointButtons, value: 0)
+        canvas.tabletPoint(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        XCTAssertEqual(b.tools.cursor.kind, .crosshair)
+        XCTAssertFalse(b.tools.isBusy())
+    }
+
+    /// A mouse reports whole points, many times a second: the steps must not show.
+    func testAMouseDrawsSmoothly() throws {
+        s.setTool(.pen)
+        // A slanted line and an arc, as a mouse tells them.
+        let line = (0...600).map { Point((20 + 0.5 * Double($0)).rounded(), (300 + 0.17 * Double($0)).rounded()) }
+        let arc = (0...600).map { i in
+            let t = Double(i) / 600 * .pi
+            return Point((400 + 120 * cos(t)).rounded(), (300 + 120 * sin(t)).rounded())
+        }
+        /// How much the stroke turns in all, radians.
+        func turning(_ p: [Point]) -> Double {
+            var sum = 0.0
+            for i in 1..<max(2, p.count - 1) where p.count > 2 {
+                let a = atan2(p[i].y - p[i - 1].y, p[i].x - p[i - 1].x), b = atan2(p[i + 1].y - p[i].y, p[i + 1].x - p[i].x)
+                sum += abs(Geometry.normalizeAngle(b - a))
+            }
+            return sum
+        }
+        for (points, turns) in [(line, 0.0), (arc, Double.pi)] {
+            let distinct = points.enumerated().filter { $0.offset == 0 || points[$0.offset - 1] != $0.element }.map(\.element)
+            try drag(distinct)
+            let el = try XCTUnwrap(s.elements.last)
+            let xy = try XCTUnwrap(el.points)
+            let drawn = stride(from: 0, to: xy.count, by: 2).map { Point(el.x + xy[$0], el.y + xy[$0 + 1]) }
+            XCTAssertLessThan(turning(drawn), turns + 0.6)
+            XCTAssertGreaterThan(turning(Geometry.simplifyPoints(distinct, 0.4)), turns + 1.5, "the steps are there to begin with")
+            // It begins and ends where the mouse did, and strays from what it said by less than a point.
+            XCTAssertEqual(drawn.first, distinct.first)
+            XCTAssertEqual(drawn.last, distinct.last)
+            for p in distinct {
+                let off = (1..<drawn.count).map { Geometry.distanceToSegment(p, drawn[$0 - 1], drawn[$0]) }.min()!
+                XCTAssertLessThan(off, 1.3)
+            }
+        }
+        // Zoomed in, a point of the mouse is a small part of a board unit.
+        s.setCamera(Camera(x: 0, y: 0, z: 8))
+        try drag([Point(100, 400), Point(300, 401), Point(500, 400)])
+        XCTAssertEqual(try XCTUnwrap(s.elements.last).w, 50, accuracy: 0.01)
     }
 
     func testSideButtons() throws {
@@ -245,7 +415,7 @@ import XCTest
     }
 
     func testPressureChangesInPlace() throws {
-        s.setTool(.pen)
+        s.setTool(.pencil)
         PenInput.shared.proximity(try e.proximity(true))
         canvas.mouseDown(with: try e.mouse(.leftMouseDown, 400, 300, pen: PenReading(pressure: 0.1, lean: 0, azimuth: 0)))
         let light = try XCTUnwrap(s.overlay.draft?.widths?.first)
@@ -368,7 +538,7 @@ import XCTest
             Keymap.resetKeymap()
         }
         let key = KeyLike(key: "e", code: "KeyE", meta: false, ctrl: false, alt: false, shift: false, repeat: false)
-        s.setTool(.pen)
+        s.setTool(.pencil)
         PenInput.shared.proximity(try e.proximity(true))
         try drag([Point(20, 300), Point(90, 300)], pen: writing)
         XCTAssertTrue(keys.keyDown(key, focus: .board))
@@ -379,7 +549,7 @@ import XCTest
         canvas.mouseDragged(with: try e.mouse(.leftMouseDragged, 610, 160, pen: writing))
         canvas.mouseUp(with: try e.mouse(.leftMouseUp, 610, 160, pen: PenReading(pressure: 0)))
         XCTAssertEqual(s.elements.map(\.type), [.path])
-        XCTAssertEqual(s.tool, .pen)
+        XCTAssertEqual(s.tool, .pencil)
         try drag([Point(20, 400), Point(90, 400)], pen: writing)
         XCTAssertNotNil(try XCTUnwrap(s.elements.last).widths)
         XCTAssertEqual(s.elements.count, 2)
@@ -407,7 +577,7 @@ import XCTest
     func testEveryToolWithAPen() throws {
         PenInput.shared.proximity(try e.proximity(true))
         let laid = PenReading(pressure: 0.42, lean: 1, azimuth: 1.5)
-        func widths(_ values: (inout PenSettings.Values) -> Void = { _ in }, pen: PenReading, dash: Dash = .solid, tool: ToolId = .pen) throws -> [Double]? {
+        func widths(_ values: (inout PenSettings.Values) -> Void = { _ in }, pen: PenReading, dash: Dash = .solid, tool: ToolId = .pencil) throws -> [Double]? {
             PenSettings.shared.reset()
             values(&PenSettings.shared.values)
             s.setTool(tool)
@@ -437,7 +607,8 @@ import XCTest
         XCTAssertLessThan(try middle(widths({ $0.tilt = false }, pen: laid)), tilted - 0.5)
         XCTAssertGreaterThan(try middle(widths({ $0.pressure = false }, pen: laid)), 1.5)
         XCTAssertNil(try widths({ $0.pressure = false; $0.tilt = false }, pen: laid))
-        XCTAssertNil(try widths(pen: hard, dash: .dashed))
+        XCTAssertNotNil(try widths(pen: hard, dash: .dashed), "its line is always solid")
+        XCTAssertNil(try widths(pen: hard, tool: .pen))
         XCTAssertNil(try widths(pen: hard, tool: .highlighter))
         PenSettings.shared.reset()
         s.setPrefs(StylePatch(dash: .solid))

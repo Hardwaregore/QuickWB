@@ -11,14 +11,16 @@ Claude API, and a [coding agent](#connecting-a-coding-agent-mcp) can draw on
 your boards.
 
 There is also a [native Mac app](MacOS/QuickWB/README.md) for the same boards, accounts and server, with
-pressure and tilt for drawing tablets.
+settings for drawing tablets.
 
 ## Features
 
-- Pen, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
+- Pen, pencil, highlighter and eraser. The eraser removes drawn content (strokes, shapes, text, notes); it
   never removes uploaded images, PDF pages, file cards or graphs (select them and press Delete) and skips
   locked elements
-- Pen strokes made with pressure and tilt in the Mac app show their varying width here too, in exports as well
+- The pencil (in the list of the pen's button, or Shift+P) follows a stylus: pressing harder draws wider, and
+  the pen on its side draws broad strokes. The pen's line is even. The eraser end of a stylus erases with
+  every tool
 - Rectangles, ellipses, diamonds, lines and arrows (arrowheads, dashed / dotted strokes, curved lines)
 - Free text, shape labels and sticky notes
 - Select, move, resize, rotate, duplicate, copy / paste, z-order, undo / redo
@@ -55,9 +57,9 @@ pressure and tilt for drawing tablets.
   picture you highlighted. An equation such as `y = x^2 - 4` is graphed. One undo removes the whole
   answer. Also works on a selection (right-click, "Solve selection"). Needs an account and either your
   own Claude API key or an organization's shared key, see [Solve tool](#solve-tool)
-- Turn handwriting into LaTeX: select pen strokes, right-click, "Turn handwriting into LaTeX", and the
-  strokes become a typeset formula of the same size in the same place (see
-  [Handwriting to LaTeX](#handwriting-to-latex))
+- Turn handwriting into LaTeX: select pen strokes and press "Turn handwriting into LaTeX" in the style
+  panel (where Lock is for everything else) or in the context menu, and the strokes become a typeset
+  formula of the same size in the same place (see [Handwriting to LaTeX](#handwriting-to-latex))
 - Group elements (Ctrl/Cmd+G; Ctrl/Cmd+Shift+G ungroups) to select, move, copy and delete them as one
 - Insert graph with an equation text box selected plots what it says (`y = x^2`, `x^2 + y^2 = 9`, ...)
 - Light and dark theme
@@ -278,11 +280,14 @@ pen: have the tablet driver send a key (say `E`), turn on Hold for the eraser, a
 while the button is pressed and draws again on release. Let go in the middle of a stroke and the
 stroke is finished first.
 
+For a button that pans, send Space. Some tablets report an eraser when the button is already held as the
+pen comes near; once QuickWB has seen the pen send Space, it pans then too.
+
 The most used defaults:
 
 | Keys | Action |
 | --- | --- |
-| V H P M E | Select, pan, pen, highlighter, eraser |
+| V H P M E | Select, pan, pen, highlighter, eraser (Shift+P: pencil) |
 | R O D A L | Rectangle, ellipse, diamond, arrow, line |
 | T N I G | Text, sticky note, insert file, insert graph |
 | S | Solve: ask a question about the board (needs an account) |
@@ -636,13 +641,14 @@ of the typed elements that touch it. The rest of the board is not sent.
 
 ### Handwriting to LaTeX
 
-Select pen strokes (other selected elements are left alone), right-click (or long-press) and pick
-"Turn handwriting into LaTeX". A picture of only those strokes, dark on white, is sent to Claude with
-the key and model of your Solve settings, and the strokes are replaced by a typeset formula of the same
-height in the same place, in the colour most of the ink had. One undo brings the strokes back. If the
-model is unsure of its reading, the formula is placed anyway and a notice asks you to check it; if it
-reads nothing, nothing changes. If you change the selection while it works, the strokes are left as
-they are. It needs an account and a key, like Solve.
+Select pen strokes (other selected elements are left alone) and press "Turn handwriting into LaTeX" in
+the style panel, or pick it in the context menu. The panel's button takes the place of Lock (which stays
+on Mod+Shift+L and in the context menu) and is there only while the feature can be used. A picture of
+only those strokes, dark on white, is sent to Claude with the key and model of your Solve settings, and
+the strokes are replaced by a typeset formula of the same height in the same place, in the colour most of
+the ink had. One undo brings the strokes back. If the model is unsure of its reading, the formula is
+placed anyway and a notice asks you to check it; if it reads nothing, nothing changes. If you change the
+selection while it works, the strokes are left as they are. It needs an account and a key, like Solve.
 
 ## Connecting a coding agent (MCP)
 

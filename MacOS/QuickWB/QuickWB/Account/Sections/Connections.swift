@@ -409,7 +409,7 @@ private struct AbilitiesCard: View {
         Kit.Card(title: "What a connection allows", description: "A token or a connected app reaches your boards and the files on them, nothing else.") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 24, alignment: .topLeading)], alignment: .leading, spacing: 16) {
                 group("With read only", .eye, tools.filter { !$0.changes }.map(\.text))
-                group("With read and write", .pen, tools.filter { $0.changes && !$0.full }.map(\.text))
+                group("With read and write", .pencil, tools.filter { $0.changes && !$0.full }.map(\.text))
                 group("Only with full access", .key, tools.filter(\.full).map(\.text))
                 group("Never", .close, Self.never, never: true)
             }

@@ -190,7 +190,7 @@ struct BarItem: Identifiable {
             let reason = id == .solve ? app?.actions.solveUnavailable() : nil
             return command(.tool(id), ShortcutList.toolLabel(id).capitalized, enabled: !exporting && (editable || id == .select || id == .hand), help: reason, kind: .toggle(tool == id)) { $0.actions.setTool(id) }
         }
-        return [item(.select), item(.hand), line(1)] + [.pen, .highlighter, .eraser].map(item) + [line(2)]
+        return [item(.select), item(.hand), line(1)] + [.pen, .pencil, .highlighter, .eraser].map(item) + [line(2)]
             + [.rect, .ellipse, .diamond, .arrow, .line].map(item) + [line(3)] + [.text, .note, .solve].map(item)
             + [line(4), command(.toggleToolLock, "Keep Tool Active", enabled: editable, kind: .toggle(state?.toolLocked == true)) { $0.actions.toggleToolLock() }]
     }

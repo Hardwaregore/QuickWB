@@ -9,6 +9,7 @@ enum ShortcutList {
         case .select: "Select"
         case .hand: "Pan"
         case .pen: "Pen"
+        case .pencil: "Pencil"
         case .highlighter: "Highlighter"
         case .eraser: "Eraser"
         case .rect: "Rectangle"

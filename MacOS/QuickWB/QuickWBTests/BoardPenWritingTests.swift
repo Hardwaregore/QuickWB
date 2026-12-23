@@ -114,7 +114,7 @@ struct BoardPenWriter {
         b = BoardToolBench(canvas: true)
         e = BoardEvents(window: b.nsWindow!, canvas: b.canvas!)
         PenInput.shared.proximity(try e.proximity(true))
-        s.setTool(.pen)
+        s.setTool(.pencil)
     }
 
     override func tearDown() async throws {
@@ -145,7 +145,7 @@ struct BoardPenWriter {
         var kept = [stroke[0].screen]
         for p in stroke.dropFirst() where Geometry.distance(p.screen, kept.last!) >= PenStroke.minStep { kept.append(p.screen) }
         let world = kept.map { CameraMath.screenToWorld(s.camera, Point($0.x, $0.y + dy)) }
-        return Elements.createPath(Geometry.simplifyPoints(world, 0.4 / z), Elements.styleForTool(s.prefs, z, .pen), false)
+        return Elements.createPath(Geometry.simplifyPoints(world, 0.4 / z), Elements.styleForTool(s.prefs, z, .pencil), false)
     }
 
     private func keep(_ name: String, _ els: [WBElement], _ camera: Camera, _ size: Viewport) throws {
@@ -165,7 +165,7 @@ struct BoardPenWriter {
     func testHandwriting() throws {
         for (zoom, size, px) in [(1.0, 13.0, 2.0), (1, 20, 3), (3, 24, 4), (0.5, 13, 2)] {
             s.loadDocument(DocumentData(elements: [], camera: Camera(x: 300, y: -200, z: zoom)))
-            s.setTool(.pen)
+            s.setTool(.pencil)
             s.setPrefs(StylePatch(strokeWidth: px))
             var writer = BoardPenWriter()
             var plain: [WBElement] = []
@@ -204,7 +204,7 @@ struct BoardPenWriter {
     /// Flicks, dots, hatching with the pen's side: at zoom 1, next to even strokes.
     func testOtherStrokes() throws {
         s.loadDocument(DocumentData(elements: [], camera: Camera(x: 0, y: 0, z: 1)))
-        s.setTool(.pen)
+        s.setTool(.pencil)
         var plain: [WBElement] = []
         var start = 0.0
         func draw(_ way: [Point], px: Double, speed: Double = 450, lean: Double = 32, level: Double = 0.4, dy: Double = 190) throws -> [Double] {

@@ -283,11 +283,21 @@ export function segmentEllipseDistance(a: Point, b: Point, rx: number, ry: numbe
 /** Ramer-Douglas-Peucker simplification. `tolerance` is in the same units as the points. */
 export function simplifyPoints(points: readonly Point[], tolerance: number): Point[] {
   if (points.length <= 2 || !(tolerance > 0)) return points.slice();
-  const keep = new Uint8Array(points.length);
+  const keep = simplifyMask(points.length, tolerance, (i, first, last) => distanceToSegment(points[i], points[first], points[last]));
+  return points.filter((_, i) => keep[i] === 1);
+}
+
+/**
+ * The Douglas-Peucker loop: which of `count` items stay (1), given the error item i would have if everything between
+ * `first` and `last` were dropped.
+ */
+export function simplifyMask(count: number, tolerance: number, error: (i: number, first: number, last: number) => number): Uint8Array {
+  const keep = new Uint8Array(count);
+  if (count === 0) return keep;
   keep[0] = 1;
-  keep[points.length - 1] = 1;
+  keep[count - 1] = 1;
   // Iterative to avoid deep recursion on long strokes.
-  const stack: Array<[number, number]> = [[0, points.length - 1]];
+  const stack: Array<[number, number]> = [[0, count - 1]];
   while (stack.length > 0) {
     const item = stack.pop();
     if (!item) break;
@@ -295,7 +305,7 @@ export function simplifyPoints(points: readonly Point[], tolerance: number): Poi
     let maxD = -1;
     let idx = -1;
     for (let i = first + 1; i < last; i++) {
-      const d = distanceToSegment(points[i], points[first], points[last]);
+      const d = error(i, first, last);
       if (d > maxD) {
         maxD = d;
         idx = i;
@@ -306,7 +316,7 @@ export function simplifyPoints(points: readonly Point[], tolerance: number): Poi
       stack.push([first, idx], [idx, last]);
     }
   }
-  return points.filter((_, i) => keep[i] === 1);
+  return keep;
 }
 
 /** Normalize an angle to (-PI, PI]. */

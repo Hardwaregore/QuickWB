@@ -5,6 +5,7 @@ enum CommandId: String, Sendable, CaseIterable {
     case toolSelect = "tool.select"
     case toolHand = "tool.hand"
     case toolPen = "tool.pen"
+    case toolPencil = "tool.pencil"
     case toolHighlighter = "tool.highlighter"
     case toolEraser = "tool.eraser"
     case toolRect = "tool.rect"
@@ -62,6 +63,7 @@ enum Keymap {
             cmd(.toolSelect, .tools, "Select", "V"),
             cmd(.toolHand, .tools, "Pan", "H"),
             cmd(.toolPen, .tools, "Pen", "P"),
+            cmd(.toolPencil, .tools, "Pencil", "Shift+P"),
             cmd(.toolHighlighter, .tools, "Highlighter", "M"),
             cmd(.toolEraser, .tools, "Eraser", "E"),
             cmd(.toolRect, .tools, "Rectangle", "R"),

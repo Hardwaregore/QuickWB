@@ -42,6 +42,8 @@ struct StyleContent: Equatable, Sendable {
     /// "Group": more than one unlocked element that are not already one group.
     var offersGroup = false
     var offersUngroup = false
+    /// Pen strokes are selected and can be turned into LaTeX here: that button takes the place of Lock.
+    var turnsHandwriting = false
 
     func isMixed(_ property: Property) -> Bool { mixed.contains(property) }
 }
@@ -95,7 +97,7 @@ struct StyleContent: Equatable, Sendable {
     /// nil when the tool does not create styled elements.
     static func toolNeeds(_ tool: ToolId) -> StyleNeeds? {
         switch tool {
-        case .pen: return StyleNeeds(stroke: true, width: true)
+        case .pen, .pencil: return StyleNeeds(stroke: true, width: true)
         case .highlighter: return StyleNeeds(stroke: true, width: true, highlighterOnly: true)
         case .rect, .ellipse, .diamond: return StyleNeeds(stroke: true, fill: true, width: true, dash: true, radius: tool != .ellipse)
         case .line: return StyleNeeds(stroke: true, width: true, dash: true)
@@ -223,12 +225,30 @@ struct StyleContent: Equatable, Sendable {
     func refresh() {
         queued = false
         let store = app.store
-        let next = StylePanel.content(store)
+        var next = StylePanel.content(store)
+        if next?.needs.layers == true { next?.turnsHandwriting = turnsHandwriting() }
         if next != content { content = next }
         if store.editingId == nil, keyControl != nil { keyControl = nil }
         let text = store.editingId.flatMap(store.getElement).map { CameraMath.worldRectToScreen(store.camera, Elements.elementAABB($0)) }
         if text != editedText { editedText = text }
         ColorPicker.shared.follow(self)
+    }
+
+    /// Something that decides whether handwriting can be read (signed in, a key, the board's tools) is being followed.
+    @ObservationIgnored private var follows = false
+
+    private func turnsHandwriting() -> Bool {
+        guard app.store.selectedElements().contains(where: Handwriting.isPenStroke) else { return false }
+        if follows { return app.actions.handwritingUnavailable() == nil }
+        follows = true
+        return withObservationTracking {
+            app.actions.handwritingUnavailable() == nil
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                self?.follows = false
+                self?.schedule()
+            }
+        }
     }
 
     // MARK: sliders

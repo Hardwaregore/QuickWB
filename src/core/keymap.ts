@@ -64,6 +64,7 @@ export const COMMANDS: readonly Command[] = [
   cmd('tool.select', 'Tools', 'Select', 'V'),
   cmd('tool.hand', 'Tools', 'Pan', 'H'),
   cmd('tool.pen', 'Tools', 'Pen', 'P'),
+  cmd('tool.pencil', 'Tools', 'Pencil', 'Shift+P'),
   cmd('tool.highlighter', 'Tools', 'Highlighter', 'M'),
   cmd('tool.eraser', 'Tools', 'Eraser', 'E'),
   cmd('tool.rect', 'Tools', 'Rectangle', 'R'),

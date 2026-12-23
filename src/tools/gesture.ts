@@ -2,6 +2,15 @@
 import type { App } from '../app';
 import type { Store } from '../core/store';
 import type { Point, WBElement } from '../core/types';
+import type { PenReading } from './penstroke';
+
+/** One reported position of the pointer. */
+export interface PointerPoint extends Point {
+  /** Seconds. */
+  readonly time?: number;
+  /** Set for a stylus. */
+  readonly pen?: PenReading;
+}
 
 /** One pointer sample, already converted to canvas screen px and world units. */
 export interface PointerSample {
@@ -10,7 +19,7 @@ export interface PointerSample {
   readonly shift: boolean;
   readonly alt: boolean;
   /** Intermediate screen positions since the last event (getCoalescedEvents), oldest first, ending at `screen`. */
-  readonly coalesced: readonly Point[];
+  readonly coalesced: readonly PointerPoint[];
 }
 
 /** One interaction from pointerdown to pointerup. */

@@ -276,6 +276,8 @@ export type ToolId =
   | 'select'
   | 'hand'
   | 'pen'
+  /** A pen whose line follows the pressure and tilt of a stylus. */
+  | 'pencil'
   | 'highlighter'
   | 'eraser'
   | 'rect'

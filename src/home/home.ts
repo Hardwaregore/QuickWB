@@ -131,7 +131,7 @@ export const HOME_MENU_CLASS = 'qwb-home-menu';
 
 const ACTION_ENTRY: Record<CardAction, { readonly label: string; readonly icon: IconName; readonly danger?: boolean }> = {
   open: { label: 'Open', icon: 'open' },
-  rename: { label: 'Rename…', icon: 'pen' },
+  rename: { label: 'Rename…', icon: 'pencil' },
   share: { label: 'Share…', icon: 'people' },
   duplicate: { label: 'Duplicate', icon: 'duplicate' },
   leave: { label: 'Leave…', icon: 'signout' },
@@ -821,7 +821,7 @@ export function mountHome(root: HTMLElement, opts: HomeOptions): void {
         others === 0
           ? panel({
               kind: 'first',
-              icon: 'pen',
+              icon: 'pencil',
               title: 'No boards yet',
               text: `Start with a blank board, or bring in a ${FILE_EXTENSION} file you saved earlier.`,
               actions: [button('New board', () => newButton.click(), 'plus'), button('Import…', () => void pickImport(), 'open')],

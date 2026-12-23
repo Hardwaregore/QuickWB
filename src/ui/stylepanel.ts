@@ -24,7 +24,9 @@
  *   - Font size (FONT_SIZES as S / M / L / XL), font family, alignment -- text, notes, labelled shapes
  *   - Opacity slider
  *   - With a selection (not while editing text): layer order (front / forward /
- *     backward / back), duplicate, lock (actions.lockSelection), delete.
+ *     backward / back), duplicate, lock (actions.lockSelection), delete. With
+ *     pen strokes selected, "Turn handwriting into LaTeX" takes the place of
+ *     lock while it can run here (lock keeps its shortcut and the menu).
  * Colour swatches and segmented controls are radio groups with one tab stop
  * and arrow-key roving (rovingRadios).
  * Values shown come from currentStyle(store) (screen px units; highlight the
@@ -46,10 +48,12 @@ import { equationMode, onEquationModeChange, setEquationMode } from '../core/app
 import { currentStyle } from '../core/actions';
 import { FILL_COLORS, FONT_SIZES, HIGHLIGHTER_DEFAULT_COLOR, STROKE_COLORS, STROKE_WIDTHS } from '../core/constants';
 import { cornerRadiusValue, cornerShare, defaultCornerShare, MAX_CORNER_RADIUS, takesCornerRadius } from '../core/corners';
+import { HANDWRITING_LABEL, isPenStroke } from '../solve/handwriting';
+import { SOLVE_AVAILABILITY_EVENT } from '../solve/settings';
 import type { ArrowHead, Color, Dash, FontFamily, Style, TextAlign, ToolId, WBElement } from '../core/types';
 import { clear, h } from './dom';
 import { icon, type IconName } from './icons';
-import { iconButton, rovingRadios, setTip } from './widgets';
+import { iconButton, rovingRadios, setCommandTip, setTip } from './widgets';
 
 /** Which groups of controls apply. */
 interface Needs {
@@ -160,6 +164,7 @@ function addElementNeeds(n: Needs, el: WBElement): void {
 function addToolNeeds(n: Needs, tool: ToolId): boolean {
   switch (tool) {
     case 'pen':
+    case 'pencil':
       n.stroke = n.width = true;
       return true;
     case 'highlighter':
@@ -401,6 +406,7 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
       equationMode(),
       { ...shown, strokeWidth: presetIndex(STROKE_WIDTHS, shown.strokeWidth), fontSize: presetIndex(FONT_SIZES, shown.fontSize) },
       Math.round(radius * 100),
+      needs.layers ? offeredActions() : null,
     ]);
     if (key === lastKey) return;
     lastKey = key;
@@ -708,22 +714,29 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
     return section('Corner radius', h('div', { class: 'range-row' }, range, out));
   }
 
+  /** The buttons of "Layers & actions" that depend on the selection. */
+  function offeredActions(): { group: boolean; ungroup: boolean; handwriting: boolean } {
+    const sel = store.selectedElements();
+    return {
+      // Two or more elements that are not one group already.
+      group: sel.filter((el) => !el.locked).length > 1 && !(sel[0].group !== undefined && sel.every((el) => el.group === sel[0].group)),
+      ungroup: sel.some((el) => el.group !== undefined),
+      handwriting: sel.some(isPenStroke) && actions.handwritingUnavailable() === null,
+    };
+  }
+
   function layerSection(): HTMLElement {
     const mk = (ic: IconName, label: string, keys: string, fn: () => void, extra?: string): HTMLButtonElement => {
       const b = iconButton({ icon: ic, label, keys, tipPos: 'bottom', className: extra, onClick: fn });
       b.dataset.key = `layer-${ic}`;
       return b;
     };
-    /** Group (two or more elements) and Ungroup (some are grouped). */
-    const groupButtons = (): HTMLButtonElement[] => {
-      const sel = store.selectedElements();
-      const out: HTMLButtonElement[] = [];
-      if (sel.filter((el) => !el.locked).length > 1 && !(sel[0].group !== undefined && sel.every((el) => el.group === sel[0].group))) {
-        out.push(mk('group', 'Group', 'Mod+G', () => actions.groupSelection()));
-      }
-      if (sel.some((el) => el.group !== undefined)) out.push(mk('ungroup', 'Ungroup', 'Mod+Shift+G', () => actions.ungroupSelection()));
-      return out;
+    const handwritingButton = (): HTMLButtonElement => {
+      const b = mk('handwriting', HANDWRITING_LABEL, '', () => actions.handwritingToLatex());
+      setCommandTip(b, HANDWRITING_LABEL, 'handwritingToLatex', 'bottom');
+      return b;
     };
+    const offered = offeredActions();
     return section(
       'Layers & actions',
       h(
@@ -735,8 +748,11 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
         mk('front', 'Bring to front', 'Shift+]', () => actions.reorder('front')),
         h('span', { class: 'action-sep', 'aria-hidden': 'true' }),
         mk('duplicate', 'Duplicate', 'Mod+D', () => actions.duplicateSelection()),
-        ...groupButtons(),
-        mk('lock', 'Lock (right-click to unlock)', 'Mod+Shift+L', () => actions.lockSelection()),
+        ...(offered.group ? [mk('group', 'Group', 'Mod+G', () => actions.groupSelection())] : []),
+        ...(offered.ungroup ? [mk('ungroup', 'Ungroup', 'Mod+Shift+G', () => actions.ungroupSelection())] : []),
+        offered.handwriting
+          ? handwritingButton()
+          : mk('lock', 'Lock (right-click to unlock)', 'Mod+Shift+L', () => actions.lockSelection()),
         mk('trash', 'Delete', 'Delete', () => actions.deleteSelection(), 'danger'),
       ),
     );
@@ -765,6 +781,8 @@ export function mountStylePanel(app: App, root: HTMLElement): void {
   };
   render();
   onEquationModeChange(renderSoon);
+  // Whether handwriting can be turned into LaTeX here may have changed.
+  window.addEventListener(SOLVE_AVAILABILITY_EVENT, renderSoon);
   store.subscribe((changed) => {
     if (changed.has('selection') || changed.has('tool') || changed.has('prefs') || changed.has('mode') || changed.has('editing') || changed.has('access')) {
       renderSoon();

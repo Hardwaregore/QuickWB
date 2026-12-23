@@ -41,7 +41,7 @@ import type {
   ToolId,
   WBElement,
 } from './types';
-import { widestFactor } from './widths';
+import { storedWidths, widestFactor } from './widths';
 
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
@@ -107,6 +107,9 @@ export function styleForTool(prefs: Style, zoom: number, tool: ToolId): Style {
     case 'pen':
     case 'text':
       return { ...base, fill: 'transparent' };
+    case 'pencil':
+      // Only a solid line shows its widths (core/widths.ts).
+      return { ...base, fill: 'transparent', dash: 'solid' };
     case 'highlighter':
       return {
         ...base,
@@ -169,12 +172,14 @@ function packPoints(world: readonly Point[]): { box: Rect; points: number[] } {
 
 /**
  * Freehand path through WORLD points (>= 1 point; a single point renders as a dot).
- * Computes the bounding box and stores points relative to it. The stroke has
- * an even width (no `widths`).
+ * Computes the bounding box and stores points relative to it. `widths`: one
+ * factor per point (PathElement.widths); without them, or when they do not fit
+ * the points, the stroke has an even width.
  */
-export function createPath(worldPts: readonly Point[], style: Style, highlighter: boolean): PathElement {
+export function createPath(worldPts: readonly Point[], style: Style, highlighter: boolean, widths?: readonly number[]): PathElement {
   const { box, points } = packPoints(worldPts);
-  return { id: newId(), type: 'path', ...box, rotation: 0, style, points, highlighter };
+  const fits = widths !== undefined && widths.length === worldPts.length && widths.length * 2 === points.length;
+  return { id: newId(), type: 'path', ...box, rotation: 0, style, points, highlighter, ...(fits ? { widths: storedWidths(widths) } : {}) };
 }
 
 /** Line element through world points (2 = straight, 3 = curve through the middle one). */

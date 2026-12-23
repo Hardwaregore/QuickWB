@@ -610,7 +610,7 @@ import XCTest
     func testToolbar() async throws {
         let d = try await AppDriver.openBoard(.board(id: nil))
         let tools: [(ToolId, String, String?)] = [
-            (.hand, "Pan", nil), (.pen, "Pen", nil), (.highlighter, "Highlighter", nil), (.eraser, "Eraser", nil), (.ellipse, "Ellipse", "Shapes"), (.diamond, "Diamond", "Shapes"),
+            (.hand, "Pan", nil), (.pencil, "Pencil", "Pens"), (.pen, "Pen", "Pens"), (.highlighter, "Highlighter", nil), (.eraser, "Eraser", nil), (.ellipse, "Ellipse", "Shapes"), (.diamond, "Diamond", "Shapes"),
             (.rect, "Rectangle", "Shapes"), (.line, "Line", "Lines"), (.arrow, "Arrow", "Lines"), (.text, "Text", nil), (.note, "Sticky note", nil), (.select, "Select", nil),
         ]
         for (tool, label, group) in tools {
@@ -620,7 +620,7 @@ import XCTest
             await d.settle(150)
         }
         // Space pans after a press on a button, and nothing is pressed twice.
-        for label in ["Pen", "Zoom in"] {
+        for label in ["Highlighter", "Zoom in"] {
             try await d.press(label, role: "AXButton")
             let c = d.store.camera
             await d.key("Space", up: false)

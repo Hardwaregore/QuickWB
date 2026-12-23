@@ -342,7 +342,8 @@ test('app boots without console errors and shows the chrome', async ({ page }) =
 const TOOLS = [
   ['select', 'v', 'Select'],
   ['hand', 'h', 'Pan'],
-  ['pen', 'p', 'Pen'],
+  ['pen', 'p', 'Pen', 'Pens'],
+  ['pencil', 'Shift+P', 'Pencil', 'Pens'],
   ['highlighter', 'm', 'Highlighter'],
   ['eraser', 'e', 'Eraser'],
   ['rect', 'r', 'Rectangle', 'Shapes'],
@@ -1771,7 +1772,7 @@ test('mobile 390x844 with touch: toolbar, draw, pinch-zoom', async ({ page }) =>
   const bar = await page.locator('.toolbar').boundingBox();
   assert.ok(bar.x >= 0 && bar.x + bar.width <= MOBILE.width, 'toolbar fits horizontally');
   assert.ok(bar.y + bar.height <= MOBILE.height && bar.y > MOBILE.height / 2, 'toolbar at the bottom');
-  await page.locator('.toolbar button[aria-label="Pen"]').tap();
+  await page.locator('.toolbar button[aria-label^="Pens"]').tap();
   assert.equal(await tool(page), 'pen');
   const cdp = await page.context().newCDPSession(page);
   const touch = async (type, points) =>
@@ -2261,7 +2262,7 @@ test('empty-board hint appears and disappears', async ({ page }) => {
 });
 
 test('space-drag pans after clicking a toolbar or zoom button with the mouse', async ({ page }) => {
-  for (const sel of ['.toolbar button[aria-label="Pen"]', '.toolbar button[aria-label="Select"]', '.zoom-cluster button[aria-label="Zoom in"]']) {
+  for (const sel of ['.toolbar button[aria-label^="Pens"]', '.toolbar button[aria-label="Select"]', '.zoom-cluster button[aria-label="Zoom in"]']) {
     await page.locator(sel).click();
     const c = await cam(page);
     const n = await count(page);
@@ -2276,7 +2277,7 @@ test('space-drag pans after clicking a toolbar or zoom button with the mouse', a
   }
   // Space on a button focused from the keyboard still presses it.
   await useTool(page, 'v', 'select');
-  await page.locator('.toolbar button[aria-label="Pen"]').focus();
+  await page.locator('.toolbar button[aria-label^="Pens"]').focus();
   await key(page, 'Space');
   await page.waitForFunction(() => window.__quickwb.store.tool === 'pen');
 });
@@ -3490,7 +3491,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
     await touch('touchEnd', []);
   };
   // Write something with a finger.
-  await page.locator('.toolbar button[aria-label="Pen"]').tap();
+  await page.locator('.toolbar button[aria-label^="Pens"]').tap();
   await touch('touchStart', [[90, 200]]);
   for (let i = 1; i <= 12; i++) await touch('touchMove', [[90 + i * 15, 200 + Math.sin(i / 2) * 25]]);
   await touch('touchEnd', []);
@@ -4670,6 +4671,86 @@ test('handwriting to LaTeX: pen strokes are read by the (mocked) model and repla
   await key(page, 'ControlOrMeta+z');
   await waitCount(page, 3);
   assert.deepEqual(await els(page), strokes);
+});
+
+test('the style panel turns handwriting into LaTeX where Lock is otherwise; Lock is back when it cannot', async ({ page }) => {
+  const api = await mockClaude(page, { result: { latex: 'x^2 + 1', confident: true } });
+  const panel = page.locator('#style-panel');
+  const latex = panel.getByRole('button', { name: 'Turn handwriting into LaTeX' });
+  const lock = panel.getByRole('button', { name: 'Lock' });
+  const shows = async (one, other, what) => {
+    await one.waitFor();
+    assert.equal(await other.count(), 0, what);
+  };
+  await drawRect(page, 800, 300, 900, 360);
+  await useTool(page, 'p', 'pen');
+  await drag(page, 500, 400, 560, 340);
+  await useTool(page, 'v', 'select');
+  await drag(page, 460, 300, 700, 440);
+  assert.equal((await selection(page)).length, 1);
+  await shows(lock, latex, 'no key yet');
+  await giveKey(page);
+  await shows(latex, lock, 'writing is selected');
+  await key(page, 'ControlOrMeta+a');
+  assert.equal((await selection(page)).length, 2);
+  await shows(latex, lock, 'writing and a shape');
+  assert.equal(await panel.getByRole('button', { name: 'Group' }).count(), 1, 'two elements of one style can be grouped');
+  await page.mouse.click(800, 330);
+  await shows(lock, latex, 'a shape alone');
+  await drag(page, 460, 300, 700, 440);
+  await latex.click();
+  await toast(page, 'Turned into LaTeX.');
+  assert.equal(api.requests.length, 1);
+  await shows(lock, latex, 'a formula is no handwriting');
+});
+
+/** What a stylus sends to the board: points [x, y, pressure], tilt in degrees. */
+async function stylus(page, points, { button = 0, buttons = 1, tiltX = 0, tiltY = 0 } = {}) {
+  await page.evaluate(
+    ({ points, button, buttons, tiltX, tiltY }) => {
+      const board = document.querySelector('#board');
+      const send = (type, [x, y, pressure], more) =>
+        board.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 77, pointerType: 'pen', clientX: x, clientY: y, pressure, tiltX, tiltY, ...more }));
+      send('pointermove', [points[0][0], points[0][1], 0], { button: -1, buttons: 0 });
+      send('pointerdown', points[0], { button, buttons });
+      for (const p of points.slice(1)) send('pointermove', p, { button: -1, buttons });
+      send('pointerup', [...points[points.length - 1].slice(0, 2), 0], { button, buttons: 0 });
+    },
+    { points, button, buttons, tiltX, tiltY },
+  );
+}
+
+test('a stylus: the pencil follows its pressure, the pen does not; its eraser end erases, or pans when that is a held button', async ({ page }) => {
+  const stroke = (y, pressure) => Array.from({ length: 41 }, (_, i) => [300 + i * 10, y + 10 * Math.sin(i / 4), pressure]);
+  await page.locator('.toolbar button[aria-label^="Pens"]').click();
+  await page.locator('.flyout button[aria-label="Pencil"]').click();
+  assert.equal(await tool(page), 'pencil');
+  assert.equal(await page.locator('#board').evaluate((c) => c.style.cursor), 'crosshair');
+  await stylus(page, stroke(300, 0.1));
+  await stylus(page, stroke(400, 1));
+  await useTool(page, 'p', 'pen');
+  await stylus(page, stroke(500, 1));
+  await waitCount(page, 3);
+  const middles = await page.evaluate(() => window.__quickwb.store.elements.map((e) => (e.widths ? e.widths[e.widths.length >> 1] : null)));
+  assert.ok(middles[0] < 0.7 && middles[1] > 1.5, `the widths follow the pressure: ${middles}`);
+  assert.equal(middles[2], null, 'the pen draws an even line');
+
+  // Turned around: the eraser, whatever the tool.
+  const eraser = { button: 5, buttons: 32 };
+  await stylus(page, [[500, 440, 0.5], [500, 560, 0.5]], eraser);
+  await waitCount(page, 2);
+  assert.equal(await tool(page), 'pen');
+  // A pen whose button sent Space: held before it comes near, it looks like the eraser and pans.
+  await page.evaluate(() =>
+    document.querySelector('#board').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 77, pointerType: 'pen', clientX: 600, clientY: 600, button: -1, buttons: 0 })),
+  );
+  await key(page, 'Space');
+  const before = await cam(page);
+  await stylus(page, [[500, 340, 0.5], [500, 300, 0.5], [540, 300, 0.5]], eraser);
+  const after = await cam(page);
+  approx(before.x - after.x, 40, 0.01, 'panned sideways');
+  approx(after.y - before.y, 40, 0.01, 'panned up');
+  assert.equal(await count(page), 2, 'nothing erased or drawn');
 });
 
 async function main() {

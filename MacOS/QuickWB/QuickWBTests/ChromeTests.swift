@@ -100,6 +100,14 @@ import XCTest
         b.model.press(.shapes)
         XCTAssertEqual(b.store.tool, .diamond, "the shape used last")
         XCTAssertEqual(b.model.openGroup, .shapes)
+        b.model.press(.pens)
+        XCTAssertEqual(b.store.tool, .pen)
+        XCTAssertEqual(ToolGroup.pens.tools, [.pen, .pencil])
+        b.actions.setTool(.pencil)
+        b.model.follow(.pencil)
+        b.model.press(.lines)
+        b.model.press(.pens)
+        XCTAssertEqual(b.store.tool, .pencil, "the pen used last")
     }
 
     func testTooltipsFollowTheBindings() {

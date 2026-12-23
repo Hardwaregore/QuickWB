@@ -24,6 +24,16 @@ import type { PathElement, WBElement } from './types';
 export const MIN_WIDTH_FACTOR = 0.02;
 export const MAX_WIDTH_FACTOR = 4;
 
+/** One factor within the limits; anything that is no number counts as the even width. */
+export function clampWidth(v: number): number {
+  return Number.isFinite(v) ? Math.min(MAX_WIDTH_FACTOR, Math.max(MIN_WIDTH_FACTOR, v)) : 1;
+}
+
+/** Factors as a recorder stores them: clamped, three decimals. */
+export function storedWidths(widths: readonly number[]): number[] {
+  return widths.map((v) => Math.round(clampWidth(v) * 1000) / 1000);
+}
+
 /** A usable list for `count` points from untrusted input (each value clamped), else undefined. */
 export function sanitizeWidths(v: unknown, count: number): number[] | undefined {
   if (!Array.isArray(v) || v.length !== count) return undefined;
