@@ -331,7 +331,7 @@ async function sampleBoard(page) {
 // ==================================================================== tests
 
 test('app boots without console errors and shows the chrome', async ({ page }) => {
-  for (const sel of ['.toolbar', '.menu-btn', '.share-btn', '.zoom-cluster', '#board']) {
+  for (const sel of ['.toolbar', '.menu-btn', '.export-btn', '.zoom-cluster', '#board']) {
     await page.locator(sel).first().waitFor({ state: 'visible' });
   }
   const c = await cam(page);
@@ -3507,7 +3507,7 @@ test('solve on a phone: the tool is reachable, the chip and the dialog fit, the 
   const hint = await chip.boundingBox();
   assert.ok(inViewport(hint), `question chip inside the viewport: ${JSON.stringify(hint)}`);
   assert.ok(hint.y + hint.height <= bar.y, 'question chip above the toolbar');
-  for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.share-btn']) {
+  for (const sel of ['.style-toggle', '.zoom-cluster', '.menu-btn', '.export-btn']) {
     const other = page.locator(sel).first();
     if (await other.isVisible()) assert.ok(apart(hint, await other.boundingBox()), `question chip clear of ${sel}`);
   }
@@ -3938,8 +3938,8 @@ test('PDF: Export with a page selected downloads the original pages with the ann
   assert.deepEqual(await selection(page), [pages[0].id], 'the page is selected');
   // Share > Export: with a PDF page selected it downloads that PDF at once (no export bar).
   const out = await download(page, async () => {
-    await page.locator('.share-btn').click();
-    await page.locator('.share-menu .menu-item', { hasText: 'Export PNG / PDF' }).click();
+    await page.locator('.export-btn').click();
+    await page.locator('.export-menu .menu-item', { hasText: 'Export PNG / PDF' }).click();
   });
   assert.match(out.name, /\.pdf$/);
 

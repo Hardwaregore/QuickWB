@@ -164,7 +164,7 @@ export function mountSignedIn(app: App, root: HTMLElement, session: AccountSessi
 
   // The Share button and, on a live board, the people in it (top right). It takes the place of the
   // plain Share menu of ui/menu.ts: its dialog has the same Export button.
-  root.querySelector('.export-wrap > .share-btn')?.remove();
+  root.querySelector('.export-wrap > .export-btn')?.remove();
   const peersSlot = h('div', { class: 'qwb-live-peers' });
   const shareBtn = h(
     'button',

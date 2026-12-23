@@ -35,7 +35,7 @@ const PERSONAL = '';
 
 export function orgSection(model: ShareModel): HTMLElement {
   const part = section('org', 'Organization');
-  const where = h('p', { class: 'share-where' });
+  const where = h('p', { class: 'sharedlg-where' });
   const move = moveControls(model);
   const exceptions = exceptionsBlock(model);
   part.body.append(where, move.el, exceptions.el);
@@ -82,17 +82,17 @@ function whereText(org: OrgRef | null, ownerName: string | null): (Node | string
 
 /** The picker (when there is more than one place to go), the sentence on what changes, and the button. */
 function moveControls(model: ShareModel): { el: HTMLElement } {
-  const pickerHost = h('div', { class: 'share-move-picker' });
-  const sentence = quiet('', 'share-move-sentence');
-  sentence.id = `share-move-sentence-${model.boardId}`;
+  const pickerHost = h('div', { class: 'sharedlg-move-picker' });
+  const sentence = quiet('', 'sharedlg-move-sentence');
+  sentence.id = `sharedlg-move-sentence-${model.boardId}`;
   const go = button({ label: 'Move' });
-  go.classList.add('share-move');
+  go.classList.add('sharedlg-move');
   go.setAttribute('aria-describedby', sentence.id);
-  const problem = h('p', { class: 'share-problem', role: 'alert', hidden: true });
-  const loading = h('div', { class: 'share-move-loading', 'aria-hidden': 'true' }, skeleton({ lines: 1 }));
+  const problem = h('p', { class: 'sharedlg-problem', role: 'alert', hidden: true });
+  const loading = h('div', { class: 'sharedlg-move-loading', 'aria-hidden': 'true' }, skeleton({ lines: 1 }));
   const retry = button({ label: 'Try again', small: true });
-  const failed = h('p', { class: 'share-problem share-orgs-failed', role: 'alert' }, h('span', { text: 'Your organizations could not be loaded. ' }), retry);
-  const el = h('div', { class: 'share-move-block' }, loading, failed, pickerHost, sentence, h('div', { class: 'share-move-actions' }, go), problem);
+  const failed = h('p', { class: 'sharedlg-problem sharedlg-orgs-failed', role: 'alert' }, h('span', { text: 'Your organizations could not be loaded. ' }), retry);
+  const el = h('div', { class: 'sharedlg-move-block' }, loading, failed, pickerHost, sentence, h('div', { class: 'sharedlg-move-actions' }, go), problem);
 
   let picker: SelectControl<string> | null = null;
   let pickerKey = '';
@@ -161,16 +161,16 @@ function moveControls(model: ShareModel): { el: HTMLElement } {
     if (alternatives > 1 && key !== pickerKey) {
       pickerKey = key;
       const value = chosen ?? current?.id ?? targets[0]?.id ?? PERSONAL;
-      picker = select<string>({ options: listed, value, name: 'share-org-target', onChange: (v) => {
+      picker = select<string>({ options: listed, value, name: 'sharedlg-org-target', onChange: (v) => {
         chosen = v;
         problem.hidden = true;
         paint();
       } });
-      picker.el.classList.add('share-org-select');
+      picker.el.classList.add('sharedlg-org-select');
       // The sentence above says where the board is; the label is for screen readers.
       // On a board in an organization the sentence above says where it is: the label is for screen readers.
       const made = field(picker.el, current ? { label: 'Organization for this board', hideLabel: true } : { label: 'Move it to' });
-      if (current) made.el.querySelector('label')?.classList.add('share-sr');
+      if (current) made.el.querySelector('label')?.classList.add('sharedlg-sr');
       pickerHost.replaceChildren(made.el);
     } else if (alternatives <= 1) {
       pickerKey = '';
@@ -219,7 +219,7 @@ function moveControls(model: ShareModel): { el: HTMLElement } {
       model.say(meta.org ? `Moved to ${meta.org.name}.` : `Taken out of ${current?.name ?? 'the organization'}. It is a personal board again.`, 'ok');
       model.changed();
       go.focus({ preventScroll: true });
-      if (go.hidden) (el.closest('section')?.querySelector<HTMLElement>('.share-heading'))?.focus({ preventScroll: true });
+      if (go.hidden) (el.closest('section')?.querySelector<HTMLElement>('.sharedlg-heading'))?.focus({ preventScroll: true });
     } catch (err) {
       setBusy(go, false);
       problem.textContent = shareErrorText(err, 'move');
@@ -242,28 +242,28 @@ interface ExceptionRowEl {
 
 /** Per-member exceptions for the organization's members. */
 function exceptionsBlock(model: ShareModel): { el: HTMLElement; onRetry(fn: () => void): void } {
-  const title = h('h4', { class: 'share-subheading', text: 'Exceptions' });
-  const intro = quiet('', 'share-exceptions-note');
-  const query = textInput({ type: 'search', name: 'share-exception-filter', autocomplete: 'off', placeholder: 'Find a member', enterkeyhint: 'search' });
+  const title = h('h4', { class: 'sharedlg-subheading', text: 'Exceptions' });
+  const intro = quiet('', 'sharedlg-exceptions-note');
+  const query = textInput({ type: 'search', name: 'sharedlg-exception-filter', autocomplete: 'off', placeholder: 'Find a member', enterkeyhint: 'search' });
   const filter = field(query, { label: 'Find a member', hideLabel: true });
-  filter.el.classList.add('share-filter');
-  filter.el.querySelector('label')?.classList.add('share-sr');
-  const list = h('ul', { class: 'share-list share-exceptions-list', 'aria-label': 'Exceptions for organization members' });
-  const empty = quiet('', 'share-empty');
+  filter.el.classList.add('sharedlg-filter');
+  filter.el.querySelector('label')?.classList.add('sharedlg-sr');
+  const list = h('ul', { class: 'sharedlg-list sharedlg-exceptions-list', 'aria-label': 'Exceptions for organization members' });
+  const empty = quiet('', 'sharedlg-empty');
   const loading = h('div', { 'aria-hidden': 'true' }, skeleton({ rows: 2 }));
   const retry = button({ label: 'Try again', small: true });
-  const failed = h('p', { class: 'share-problem', role: 'alert' }, h('span', { class: 'share-failed-text' }), retry);
-  const el = h('div', { class: 'share-exceptions' }, title, intro, filter.el, loading, failed, list, empty);
+  const failed = h('p', { class: 'sharedlg-problem', role: 'alert' }, h('span', { class: 'sharedlg-failed-text' }), retry);
+  const el = h('div', { class: 'sharedlg-exceptions' }, title, intro, filter.el, loading, failed, list, empty);
   const rows = new Map<string, ExceptionRowEl>();
   let all: ExceptionRow[] = [];
 
   const rowOf = (userId: string): ExceptionRow | undefined => all.find((r) => r.user.id === userId);
 
   const makeRow = (userId: string): ExceptionRowEl => {
-    const access = select<MemberAccess>({ options: ACCESS_ORDER.map((a) => ({ value: a, label: accessLabel(a, 'edit') })), name: 'share-exception' });
-    access.el.classList.add('share-access-select');
-    const who = h('span', { class: 'share-who' });
-    const el = h('li', { class: 'share-row share-exception-row', dataset: { userId } }, h('div', { class: 'share-row-main' }, who), h('div', { class: 'share-row-end' }, access.el));
+    const access = select<MemberAccess>({ options: ACCESS_ORDER.map((a) => ({ value: a, label: accessLabel(a, 'edit') })), name: 'sharedlg-exception' });
+    access.el.classList.add('sharedlg-access-select');
+    const who = h('span', { class: 'sharedlg-who' });
+    const el = h('li', { class: 'sharedlg-row sharedlg-exception-row', dataset: { userId } }, h('div', { class: 'sharedlg-row-main' }, who), h('div', { class: 'sharedlg-row-end' }, access.el));
     const row: ExceptionRowEl = { el, access, who, key: '' };
     access.input.addEventListener('change', () => void change(userId, row));
     return row;
@@ -314,7 +314,7 @@ function exceptionsBlock(model: ShareModel): { el: HTMLElement; onRetry(fn: () =
     loading.hidden = s.orgDetail.kind !== 'loading' && s.orgDetail.kind !== 'idle';
     failed.hidden = s.orgDetail.kind !== 'failed';
     if (s.orgDetail.kind === 'failed') {
-      const text = failed.querySelector('.share-failed-text');
+      const text = failed.querySelector('.sharedlg-failed-text');
       if (text) text.textContent = `The members of ${orgName} could not be loaded. `;
     }
     if (s.orgDetail.kind !== 'ready') {

@@ -124,7 +124,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
   let shareHandle: MenuHandle | null = null;
   const shareBtn = h(
     'button',
-    { type: 'button', class: 'btn primary share-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    { type: 'button', class: 'btn primary export-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
     icon('export', 18),
     h('span', { class: 'btn-label', text: 'Share' }),
   );
@@ -146,7 +146,7 @@ export function mountMenu(app: App, root: HTMLElement): void {
       ignoreOutside: [shareBtn],
       focusFirst,
       returnFocus: shareBtn,
-      className: 'share-menu',
+      className: 'export-menu',
       onClose: () => {
         shareHandle = null;
         shareBtn.setAttribute('aria-expanded', 'false');
