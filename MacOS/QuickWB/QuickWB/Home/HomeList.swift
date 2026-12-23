@@ -65,7 +65,7 @@ struct HomeList: View {
     @ViewBuilder private var empty: some View {
         if model.others == 0 {
             HomePanel(
-                icon: .pen, title: "No boards yet",
+                icon: .pencil, title: "No boards yet",
                 text: "Start with a blank board, or bring in a \(HomeModel.boardFile) file you saved earlier."
             ) {
                 Kit.Button("New board", icon: .plus) { model.newBoard() }

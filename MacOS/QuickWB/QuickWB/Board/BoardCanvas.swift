@@ -106,6 +106,7 @@ import SwiftUI
 
     private func storeChanged(_ changed: Set<ChangeKind>) {
         if changed.contains(.camera) { cameraAt = Self.now() }
+        if changed.contains(.tool) { showCursorSoon() }
         if changed.contains(.viewport) || !changed.isSubset(of: Self.ignored) { setNeedsPass() }
     }
 

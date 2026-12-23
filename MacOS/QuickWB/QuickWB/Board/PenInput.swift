@@ -85,13 +85,28 @@ import AppKit
         return PenReading(pressure: min(1, max(0, pressure.isFinite ? pressure : 0)), lean: atan(hypot(x, y)), azimuth: x == 0 && y == 0 ? 0 : atan2(y, x))
     }
 
+    /// The tablet says that the other end of the pen is over it.
+    func isEraser(_ e: NSEvent) -> Bool { near[e.deviceID] == .eraser }
+
     /// The other end of the pen is an eraser; a side button does what the settings say.
     func override(_ e: NSEvent, _ settings: PenSettings.Values) -> PenOverride? {
-        if near[e.deviceID] == .eraser { return .erase }
+        if isEraser(e) { return eraser(settings) }
         let mask = e.buttonMask
         if mask.contains(.penLowerSide), let o = settings.lowerButton.override { return o }
         if mask.contains(.penUpperSide), let o = settings.upperButton.override { return o }
         return nil
+    }
+
+    /// Pens like the Wacom One's have no eraser. When their upper button is already down as they come near, the tablet
+    /// takes them for one, until they leave again: then it stands for what that button does. Letting go of the button does
+    /// not show, so it pans only with the tip down.
+    private func eraser(_ settings: PenSettings.Values) -> PenOverride {
+        if settings.hasEraser { return .erase }
+        switch settings.upperButton {
+        case .erase: return .erase
+        case .pan: return .hand
+        case .system: return PenKeys.shared.pan ? .hand : .erase
+        }
     }
 
     /// The tip is on the tablet. For the events of a click that is the click; else the pen says so itself.

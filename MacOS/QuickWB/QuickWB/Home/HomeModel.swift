@@ -695,7 +695,7 @@ extension BoardList.CardAction {
     var icon: Icon {
         switch self {
         case .open: .open
-        case .rename: .pen
+        case .rename: .pencil
         case .share: .people
         case .duplicate: .duplicate
         case .leave: .signout

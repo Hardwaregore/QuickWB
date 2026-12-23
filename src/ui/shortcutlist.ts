@@ -10,6 +10,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
   select: 'Select',
   hand: 'Pan',
   pen: 'Pen',
+  pencil: 'Pencil',
   highlighter: 'Highlighter',
   eraser: 'Eraser',
   rect: 'Rectangle',

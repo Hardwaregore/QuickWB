@@ -338,7 +338,7 @@ import XCTest
         defer { b.destroy() }
         let hand = BoardPenHand()
         let points = hand.draw(0.5, start: 2, { Point(100 + 300 * $0, 200 + 30 * sin(9 * $0)) }, pressure: BoardPenHand.press(0.7, 0.5))
-        b.store.setTool(.pen)
+        b.store.setTool(.pencil)
         b.pen(points)
         let drawn = try XCTUnwrap(b.store.elements.last)
         let widths = try XCTUnwrap(drawn.widths)
@@ -347,15 +347,14 @@ import XCTest
         XCTAssertGreaterThan(widths.max()!, 1.3)
         XCTAssertFalse(b.store.hasUncommitted)
 
-        // The highlighter, dashes and pressure off: even.
+        // The highlighter, the pen and pressure off: even.
         b.store.setTool(.highlighter)
         b.pen(points)
         XCTAssertNil(b.store.elements.last?.widths)
         b.store.setTool(.pen)
-        b.store.setPrefs(StylePatch(dash: .dashed))
         b.pen(points)
         XCTAssertNil(b.store.elements.last?.widths)
-        b.store.setPrefs(StylePatch(dash: .solid))
+        b.store.setTool(.pencil)
         b.tools.penModel = { PenModel(pressure: false, tilt: false) }
         b.pen(points)
         XCTAssertNil(b.store.elements.last?.widths)
@@ -373,7 +372,7 @@ import XCTest
     func testTheDraftIsTheStrokeToCome() throws {
         let b = BoardToolBench()
         defer { b.destroy() }
-        b.store.setTool(.pen)
+        b.store.setTool(.pencil)
         let points = BoardPenHand().draw(0.4, start: 2, { Point(100 + 200 * $0, 200) }, pressure: BoardPenHand.press(0.5, 0.4))
         b.tools.pointerDown(b.input([points[0]], .pen))
         for p in points.dropFirst() {

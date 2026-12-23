@@ -49,6 +49,12 @@ import XCTest
             BoardChromeView(app: empty.app).coordinateSpace(.named(ChromeLayout.space))
                 .task { try? await Task.sleep(for: .milliseconds(50)); empty.model.openGroup = .shapes }
         })
+        empty.store.setTool(.pencil)
+        empty.model.style.refresh()
+        try await ShellRenderTests.render("flyout-pens", width: 1000, height: 500, settle: .milliseconds(400), Follow(app: empty.app) {
+            BoardChromeView(app: empty.app).coordinateSpace(.named(ChromeLayout.space))
+                .task { try? await Task.sleep(for: .milliseconds(50)); empty.model.openGroup = .pens }
+        })
     }
 
     func testExport() async throws {
@@ -79,6 +85,12 @@ import XCTest
         b.model.style.keyControl = .dash
         try await ShellRenderTests.render("panel-keys", width: 276, Follow(app: b.app) { panel })
         b.store.setEditing(nil)
+        // Writing: its button is where Lock was.
+        b.store.addElements([try B.path("ink")])
+        b.actions.handwritingUnavailableReason = { nil }
+        b.store.setSelection(["ink"])
+        b.model.style.refresh()
+        try await ShellRenderTests.render("panel-ink", width: 276, Follow(app: b.app) { panel })
         b.store.setSelection([])
         b.store.setTool(.text)
         b.model.style.refresh()

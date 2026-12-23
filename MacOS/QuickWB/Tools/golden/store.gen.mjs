@@ -6,7 +6,7 @@ import { TYPES, interner, objectTable, tools } from './elementgen.mjs';
 
 const { Store } = await import('../../../../src/core/store.ts');
 
-const TOOLS = ['select', 'hand', 'pen', 'highlighter', 'eraser', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'note', 'solve'];
+const TOOLS = ['select', 'hand', 'pen', 'pencil', 'highlighter', 'eraser', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'note', 'solve'];
 const table = objectTable();
 const intern = interner();
 const styles = (({ style }) => Array.from({ length: 12 }, () => style('ellipse')))(tools(rng(1)));

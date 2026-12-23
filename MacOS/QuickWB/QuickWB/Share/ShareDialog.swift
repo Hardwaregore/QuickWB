@@ -283,7 +283,7 @@ private struct LinkRow: View {
                 .disabled(busy)
                 .padding(.trailing, -6)
         } leading: {
-            IconView(link.role == .editor ? .pen : .eye, size: 14)
+            IconView(link.role == .editor ? .pencil : .eye, size: 14)
                 .frame(width: 30, height: 30)
                 .background(Theme.surface2, in: .rect(cornerRadius: 8))
         }

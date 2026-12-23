@@ -32,6 +32,7 @@ enum Elements {
     /// Turn prefs (screen points) into the Style (world units) for an element created with `tool` at zoom `zoom`:
     ///  - strokeWidth and fontSize are divided by zoom.
     ///  - pen, text:   fill 'transparent'.
+    ///  - pencil:      fill 'transparent'; dash 'solid', as only solid strokes show pressure and tilt.
     ///  - highlighter: fill 'transparent'; 'ink' becomes the highlighter colour; strokeWidth = prefs.strokeWidth * 5 / zoom.
     ///  - line:        no arrowheads.
     ///  - arrow:       arrowEnd 'none' becomes 'arrow'.
@@ -46,6 +47,9 @@ enum Elements {
         switch tool {
         case .pen, .text:
             s.fill = "transparent"
+        case .pencil:
+            s.fill = "transparent"
+            s.dash = .solid
         case .highlighter:
             s.fill = "transparent"
             if prefs.stroke == "ink" { s.stroke = Constants.highlighterDefaultColor }

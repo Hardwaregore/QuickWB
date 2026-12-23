@@ -103,7 +103,7 @@ function abilitiesCard(): HTMLElement {
       ),
       group(
         'With read and write',
-        'pen',
+        'pencil',
         tools.filter((t) => t.changes && !t.full).map((t) => t.text),
       ),
       group(

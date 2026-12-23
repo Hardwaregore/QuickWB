@@ -2,18 +2,31 @@ import SwiftUI
 
 /// Tools that share one button of the toolbar.
 enum ToolGroup: String, CaseIterable, Sendable {
-    case shapes = "Shapes", lines = "Lines"
+    case pens = "Pens", shapes = "Shapes", lines = "Lines"
 
-    var tools: [ToolId] { self == .shapes ? [.rect, .ellipse, .diamond] : [.arrow, .line] }
+    var tools: [ToolId] {
+        switch self {
+        case .pens: [.pen, .pencil]
+        case .shapes: [.rect, .ellipse, .diamond]
+        case .lines: [.arrow, .line]
+        }
+    }
     var label: String { rawValue }
 }
 
 extension ChromeModel {
     /// The tool a group shows and picks: the last one used.
-    func last(_ group: ToolGroup) -> ToolId { group == .shapes ? lastShape : lastLine }
+    func last(_ group: ToolGroup) -> ToolId {
+        switch group {
+        case .pens: lastPen
+        case .shapes: lastShape
+        case .lines: lastLine
+        }
+    }
 
     /// Follows the tool in use, also when it was picked with a key or in the menu bar.
     func follow(_ tool: ToolId) {
+        if ToolGroup.pens.tools.contains(tool) { lastPen = tool }
         if ToolGroup.shapes.tools.contains(tool) { lastShape = tool }
         if ToolGroup.lines.tools.contains(tool) { lastLine = tool }
     }
@@ -26,7 +39,7 @@ extension ChromeModel {
     }
 }
 
-/// The tools, top centre (src/ui/toolbar.ts): select, pan | pen, highlighter, eraser | shapes, lines, text, note, image,
+/// The tools, top centre (src/ui/toolbar.ts): select, pan | pens, highlighter, eraser | shapes, lines, text, note, image,
 /// graph | solve | keep the tool active. Not shown while exporting; a view-only board has select and pan.
 struct ToolbarView: View {
     let app: BoardApp
@@ -44,7 +57,7 @@ struct ToolbarView: View {
     static func items(readOnly: Bool) -> [[Item]] {
         readOnly ? [[.tool(.select), .tool(.hand)]] : [
             [.tool(.select), .tool(.hand)],
-            [.tool(.pen), .tool(.highlighter), .tool(.eraser)],
+            [.group(.pens), .tool(.highlighter), .tool(.eraser)],
             [.group(.shapes), .group(.lines), .tool(.text), .tool(.note), .insertFiles, .insertGraph],
             [.tool(.solve)],
             [.keepActive],
@@ -158,7 +171,7 @@ private struct GroupBounds: PreferenceKey {
     static func reduce(value: inout [ToolGroup: Anchor<CGRect>], nextValue: () -> [ToolGroup: Anchor<CGRect>]) { value.merge(nextValue()) { $1 } }
 }
 
-/// "Shapes" and "Lines": shows the tool used last, with a corner that says there are more.
+/// "Pens", "Shapes" and "Lines": shows the tool used last, with a corner that says there are more.
 private struct GroupButton: View {
     let app: BoardApp
     let group: ToolGroup

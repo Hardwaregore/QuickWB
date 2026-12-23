@@ -143,7 +143,7 @@ private struct StyleSections: View {
                 let shown = StyleAction.shown(content)
                 ForEach(shown, id: \.self) { action in
                     if action == .duplicate { ChromeSeparator(height: 16, margin: 1) }
-                    ChromeButton(action.label, icon: action.icon, keys: action.keys, size: 13, side: min(28, 208 / CGFloat(shown.count)), danger: action == .delete) {
+                    ChromeButton(action.label, icon: action.icon, command: action.command, keys: action.keys, size: 13, side: min(28, 208 / CGFloat(shown.count)), danger: action == .delete) {
                         action.run(app.actions)
                     }
                     .keyRing(model, .action(action))

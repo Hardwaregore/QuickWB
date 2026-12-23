@@ -1,9 +1,12 @@
 import Foundation
 
-/// Pen and highlighter: points collect in overlay.draft; the release simplifies them, adds the stroke and commits. A tap
-/// leaves a dot. The tool stays active and nothing gets selected.
+/// Pen, pencil and highlighter: points collect in overlay.draft; the release simplifies them, adds the stroke and commits.
+/// A tap leaves a dot. The tool stays active and nothing gets selected. Only the pencil has a `model`: its strokes follow
+/// the pressure and tilt of a tablet's pen.
 @MainActor final class PenGesture: Gesture {
     private static let simplifyPx = 0.4
+    /// Off for the tests that compare each step with the web app, which takes a mouse's points as they are.
+    static var smoothsMouse = true
 
     private let store: Store
     private let z: Double
@@ -11,20 +14,26 @@ import Foundation
     private let highlighter: Bool
     private var points: [Point]
     private var last: Point
-    /// Records pressure and tilt: a pen, the pen tool, a solid line.
+    /// Records pressure and tilt: a tablet's pen with the pencil.
     private var stroke: PenStroke?
+    /// Takes the steps out of what a mouse reports.
+    private var mouse: MouseStroke?
 
-    init(_ ctx: ToolContext, _ p: PointerSample, highlighter: Bool, model: PenModel?) {
+    init(_ ctx: ToolContext, _ p: PointerSample, _ tool: ToolId, model: PenModel?) {
         store = ctx.store
-        self.highlighter = highlighter
+        highlighter = tool == .highlighter
         z = store.camera.z
-        style = Elements.styleForTool(store.prefs, z, highlighter ? .highlighter : .pen)
+        style = Elements.styleForTool(store.prefs, z, tool)
         points = [p.world]
         last = p.screen
-        if !highlighter, style.dash == .solid, let model, model.pressure || model.tilt, let first = p.coalesced.last, let pen = first.pen {
+        if style.dash == .solid, let model, model.pressure || model.tilt, let first = p.coalesced.last, let pen = first.pen {
             var s = PenStroke(model, strokePx: store.prefs.strokeWidth)
             s.add(p.screen, pen, first.time)
             stroke = s
+        } else if !p.isPen, Self.smoothsMouse {
+            var s = MouseStroke(zoom: z)
+            s.add(p.world, screen: p.screen)
+            mouse = s
         }
         show()
     }
@@ -49,10 +58,13 @@ import Foundation
             } else if Geometry.distance(at, last) < PenStroke.minStep {
                 continue
             }
-            points.append(CameraMath.screenToWorld(cam, at))
+            let world = CameraMath.screenToWorld(cam, at)
+            points.append(world)
+            mouse?.add(world, screen: at)
             last = at
             changed = true
         }
+        if changed, let mouse { points = mouse.points }
         return changed
     }
 
@@ -68,6 +80,10 @@ import Foundation
             let kept = stroke.stored(points, zoom: z, strokeWidth: style.strokeWidth)
             el = Elements.createPath(kept.points, style, highlighter, widths: kept.widths)
         } else {
+            if mouse != nil {
+                mouse?.finish()
+                points = mouse?.points ?? points
+            }
             el = Elements.createPath(Geometry.simplifyPoints(points, Self.simplifyPx / z), style, highlighter)
         }
         store.setOverlay { $0.draft = nil }
@@ -273,11 +289,11 @@ import Foundation
         }
     }
 
-    /// `model`: what pressure and tilt do; nil for a pointer without them.
+    /// `model`: what pressure and tilt do to the pencil; nil for a pointer without them.
     static func creationGesture(_ ctx: ToolContext, _ p: PointerSample, _ tool: ToolId, model: PenModel?) -> Gesture? {
         switch tool {
-        case .pen: PenGesture(ctx, p, highlighter: false, model: model)
-        case .highlighter: PenGesture(ctx, p, highlighter: true, model: nil)
+        case .pen, .highlighter: PenGesture(ctx, p, tool, model: nil)
+        case .pencil: PenGesture(ctx, p, tool, model: model)
         case .eraser: EraserGesture(ctx, p)
         case .rect: ShapeGesture(ctx, p, .rect, tool)
         case .ellipse: ShapeGesture(ctx, p, .ellipse, tool)

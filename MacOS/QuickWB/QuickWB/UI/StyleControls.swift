@@ -9,7 +9,7 @@ enum StyleControl: Hashable, Sendable {
 
 /// The buttons of "Layers & actions", in order.
 enum StyleAction: String, Hashable, Sendable, CaseIterable {
-    case back, backward, forward, front, duplicate, group, ungroup, lock, delete
+    case back, backward, forward, front, duplicate, group, ungroup, handwriting, lock, delete
 
     var icon: Icon {
         switch self {
@@ -20,6 +20,7 @@ enum StyleAction: String, Hashable, Sendable, CaseIterable {
         case .duplicate: .duplicate
         case .group: .group
         case .ungroup: .ungroup
+        case .handwriting: .handwriting
         case .lock: .lock
         case .delete: .trash
         }
@@ -34,13 +35,17 @@ enum StyleAction: String, Hashable, Sendable, CaseIterable {
         case .duplicate: "Duplicate"
         case .group: "Group"
         case .ungroup: "Ungroup"
+        case .handwriting: Handwriting.handwritingLabel
         case .lock: "Lock (right-click to unlock)"
         case .delete: "Delete"
         }
     }
 
+    /// Set for the one that has no default binding.
+    var command: CommandId? { self == .handwriting ? .handwritingToLatex : nil }
+
     /// The default binding; tooltips show what it is now.
-    var keys: String {
+    var keys: String? {
         switch self {
         case .back: "Shift+["
         case .backward: "["
@@ -49,13 +54,22 @@ enum StyleAction: String, Hashable, Sendable, CaseIterable {
         case .duplicate: "Mod+D"
         case .group: "Mod+G"
         case .ungroup: "Mod+Shift+G"
+        case .handwriting: nil
         case .lock: "Mod+Shift+L"
         case .delete: "Delete"
         }
     }
 
     static func shown(_ content: StyleContent) -> [StyleAction] {
-        allCases.filter { $0 == .group ? content.offersGroup : $0 == .ungroup ? content.offersUngroup : true }
+        allCases.filter {
+            switch $0 {
+            case .group: content.offersGroup
+            case .ungroup: content.offersUngroup
+            case .handwriting: content.turnsHandwriting
+            case .lock: !content.turnsHandwriting
+            default: true
+            }
+        }
     }
 
     @MainActor func run(_ actions: Actions) {
@@ -67,6 +81,7 @@ enum StyleAction: String, Hashable, Sendable, CaseIterable {
         case .duplicate: actions.duplicateSelection()
         case .group: actions.groupSelection()
         case .ungroup: actions.ungroupSelection()
+        case .handwriting: actions.handwritingToLatex()
         case .lock: actions.lockSelection()
         case .delete: actions.deleteSelection()
         }

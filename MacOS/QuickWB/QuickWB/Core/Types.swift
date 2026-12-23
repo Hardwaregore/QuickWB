@@ -371,7 +371,10 @@ final class ElementList: RandomAccessCollection, @unchecked Sendable {
 }
 
 enum ToolId: String, Sendable, CaseIterable {
-    case select, hand, pen, highlighter, eraser, rect, ellipse, diamond, line, arrow, text, note
+    case select, hand, pen
+    /// A pen whose strokes follow the pressure and tilt of a drawing tablet's pen.
+    case pencil
+    case highlighter, eraser, rect, ellipse, diamond, line, arrow, text, note
     /// Drag a highlight over a question on the board to have it solved.
     case solve
 }

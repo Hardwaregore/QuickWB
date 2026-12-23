@@ -219,6 +219,8 @@ import XCTest
     }
 
     private func play(_ keep: (Int) -> Bool) throws {
+        PenGesture.smoothsMouse = false
+        defer { PenGesture.smoothsMouse = true }
         let fixture = try Fixtures.json("gestures")
         let styles = try XCTUnwrap(fixture["styles"]?.arrayValue)
         func unpack(_ v: JSONValue) -> JSONValue {

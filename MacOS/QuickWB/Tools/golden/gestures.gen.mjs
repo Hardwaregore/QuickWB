@@ -167,7 +167,7 @@ const styles = [
   { stroke: 'ink', fill: 'transparent', strokeWidth: 2, dash: 'solid', opacity: 1, fontSize: 24, fontFamily: 'sans', textAlign: 'left', arrowStart: 'none', arrowEnd: 'none' },
   { stroke: '#e03131', fill: '#ffec99', strokeWidth: 4, dash: 'dashed', opacity: 0.5, fontSize: 16, fontFamily: 'mono', textAlign: 'center', arrowStart: 'none', arrowEnd: 'arrow' },
 ];
-const TOOLS = ['select', 'hand', 'pen', 'highlighter', 'eraser', 'text', 'note', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'solve'];
+const TOOLS = ['select', 'hand', 'pen', 'pencil', 'highlighter', 'eraser', 'text', 'note', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'solve'];
 
 const out = [];
 function record(name, start, camera, setup, script) {

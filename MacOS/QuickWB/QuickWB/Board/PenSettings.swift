@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// How this Mac's pen draws (Settings > Pen). Kept with the other settings of this Mac; not part of a board.
+/// How this Mac's pen draws with the pencil tool, and what its buttons do (Settings > Pen). Kept with the other settings of this Mac; not part of a board.
 @MainActor @Observable final class PenSettings {
     static let shared = PenSettings()
     static let key = "quickwb.pen"
@@ -43,6 +43,8 @@ import Observation
         var tiltStrength = 0.6
         var lowerButton = ButtonAction.system
         var upperButton = ButtonAction.system
+        /// The other end of the pen erases. Without it, an eraser that comes near is a held button (PenInput.override).
+        var hasEraser = false
 
         init() {}
 
@@ -53,22 +55,27 @@ import Observation
                 guard let n = json[key]?.doubleValue, n.isFinite else { return fallback }
                 return min(range.upperBound, max(range.lowerBound, n))
             }
-            pressure = json["pressure"]?.boolValue ?? pressure
+            // Before there was a pencil these two were about the pen tool, and off for whoever wanted its lines even. The pen's
+            // are now, so that says nothing about the pencil.
+            let forPencil = json["pencil"]?.boolValue == true
+            if forPencil { pressure = json["pressure"]?.boolValue ?? pressure }
             response = json["response"]?.stringValue.flatMap(Response.init) ?? response
             fine = number("fine", -1...1, fine)
             minFactor = number("min", PenModel.minRange, minFactor)
             maxFactor = number("max", PenModel.maxRange, maxFactor)
-            tilt = json["tilt"]?.boolValue ?? tilt
+            if forPencil { tilt = json["tilt"]?.boolValue ?? tilt }
             tiltStrength = number("tiltStrength", 0...1, tiltStrength)
             lowerButton = json["lowerButton"]?.stringValue.flatMap(ButtonAction.init) ?? lowerButton
             upperButton = json["upperButton"]?.stringValue.flatMap(ButtonAction.init) ?? upperButton
+            hasEraser = json["hasEraser"]?.boolValue ?? hasEraser
         }
 
         var json: JSONValue {
             [
-                "pressure": .bool(pressure), "response": .string(response.rawValue), "fine": .number(fine), "min": .number(minFactor),
+                "pencil": true, "pressure": .bool(pressure), "response": .string(response.rawValue), "fine": .number(fine), "min": .number(minFactor),
                 "max": .number(maxFactor), "tilt": .bool(tilt), "tiltStrength": .number(tiltStrength),
                 "lowerButton": .string(lowerButton.rawValue), "upperButton": .string(upperButton.rawValue),
+                "hasEraser": .bool(hasEraser),
             ]
         }
 

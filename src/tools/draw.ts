@@ -1,4 +1,4 @@
-/** Creation tools: pen / highlighter, eraser, shapes, lines, text. */
+/** Creation tools: pen / pencil / highlighter, eraser, shapes, lines, text. */
 import { screenToWorld } from '../core/camera';
 import { LINE_HEIGHT } from '../core/constants';
 import {
@@ -16,38 +16,70 @@ import { simplifyPoints } from '../core/geometry';
 import type { Store } from '../core/store';
 import type { Point, ShapeElement, Style, ToolId, WBElement } from '../core/types';
 import { CREATE_MIN_PX, HIT_PX, finishCreation, screenDist, tapGesture } from './gesture';
-import type { Gesture, PointerSample, ToolContext } from './gesture';
+import type { Gesture, PointerPoint, PointerSample, ToolContext } from './gesture';
 import { dragRect, snapToAngle } from './math';
+import { APPLE_PENCIL_MODEL, PEN_MIN_STEP_PX, PenStroke, TABLET_MODEL } from './penstroke';
 
-const PEN_MIN_STEP_PX = 0.75;
 const PEN_SIMPLIFY_PX = 0.4;
 const ERASER_PX = 8;
 const ERASER_TRAIL_MS = 180;
 const NOTE_DEFAULT_PX = 200;
 
-export function penGesture(ctx: ToolContext, p: PointerSample, highlighter: boolean): Gesture {
+/** iPads and iPhones, also when Safari there calls itself a Mac. */
+function onAppleTouch(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPad|iPhone/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+}
+
+/** Only the pencil's strokes follow pressure and tilt, and only those of a stylus: a mouse or finger draws an even line. */
+export function penGesture(ctx: ToolContext, p: PointerSample, tool: 'pen' | 'pencil' | 'highlighter'): Gesture {
   const { store } = ctx;
   const z = store.camera.z;
-  const style = styleForTool(store.prefs, z, highlighter ? 'highlighter' : 'pen');
+  const highlighter = tool === 'highlighter';
+  const style = styleForTool(store.prefs, z, tool);
   const points: Point[] = [p.world];
   let last = p.screen;
-  store.setOverlay({ draft: createPath(points, style, highlighter) });
+  let stroke: PenStroke | null = null;
+  const first = p.coalesced.at(-1);
+  if (tool === 'pencil' && first?.pen) {
+    stroke = new PenStroke(onAppleTouch() ? APPLE_PENCIL_MODEL : TABLET_MODEL, store.prefs.strokeWidth);
+    stroke.add(p.screen, first.pen, first.time ?? 0);
+  }
+  const show = (): void => store.setOverlay({ draft: createPath(points, style, highlighter, stroke?.varies ? stroke.drafted() : undefined) });
+  /** True when the picture changed. */
+  const take = (s: PointerSample): boolean => {
+    const cam = store.camera;
+    let changed = false;
+    for (const sp of s.coalesced.length > 0 ? s.coalesced : [s.screen as PointerPoint]) {
+      if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
+      if (stroke) {
+        if (!sp.pen) continue;
+        // (Pressure alone changes the picture too.)
+        changed = true;
+        if (!stroke.add(sp, sp.pen, sp.time ?? 0)) continue;
+      } else if (screenDist(sp, last) < PEN_MIN_STEP_PX) continue;
+      points.push(screenToWorld(cam, sp));
+      last = sp;
+      changed = true;
+    }
+    return changed;
+  };
+  show();
 
   return {
     move(s) {
-      const cam = store.camera;
-      let added = false;
-      for (const sp of s.coalesced.length > 0 ? s.coalesced : [s.screen]) {
-        if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y) || screenDist(sp, last) < PEN_MIN_STEP_PX) continue;
-        points.push(screenToWorld(cam, sp));
-        last = sp;
-        added = true;
-      }
-      if (added) store.setOverlay({ draft: createPath(points, style, highlighter) });
+      if (take(s)) show();
     },
-    up() {
+    up(s) {
+      // When and where the pen lifted shapes the end of its stroke.
+      if (stroke) take(s);
       store.setOverlay({ draft: null });
-      store.addElements([createPath(simplifyPoints(points, PEN_SIMPLIFY_PX / z), style, highlighter)]);
+      if (stroke?.varies) {
+        const kept = stroke.stored(points, z, style.strokeWidth);
+        store.addElements([createPath(kept.points, style, highlighter, kept.widths)]);
+      } else {
+        store.addElements([createPath(simplifyPoints(points, PEN_SIMPLIFY_PX / z), style, highlighter)]);
+      }
       store.commit();
     },
     cancel() {
@@ -220,9 +252,9 @@ export function textGesture(ctx: ToolContext): Gesture {
 export function creationGesture(ctx: ToolContext, p: PointerSample, tool: ToolId): Gesture | null {
   switch (tool) {
     case 'pen':
-      return penGesture(ctx, p, false);
+    case 'pencil':
     case 'highlighter':
-      return penGesture(ctx, p, true);
+      return penGesture(ctx, p, tool);
     case 'eraser':
       return eraserGesture(ctx, p);
     case 'rect':

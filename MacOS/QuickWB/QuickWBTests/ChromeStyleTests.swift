@@ -16,7 +16,7 @@ import XCTest
     func testSectionsPerTool() {
         let b = B()
         let want: [ToolId: String] = [
-            .select: "none", .hand: "none", .eraser: "none", .solve: "none", .pen: "stroke width", .highlighter: "stroke width highlighter",
+            .select: "none", .hand: "none", .eraser: "none", .solve: "none", .pen: "stroke width", .pencil: "stroke width", .highlighter: "stroke width highlighter",
             .rect: "stroke fill width dash radius", .diamond: "stroke fill width dash radius", .ellipse: "stroke fill width dash", .line: "stroke width dash",
             .arrow: "stroke width dash arrows", .text: "stroke font equation", .note: "fill radius font",
         ]
@@ -87,6 +87,35 @@ import XCTest
         XCTAssertFalse(c.offersGroup, "one group already")
         XCTAssertTrue(c.offersUngroup)
         XCTAssertEqual(StyleAction.shown(c).map(\.rawValue), ["back", "backward", "forward", "front", "duplicate", "ungroup", "lock", "delete"])
+    }
+
+    /// "Turn handwriting into LaTeX" is where Lock was, as long as it can be used.
+    func testHandwritingInPlaceOfLock() throws {
+        let b = B([try B.path("p"), try B.path("m", highlighter: true), B.shape("a", x: 300)])
+        let model = b.model.style
+        func last() throws -> [String] {
+            model.refresh()
+            return StyleAction.shown(try XCTUnwrap(model.content)).suffix(2).map(\.rawValue)
+        }
+        var reason: String?
+        b.actions.handwritingUnavailableReason = { reason }
+        b.store.setSelection(["p"])
+        XCTAssertEqual(try last(), ["handwriting", "delete"])
+        b.store.setSelection(["p", "a"])
+        XCTAssertEqual(try last(), ["handwriting", "delete"])
+        for other in [["m"], ["a"], ["m", "a"]] as [Set<String>] {
+            b.store.setSelection(other)
+            XCTAssertEqual(try last(), ["lock", "delete"], "\(other): no writing")
+        }
+        b.store.setSelection(["p"])
+        reason = "Off for this board."
+        XCTAssertEqual(try last(), ["lock", "delete"])
+        reason = nil
+        var started = 0
+        b.actions.startHandwriting = { started += 1 }
+        XCTAssertEqual(try last(), ["handwriting", "delete"])
+        StyleAction.handwriting.run(b.actions)
+        XCTAssertEqual(started, 1)
     }
 
     func testHighlighterYellow() throws {

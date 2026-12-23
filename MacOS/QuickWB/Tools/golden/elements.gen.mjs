@@ -137,7 +137,7 @@ calls.add('rotate', [[pack(line)], { x: 0, y: 0 }, NaN], [pack(line)]);
 calls.add('translate', [pack(line), NaN, 0], pack(line));
 
 // ----- creation
-const tools = ['select', 'hand', 'pen', 'highlighter', 'eraser', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'note', 'solve'];
+const tools = ['select', 'hand', 'pen', 'pencil', 'highlighter', 'eraser', 'rect', 'ellipse', 'diamond', 'line', 'arrow', 'text', 'note', 'solve'];
 const styleOf = (style) => pack({ id: '', style }).s;
 for (const tool of tools) {
   for (const over of [{}, { stroke: 'ink', arrowEnd: 'none', arrowStart: 'dot' }, { fill: '#a5d8ff', dash: 'dotted', cornerRadius: 0.9, arrowEnd: 'dot' }]) {

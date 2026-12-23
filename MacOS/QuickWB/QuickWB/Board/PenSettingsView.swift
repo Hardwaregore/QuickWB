@@ -26,7 +26,7 @@ struct PenSettingsView: View {
             Section {
                 Toggle(isOn: $settings.values.pressure) {
                     Text("Pressure changes the width")
-                    Text("Strokes of the pen tool with a solid line. The highlighter stays even.")
+                    Text("Strokes of the pencil tool. The pen and the highlighter stay even.")
                 }
                 Group {
                     Picker("Response", selection: $settings.values.response) {
@@ -45,7 +45,7 @@ struct PenSettingsView: View {
             Section {
                 Toggle(isOn: $settings.values.tilt) {
                     Text("Tilt draws broad strokes")
-                    Text("Lay the pen on its side to shade, as with a pencil.")
+                    Text("With the pencil tool: lay the pen on its side to shade.")
                 }
                 slider("Strength", $settings.values.tiltStrength, 0...1, value: "\(Int((settings.values.tiltStrength * 100).rounded())) %")
                     .disabled(!settings.values.tilt)
@@ -54,10 +54,14 @@ struct PenSettingsView: View {
             Section {
                 button("Lower side button", $settings.values.lowerButton)
                 button("Upper side button", $settings.values.upperButton)
+                Toggle(isOn: $settings.values.hasEraser) {
+                    Text("The pen has an eraser end")
+                    Text("Leave this off for a pen without one: when its upper button is held before the pen comes near, the tablet reports an eraser, and the button then does what it is set to.")
+                }
             } header: {
                 Text("Side buttons")
             } footer: {
-                Text("\u{201C}Tablet setting\u{201D} is what your tablet's own settings give the button, a right click for example. A tablet key can also be set to a shortcut that holds a tool, see Shortcuts.")
+                Text("\u{201C}Tablet setting\u{201D} is what your tablet's own settings give the button, a right click or a key for example. Hold a button over the area above to see what arrives here. A key does what it does in Shortcuts, where a tool can also be set to work only while its key is held; Space always pans.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 
@@ -117,6 +121,10 @@ struct PenSettingsView: View {
     private(set) var reading: PenReading?
     /// The side button that the tablet says is held.
     private(set) var button: SideButton?
+    /// The key that is held: what the driver makes of a side button.
+    private(set) var key: KeyLike?
+    /// The tablet takes the pen for an eraser.
+    private(set) var eraser = false
     private var drawing = false
 
     enum SideButton: String { case lower = "Lower", upper = "Upper" }
@@ -139,11 +147,22 @@ struct PenSettingsView: View {
         if button != now { button = now }
     }
 
+    func isEraser(_ now: Bool) { if eraser != now { eraser = now } }
+    func holds(_ key: KeyLike?) { if self.key != key { self.key = key } }
+
+    /// What arrives of a side button, in words.
+    var held: String? {
+        if let key { return PenKeys.describe(key) }
+        return button?.rawValue ?? (eraser ? "Eraser" : nil)
+    }
+
     func up() { drawing = false }
     func left() {
         if drawing { return }
         reading = nil
         button = nil
+        key = nil
+        eraser = false
     }
     /// The pen is no longer over its tablet at all.
     func gone() {
@@ -177,9 +196,9 @@ struct PenReadout: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Tilt \(r.map { "\(Int(($0.lean * 180 / .pi).rounded()))°" } ?? "–")").monospacedDigit()
                     Text("Direction \(r.map { Self.direction($0) } ?? "–")").monospacedDigit().font(.callout).foregroundStyle(.secondary)
-                    Text("Side button \(pad.button?.rawValue ?? "–")").font(.callout).foregroundStyle(.secondary)
+                    Text("Side button \(pad.held ?? "–")").lineLimit(1).font(.callout).foregroundStyle(.secondary)
                 }
-                .frame(width: 124, alignment: .leading)
+                .frame(width: 190, alignment: .leading)
             }
             Spacer(minLength: 0)
             Button("Clear") { pad.clear() }.disabled(pad.strokes.isEmpty)
@@ -266,6 +285,7 @@ final class PenPadCanvas: NSView {
     private let pad: PenPad
     var model = PenModel()
     private var stopLeave: (() -> Void)?
+    private var keys: Any?
 
     init(_ pad: PenPad) {
         self.pad = pad
@@ -280,6 +300,18 @@ final class PenPadCanvas: NSView {
         super.viewDidMoveToWindow()
         stopLeave?()
         stopLeave = window == nil ? nil : PenInput.shared.onLeave { [weak self] _ in self?.pad.gone() }
+        if let keys { NSEvent.removeMonitor(keys) }
+        keys = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            self?.takes(event) == true ? nil : event
+        }
+    }
+
+    /// The keys of the side buttons, while the pen is over the pad: they show, and press nothing in this window.
+    func takes(_ event: NSEvent) -> Bool {
+        guard pad.reading != nil, window != nil, event.window === window, PenKeys.isPens(event) else { return false }
+        if event.type == .keyDown { PenKeys.shared.saw(KeyLike(event)) }
+        pad.holds(event.type == .keyDown ? KeyLike(event) : nil)
+        return true
     }
 
     override var isFlipped: Bool { true }
@@ -303,6 +335,7 @@ final class PenPadCanvas: NSView {
     private func point(_ e: NSEvent) -> PointerPoint {
         let input = PenInput.shared
         pad.holds(input.isPen(e) ? e.buttonMask : [])
+        pad.isEraser(input.isPen(e) && input.isEraser(e))
         guard input.isPen(e), let window else { return PointerPoint(screen: Point(convert(e.locationInWindow, from: nil)), time: e.timestamp) }
         return PointerPoint(screen: Point(convert(window.convertPoint(fromScreen: input.location(e)), from: nil)), time: e.timestamp, pen: input.reading(e))
     }

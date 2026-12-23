@@ -284,8 +284,8 @@ extension BoardCanvas {
     // MARK: Tablet
 
     override func tabletPoint(with event: NSEvent) {
-        // Pressure or tilt changed and the position did not.
-        if input.penDown { _ = pen(event) }
+        // Pressure, tilt or a button changed and the position did not. (What the tip begins, its click begins.)
+        if input.penDown || (input.inside && !PenInput.isDown(event)) { _ = pen(event) }
     }
 
     override func tabletProximity(with event: NSEvent) {}
@@ -320,10 +320,10 @@ extension BoardCanvas {
             }
             return
         }
-        let entered = !input.inside
         input.inside = true
         if !pen(event), !isPalm { tools?.pointerMove(pointer(event, .mouse)) }
-        if entered { showCursor() }
+        // Every time: SwiftUI puts the arrow back whenever it likes, after a click in the toolbar for one.
+        showCursor()
     }
 
     override func cursorUpdate(with event: NSEvent) {
@@ -332,6 +332,27 @@ extension BoardCanvas {
 
     func showCursor() {
         if input.inside || input.penDown || input.mouseDown || input.middleDown { tools?.cursor.nsCursor.set() }
+    }
+
+    /// Another tool was chosen, and the pointer may rest: over the board, or where a card with tools just closed. The
+    /// toolbar draws itself anew now, and leaves the arrow behind.
+    func showCursorSoon() {
+        for delay in [0, 0.1, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isPointerOnBoard else { return }
+                    self.tools?.cursor.nsCursor.set()
+                }
+            }
+        }
+    }
+
+    /// Asks the window server, not the last event.
+    private var isPointerOnBoard: Bool {
+        guard NSApp.isActive, let window, window.isKeyWindow, let content = window.contentView else { return false }
+        guard NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+        let at = window.mouseLocationOutsideOfEventStream
+        return content.hitTest(content.superview?.convert(at, from: nil) ?? at) === self
     }
 
     // MARK: Scroll and pinch

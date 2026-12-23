@@ -63,12 +63,15 @@
  *  - Hover: set overlay.hoverId and an appropriate cursor (move over
  *    elements, the handle's cursor over handles, default otherwise).
  *
- * PEN / HIGHLIGHTER
+ * PEN / PENCIL / HIGHLIGHTER
  *  - Collect points from getCoalescedEvents() when available; skip points
  *    closer than ~0.75 px to the previous one. Live preview through
  *    overlay.draft. On release simplify (simplifyPoints, 0.4 px / z),
  *    createPath, add, commit. A tap leaves a dot. The tool stays active and
  *    nothing gets selected.
+ *  - The pencil's line follows the pressure and tilt of a stylus
+ *    (tools/penstroke.ts); with a mouse or a finger it is even, as the pen's
+ *    always is.
  *
  * ERASER
  *  - Removes DRAWN content only: every erasable element (isErasable: not an
@@ -77,6 +80,10 @@
  *    locked) touched by the swept segment (segmentHitsElement, tolerance
  *    8 px) joins overlay.erasing; show a short fading trail in
  *    overlay.eraserTrail. On release remove them and commit.
+ *
+ *  - The eraser end of a stylus erases with every tool. Pens without one can
+ *    look like it: a Wacom One whose side button is already held as it comes
+ *    near. Then it does what that button does (penButtonPans).
  *
  * RECT / ELLIPSE / DIAMOND / NOTE
  *  - Drag to size (Shift = square, Alt = from centre). A drag shorter than 4
@@ -115,22 +122,25 @@
  * via the trail), default/move/resize in select.
  */
 import type { App, ToolsApi } from '../app';
-import { wheelMode } from '../core/appprefs';
+import { notePenButtonPans, penButtonPans, wheelMode } from '../core/appprefs';
 import { clampZoom, panBy, screenToWorld, zoomAt } from '../core/camera';
 import { elementAABB, hitTest } from '../core/elements';
 import type { Point, ToolId } from '../core/types';
 import { isEditableTarget } from '../ui/dom';
 import { focusedByPointer, trackFocusOrigin } from '../ui/focusorigin';
 import { cropCursor, cropGesture, panGesture } from './crop';
-import { creationGesture } from './draw';
-import type { Gesture, PointerSample, ToolContext } from './gesture';
+import { creationGesture, eraserGesture } from './draw';
+import type { Gesture, PointerPoint, PointerSample, ToolContext } from './gesture';
 import { screenDist } from './gesture';
 import { WheelRouter, clampDocumentScroll, wheelZoomFactor } from './math';
+import { penReading } from './penstroke';
 import { selectCursor, selectGesture } from './select';
 import { solveGesture } from './solve';
 
 const DOUBLE_MS = 350;
 const DOUBLE_PX = 6;
+/** PointerEvent.button of a stylus' eraser end. */
+const ERASER_BUTTON = 5;
 
 const ERASER_CURSOR =
   `url("data:image/svg+xml,${encodeURIComponent(
@@ -222,6 +232,10 @@ export class ToolController implements ToolsApi {
   /** Asset of the PDF page the current wheel scroll started on. */
   private scrolledAsset: string | null = null;
   private spaceDown = false;
+  /** A stylus hovers over the board. */
+  private penNear = false;
+  /** The running gesture erases, whatever the tool. */
+  private erasing = false;
   private lastPress: { t: number; screen: Point } | null = null;
   private cursor = '';
   private lastTool: ToolId;
@@ -317,11 +331,15 @@ export class ToolController implements ToolsApi {
     const toScreen = (ev: { clientX: number; clientY: number }): Point => ({ x: ev.clientX - r.left, y: ev.clientY - r.top });
     const screen = toScreen(e);
     if (!Number.isFinite(screen.x) || !Number.isFinite(screen.y)) return null;
-    let coalesced: Point[] = [];
+    const toPoint = (ev: PointerEvent): PointerPoint => {
+      const at = toScreen(ev);
+      return ev.pointerType === 'pen' ? { ...at, time: ev.timeStamp / 1000, pen: penReading(ev) } : at;
+    };
+    let coalesced: PointerPoint[] = [];
     if (withCoalesced && typeof e.getCoalescedEvents === 'function') {
-      coalesced = e.getCoalescedEvents().map(toScreen).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+      coalesced = e.getCoalescedEvents().map(toPoint).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
     }
-    if (coalesced.length === 0) coalesced = [screen];
+    if (coalesced.length === 0) coalesced = [toPoint(e)];
     return {
       screen,
       world: screenToWorld(this.ctx.store.camera, screen),
@@ -347,6 +365,7 @@ export class ToolController implements ToolsApi {
   /** Detach the gesture (before calling its up/cancel, which may change the tool). */
   private endGesture(): void {
     const id = this.gesturePointer;
+    this.erasing = false;
     this.gesture = null;
     this.gesturePointer = null;
     if (id !== null && this.canvas.hasPointerCapture(id)) {
@@ -368,9 +387,11 @@ export class ToolController implements ToolsApi {
 
   // ------------------------------------------------------------- pointer
   private onDown(e: PointerEvent): void {
-    if (e.button !== 0 && e.button !== 1) return;
+    const eraser = e.pointerType === 'pen' && e.button === ERASER_BUTTON;
+    if (e.button !== 0 && e.button !== 1 && !eraser) return;
     const s = this.sample(e);
     if (!s) return;
+    this.penNear = false;
     const { store } = this.ctx;
     this.lastScreen = s.screen;
     this.blurChrome();
@@ -397,8 +418,14 @@ export class ToolController implements ToolsApi {
     }
 
     let g: Gesture | null;
-    if (this.spaceDown || store.tool === 'hand') g = panGesture(this.ctx, s);
+    const pans = eraser && penButtonPans();
+    const erases = eraser && !pans && !store.readOnly;
+    if (this.spaceDown || store.tool === 'hand' || pans) g = panGesture(this.ctx, s);
     else if (store.mode === 'export') g = cropGesture(this.ctx, s);
+    else if (erases) {
+      g = eraserGesture(this.ctx, s);
+      this.erasing = true;
+    }
     else if (store.tool === 'select') g = selectGesture(this.ctx, s, this.isDoublePress(s.screen));
     else if (store.tool === 'solve') g = solveGesture(this.ctx, s);
     else g = creationGesture(this.ctx, s, store.tool);
@@ -418,6 +445,7 @@ export class ToolController implements ToolsApi {
     const s = this.sample(e, true);
     if (!s) return;
     this.lastScreen = s.screen;
+    this.penNear = e.pointerType === 'pen' && e.buttons === 0;
     if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, s.screen);
     if (this.pinch) {
       if (this.pinch.ids.includes(e.pointerId)) this.updatePinch();
@@ -461,6 +489,7 @@ export class ToolController implements ToolsApi {
   }
 
   private onLeave(e: PointerEvent): void {
+    if (e.pointerType === 'pen') this.penNear = false;
     if (e.pointerType !== 'mouse' || this.gesture) return;
     this.lastScreen = null;
     if (this.ctx.store.overlay.hoverId !== null) this.ctx.store.setOverlay({ hoverId: null });
@@ -580,6 +609,8 @@ export class ToolController implements ToolsApi {
       // A release always ends panning (even if focus moved onto a control meanwhile).
       if (native && down) return;
       if (!native) e.preventDefault();
+      // With the pen in the air: one of its buttons, most likely (its driver sends a key for it).
+      if (down && this.penNear) notePenButtonPans();
       if (this.spaceDown !== down) {
         this.spaceDown = down;
         this.refreshCursor();
@@ -620,7 +651,7 @@ export class ToolController implements ToolsApi {
   private refreshCursor(): void {
     const gc = this.gesture?.cursor?.() ?? null;
     if (gc) this.setCursor(gc);
-    else if (this.gesture) this.setCursor(this.spaceDown ? 'grab' : toolCursor(this.ctx.store.tool));
+    else if (this.gesture) this.setCursor(this.erasing ? ERASER_CURSOR : this.spaceDown ? 'grab' : toolCursor(this.ctx.store.tool));
     else if (this.lastScreen) this.hover(this.lastScreen);
     else this.setCursor(this.spaceDown ? 'grab' : toolCursor(this.ctx.store.tool));
   }

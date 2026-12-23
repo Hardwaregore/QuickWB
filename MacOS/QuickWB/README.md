@@ -47,10 +47,11 @@ open -n -a <path to>/QuickWB.app --env QUICKWB_SERVER=http://localhost:4173 --en
 A pen tablet or pen display works as soon as its driver does; there is nothing to switch on. The guide below was written
 for the **Wacom One 12 (DTC121)**, other tablets are set up in the same way.
 
-**What the pen does.** With the pen tool and a solid line, pressing harder draws wider: a normal hand gives the width you
-chose, a light one down to 0.3 of it, a heavy one up to 1.9 times. A pen laid on its side (more than about 45 degrees)
-draws broad strokes across its lean, for shading; how you hold it for writing makes no difference. The highlighter, dashed
-lines and everything drawn with a mouse stay even. People who open the board in a browser see the same strokes.
+**What the pen does.** With the pencil tool (in the list of the pen's button, or Shift+P), pressing harder draws wider:
+a normal hand gives the width you chose, a light one down to 0.3 of it, a heavy one up to 1.9 times. A pen laid on its
+side (more than about 45 degrees) draws broad strokes across its lean, for shading; how you hold it for writing makes no
+difference. The pen tool, the highlighter and everything drawn with a mouse stay even. People who open the board in a
+browser see the same strokes.
 
 **Set up the tablet once** (Wacom Center, with macOS 26.3 or later and driver 6.4.13 or later: older pairs make small dots
 and the first touch unreliable).
@@ -77,11 +78,16 @@ gets them, and strokes on it change as you move the sliders.
   and "Pan while held" belong to QuickWB; panning needs no contact with the glass.
 
 A side button can also hold any other tool: give it a keystroke in Wacom Center, `E` or `H` for example, and turn on *Hold*
-for that tool in Settings > Shortcuts. The tool is active while the button is down, and the one before comes back.
+for that tool in Settings > Shortcuts. The tool is active while the button is down, and the one before comes back. Space
+always pans. The pad in Settings > Pen names the key that arrives.
 
-**Good to know.** While the pen touches the glass, and a quarter of a second longer, the mouse and the trackpad are ignored,
-so a resting hand does no harm. Otherwise use both together: the pen draws, two fingers on the trackpad scroll and pinch.
-Control and a tap opens the menu, two taps edit a text (with the select tool). A pen or a driver key with an eraser erases
+With a button already held as the pen comes near, the tablet may report an eraser instead of sending the key. QuickWB then
+pans if the pen has sent Space before, so press the pan button once with the pen near the glass; or set the upper button to
+"Pan while held". If your pen has a real eraser end, turn on *The pen has an eraser end*.
+
+**Good to know.** While the pen touches the glass, and a quarter of a second longer, the mouse and the trackpad are
+ignored, so a resting hand does no harm. Otherwise use both together: the pen draws, two fingers on the trackpad scroll
+and pinch. Control and a tap opens the menu, two taps edit a text (with the select tool). A real eraser end erases
 whichever tool is chosen.
 
 ## Differences from the web app
