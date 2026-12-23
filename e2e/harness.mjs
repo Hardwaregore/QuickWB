@@ -567,10 +567,10 @@ export async function startExport(page, { tap = false } = {}) {
   const dialog = page.locator('.qwb-share-btn');
   if (await dialog.isVisible()) {
     await press(dialog);
-    await press(page.locator('.share-dialog .share-export'));
+    await press(page.locator('.sharedlg-dialog .sharedlg-export'));
   } else {
-    await press(page.locator('.share-btn'));
-    await press(page.locator('.share-menu .menu-item', { hasText: 'Export PNG / PDF' }));
+    await press(page.locator('.export-btn'));
+    await press(page.locator('.export-menu .menu-item', { hasText: 'Export PNG / PDF' }));
   }
   await page.locator('.export-bar').waitFor();
 }

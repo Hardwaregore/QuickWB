@@ -68,12 +68,12 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
     };
 
     const titleText = `Share “${options.boardName.trim() || 'Untitled board'}”`;
-    const closeBtn = iconButton({ icon: 'close', label: 'Close', tipPos: 'left', className: 'dialog-close share-close', onClick: close });
-    const notice = h('p', { class: 'share-live', role: 'status', 'aria-live': 'polite', hidden: true });
-    const body = h('div', { class: 'share-body', 'aria-busy': 'true' }, loadingView());
-    const status = inlineStatus('share-status');
+    const closeBtn = iconButton({ icon: 'close', label: 'Close', tipPos: 'left', className: 'dialog-close sharedlg-close', onClick: close });
+    const notice = h('p', { class: 'sharedlg-live', role: 'status', 'aria-live': 'polite', hidden: true });
+    const body = h('div', { class: 'sharedlg-body', 'aria-busy': 'true' }, loadingView());
+    const status = inlineStatus('sharedlg-status');
     const done = button({ label: 'Done', onClick: close });
-    done.classList.add('share-done');
+    done.classList.add('sharedlg-done');
     // Export sits in the foot, so it is there whatever the body shows (loading, an error, a member's view).
     const exportBtn = options.onExport
       ? button({
@@ -85,22 +85,22 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
           },
         })
       : null;
-    exportBtn?.classList.add('share-export');
-    const foot = h('div', { class: 'share-foot' }, exportBtn, status.el, done);
+    exportBtn?.classList.add('sharedlg-export');
+    const foot = h('div', { class: 'sharedlg-foot' }, exportBtn, status.el, done);
 
     modal = openModal(document.getElementById('ui') ?? document.body, {
       title: titleText,
-      className: 'share-dialog',
+      className: 'sharedlg-dialog',
       onCancel: close,
       build: (titleId) => [
-        h('div', { class: 'dialog-head share-head' }, h('h2', { class: 'dialog-title share-title', id: titleId, text: titleText }), closeBtn),
+        h('div', { class: 'dialog-head sharedlg-head' }, h('h2', { class: 'dialog-title sharedlg-title', id: titleId, text: titleText }), closeBtn),
         notice,
         body,
         foot,
       ],
     });
     const host = modal.backdrop;
-    host.classList.add('share-backdrop');
+    host.classList.add('sharedlg-backdrop');
     modal.dialog.focus({ preventScroll: true });
 
     const nowLive = (): void => {
@@ -121,9 +121,9 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
         onChanged: options.onChanged,
       });
       if (state.access.manage) {
-        body.replaceChildren(peopleSection(model), linksSection(model), orgSection(model), quiet('Removing someone or deleting a link stops their access at once, also for anyone who has the board open.', 'share-foot-note'));
+        body.replaceChildren(peopleSection(model), linksSection(model), orgSection(model), quiet('Removing someone or deleting a link stops their access at once, also for anyone who has the board open.', 'sharedlg-foot-note'));
         // A finger would get the keyboard over the list; a mouse user can type the name at once.
-        const first = body.querySelector<HTMLInputElement>('.share-invite-input');
+        const first = body.querySelector<HTMLInputElement>('.sharedlg-invite-input');
         if (first && !first.closest('[hidden]') && window.matchMedia('(pointer: fine)').matches) first.focus({ preventScroll: true });
       } else {
         body.replaceChildren(...memberView(model, () => {
@@ -177,7 +177,7 @@ function fallbackAccess(sharing: BoardSharing, me: User): BoardAccessInfo {
 }
 
 function loadingView(): HTMLElement {
-  return h('div', { class: 'share-loading' }, h('span', { class: 'share-sr', text: 'Loading who has access…' }), skeleton({ rows: 3 }));
+  return h('div', { class: 'sharedlg-loading' }, h('span', { class: 'sharedlg-sr', text: 'Loading who has access…' }), skeleton({ rows: 3 }));
 }
 
 /** What someone who cannot manage the board sees: the owner, their own access, and Leave. */
@@ -186,15 +186,15 @@ function memberView(model: ShareModel, onLeft: () => void): Node[] {
   const owner = s.owner;
   const facts = h(
     'dl',
-    { class: 'share-facts' },
-    h('div', { class: 'share-fact' }, h('dt', { text: 'Owner' }), h('dd', null, person(owner, { url: model.api.avatarUrl(owner) }))),
-    h('div', { class: 'share-fact' }, h('dt', { text: 'You' }), h('dd', null, h('span', { class: 'share-you-can', text: youCanText(s.access.role) }), h('span', { class: 'share-via', text: viaText(s.access.via, s.org) }))),
+    { class: 'sharedlg-facts' },
+    h('div', { class: 'sharedlg-fact' }, h('dt', { text: 'Owner' }), h('dd', null, person(owner, { url: model.api.avatarUrl(owner) }))),
+    h('div', { class: 'sharedlg-fact' }, h('dt', { text: 'You' }), h('dd', null, h('span', { class: 'sharedlg-you-can', text: youCanText(s.access.role) }), h('span', { class: 'sharedlg-via', text: viaText(s.access.via, s.org) }))),
   );
   const out: Node[] = [facts];
   if (canLeave(s.access.via)) {
     const leave = button({ label: 'Leave board', kind: 'quiet-danger' });
-    leave.classList.add('share-leave');
-    const problem = h('p', { class: 'share-problem', role: 'alert', hidden: true });
+    leave.classList.add('sharedlg-leave');
+    const problem = h('p', { class: 'sharedlg-problem', role: 'alert', hidden: true });
     leave.addEventListener('click', () => {
       void (async () => {
         const ok = await ask(model.host, {
@@ -216,7 +216,7 @@ function memberView(model: ShareModel, onLeft: () => void): Node[] {
         }
       })();
     });
-    out.push(h('div', { class: 'share-leave-block' }, quiet(`Only ${nameOf(owner)} and the people who manage it can change who has access.`), h('div', { class: 'share-leave-actions' }, leave), problem));
+    out.push(h('div', { class: 'sharedlg-leave-block' }, quiet(`Only ${nameOf(owner)} and the people who manage it can change who has access.`), h('div', { class: 'sharedlg-leave-actions' }, leave), problem));
   } else {
     out.push(quiet(`Only ${nameOf(owner)} and the people who manage it can change who has access.`));
   }

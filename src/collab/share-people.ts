@@ -48,9 +48,9 @@ interface MemberRow {
 export function peopleSection(model: ShareModel): HTMLElement {
   const part = section('people', 'People');
   const invite = inviteForm(model);
-  const outside = quiet('', 'share-unavailable');
-  const list = h('ul', { class: 'share-list share-people-list', 'aria-label': 'People with access' });
-  const ownerRow = h('li', { class: 'share-row share-owner-row' });
+  const outside = quiet('', 'sharedlg-unavailable');
+  const list = h('ul', { class: 'sharedlg-list sharedlg-people-list', 'aria-label': 'People with access' });
+  const ownerRow = h('li', { class: 'sharedlg-row sharedlg-owner-row' });
   list.append(ownerRow);
   const rows = new Map<string, MemberRow>();
   part.body.append(invite.el, outside, list);
@@ -61,22 +61,22 @@ export function peopleSection(model: ShareModel): HTMLElement {
     const owner = model.state.owner;
     const self = owner.id === model.me.id;
     ownerRow.replaceChildren(
-      h('div', { class: 'share-row-main' }, person(owner, { url: model.api.avatarUrl(owner) }), self ? badge('You') : null),
-      h('div', { class: 'share-row-end' }, h('span', { class: 'share-row-role', text: 'Owner' })),
+      h('div', { class: 'sharedlg-row-main' }, person(owner, { url: model.api.avatarUrl(owner) }), self ? badge('You') : null),
+      h('div', { class: 'sharedlg-row-end' }, h('span', { class: 'sharedlg-row-role', text: 'Owner' })),
     );
   };
 
   const makeRow = (userId: string): MemberRow => {
-    const role = select<ShareRole>({ options: ROLE_OPTIONS, name: 'share-member-role' });
-    role.el.classList.add('share-role-select');
-    const remove = iconButton({ icon: 'close', label: 'Remove', tipPos: 'left', className: 'share-remove' });
-    const who = h('span', { class: 'share-who' });
+    const role = select<ShareRole>({ options: ROLE_OPTIONS, name: 'sharedlg-member-role' });
+    role.el.classList.add('sharedlg-role-select');
+    const remove = iconButton({ icon: 'close', label: 'Remove', tipPos: 'left', className: 'sharedlg-remove' });
+    const who = h('span', { class: 'sharedlg-who' });
     const paused = badge('Paused', 'danger');
     const el = h(
       'li',
-      { class: 'share-row share-member-row', dataset: { userId } },
-      h('div', { class: 'share-row-main' }, who, paused),
-      h('div', { class: 'share-row-end' }, role.el, remove),
+      { class: 'sharedlg-row sharedlg-member-row', dataset: { userId } },
+      h('div', { class: 'sharedlg-row-main' }, who, paused),
+      h('div', { class: 'sharedlg-row-end' }, role.el, remove),
     );
     const row: MemberRow = { el, role, remove, paused, who, key: '' };
     role.input.addEventListener('change', () => void changeRole(userId, role));
@@ -93,9 +93,9 @@ export function peopleSection(model: ShareModel): HTMLElement {
       row.key = key;
       row.who.replaceChildren(person(member.user, { url: model.api.avatarUrl(member.user) }));
     }
-    if (member.user.id === model.me.id && !row.who.querySelector('.share-you')) {
+    if (member.user.id === model.me.id && !row.who.querySelector('.sharedlg-you')) {
       const you = badge('You');
-      you.classList.add('share-you');
+      you.classList.add('sharedlg-you');
       row.who.append(you);
     }
     // A select the user is changing keeps what they picked until the server answers.
@@ -146,7 +146,7 @@ export function peopleSection(model: ShareModel): HTMLElement {
     row.role.input.disabled = true;
     try {
       await model.api.sharing.remove(model.boardId, userId);
-      const refocus = focusAfterRemoval(row.el, '.share-remove', invite.input.isConnected && !invite.el.hidden ? invite.input : part.heading);
+      const refocus = focusAfterRemoval(row.el, '.sharedlg-remove', invite.input.isConnected && !invite.el.hidden ? invite.input : part.heading);
       model.set({ sharing: withoutMember(model.state.sharing, userId) });
       refocus();
       model.say(`${name} no longer has access.`, 'ok');
@@ -185,30 +185,30 @@ export function peopleSection(model: ShareModel): HTMLElement {
 /** The invite form: username (looked up while typing), role, Invite. */
 function inviteForm(model: ShareModel): { el: HTMLElement; input: HTMLInputElement; recheck(ctx: InviteContext): void } {
   const input = textInput({
-    name: 'share-invite-username',
+    name: 'sharedlg-invite-username',
     autocomplete: 'off',
     placeholder: 'Username',
     enterkeyhint: 'send',
     maxlength: '40',
-    class: 'share-invite-input',
+    class: 'sharedlg-invite-input',
   });
   const nameField = field(input, { label: 'Invite someone by username', hideLabel: false });
-  nameField.el.classList.add('share-invite-field');
-  const role = select<ShareRole>({ options: ROLE_OPTIONS, value: 'editor', name: 'share-invite-role' });
-  role.el.classList.add('share-role-select');
+  nameField.el.classList.add('sharedlg-invite-field');
+  const role = select<ShareRole>({ options: ROLE_OPTIONS, value: 'editor', name: 'sharedlg-invite-role' });
+  role.el.classList.add('sharedlg-role-select');
   role.input.setAttribute('aria-label', 'What they can do');
   const send = button({ label: 'Invite', kind: 'primary', type: 'submit' });
-  send.classList.add('share-invite-send');
-  const lookup = h('div', { class: 'share-lookup', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  send.classList.add('sharedlg-invite-send');
+  const lookup = h('div', { class: 'sharedlg-lookup', 'aria-live': 'polite', 'aria-atomic': 'true' });
   const form = h(
     'form',
-    { class: 'share-invite', novalidate: true, dataset: { state: 'empty' } },
+    { class: 'sharedlg-invite', novalidate: true, dataset: { state: 'empty' } },
     nameField.el,
-    h('div', { class: 'share-invite-controls' }, role.el, send),
+    h('div', { class: 'sharedlg-invite-controls' }, role.el, send),
     lookup,
   );
   // The label sits above the whole row; the field and its controls line up under it.
-  nameField.el.querySelector('label')?.classList.add('share-invite-label');
+  nameField.el.querySelector('label')?.classList.add('sharedlg-invite-label');
 
   let state: InviteState = INVITE_EMPTY;
   let timer: number | undefined;
@@ -222,13 +222,13 @@ function inviteForm(model: ShareModel): { el: HTMLElement; input: HTMLInputEleme
       lookup.replaceChildren(
         h(
           'span',
-          { class: 'share-lookup-person' },
+          { class: 'sharedlg-lookup-person' },
           avatar(note.user, { size: 24, url: model.api.avatarUrl(note.user), decorative: true }),
-          h('span', { class: 'share-lookup-name', text: nameOf(note.user) }),
-          h('span', { class: 'share-lookup-sub', text: note.text }),
+          h('span', { class: 'sharedlg-lookup-name', text: nameOf(note.user) }),
+          h('span', { class: 'sharedlg-lookup-sub', text: note.text }),
         ),
       );
-    } else lookup.replaceChildren(h('span', { class: `share-lookup-text${note.tone === 'problem' ? ' problem' : ''}`, text: note.text }));
+    } else lookup.replaceChildren(h('span', { class: `sharedlg-lookup-text${note.tone === 'problem' ? ' problem' : ''}`, text: note.text }));
     send.disabled = !canInvite(state) && !send.classList.contains('busy');
   };
 

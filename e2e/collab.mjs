@@ -75,40 +75,40 @@ const boardIdOf = (page) => page.evaluate(() => location.hash.replace(/^#board\/
 /** The Share dialog of the open board, loaded. */
 async function openShare(page) {
   await page.locator('.qwb-share-btn').click();
-  const dlg = page.locator('.share-dialog');
-  await dlg.locator('.share-body[aria-busy="false"]').waitFor();
+  const dlg = page.locator('.sharedlg-dialog');
+  await dlg.locator('.sharedlg-body[aria-busy="false"]').waitFor();
   return dlg;
 }
 
 async function closeShare(page) {
-  await page.locator('.share-dialog .share-done').click();
-  await page.locator('.share-dialog').waitFor({ state: 'detached' });
+  await page.locator('.sharedlg-dialog .sharedlg-done').click();
+  await page.locator('.sharedlg-dialog').waitFor({ state: 'detached' });
 }
 
 /** Invite `username` as 'editor' or 'viewer' from an open Share dialog. */
 async function invite(dlg, username, role) {
-  await dlg.locator('.share-invite-input').fill(username);
-  await dlg.locator('.share-invite[data-state="found"]').waitFor();
-  await dlg.locator('.share-invite-controls select').selectOption(role);
-  await dlg.locator('.share-invite-send').click();
-  await dlg.locator('.share-status', { hasText: `${role === 'editor' ? 'can edit' : 'can view'} now.` }).waitFor();
-  await dlg.locator('.share-member-row', { hasText: username }).waitFor();
+  await dlg.locator('.sharedlg-invite-input').fill(username);
+  await dlg.locator('.sharedlg-invite[data-state="found"]').waitFor();
+  await dlg.locator('.sharedlg-invite-controls select').selectOption(role);
+  await dlg.locator('.sharedlg-invite-send').click();
+  await dlg.locator('.sharedlg-status', { hasText: `${role === 'editor' ? 'can edit' : 'can view'} now.` }).waitFor();
+  await dlg.locator('.sharedlg-member-row', { hasText: username }).waitFor();
 }
 
 /** A confirmation asked from inside the Share dialog: press `label`. */
-const confirmShare = (page, label) => page.locator('.share-ask').getByRole('button', { name: label, exact: true }).click();
+const confirmShare = (page, label) => page.locator('.sharedlg-ask').getByRole('button', { name: label, exact: true }).click();
 
 /** Create a share link ('editor' or 'viewer') and return its address, as the Copy button gives it. */
 async function createLink(page, dlg, role) {
-  const before = await dlg.locator('.share-link-row').count();
-  await dlg.locator('.share-links .share-create select').selectOption(role);
-  await dlg.locator('.share-create-link').click();
-  await dlg.locator('.share-status', { hasText: 'Link created. Copy it to share it.' }).waitFor();
-  await until(async () => (await dlg.locator('.share-link-row').count()) === before + 1, 10000, 'the new link row');
-  const row = dlg.locator('.share-link-row').nth(before);
-  await row.locator('.share-copy').click();
-  const manual = row.locator('.share-manual:not([hidden]) input');
-  await Promise.race([row.locator('.share-copy.done').waitFor(), manual.waitFor()]);
+  const before = await dlg.locator('.sharedlg-link-row').count();
+  await dlg.locator('.sharedlg-links .sharedlg-create select').selectOption(role);
+  await dlg.locator('.sharedlg-create-link').click();
+  await dlg.locator('.sharedlg-status', { hasText: 'Link created. Copy it to share it.' }).waitFor();
+  await until(async () => (await dlg.locator('.sharedlg-link-row').count()) === before + 1, 10000, 'the new link row');
+  const row = dlg.locator('.sharedlg-link-row').nth(before);
+  await row.locator('.sharedlg-copy').click();
+  const manual = row.locator('.sharedlg-manual:not([hidden]) input');
+  await Promise.race([row.locator('.sharedlg-copy.done').waitFor(), manual.waitFor()]);
   const url = (await manual.count()) > 0 ? await manual.inputValue() : await page.evaluate(() => navigator.clipboard.readText());
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/#s\/[A-Za-z0-9_-]+$/, `a share link: ${url}`);
   return { url, row, id: await row.getAttribute('data-link-id') };
@@ -343,7 +343,7 @@ test('sharing: invite by username, live editing both ways, a viewer cannot chang
   let dlg = await openShare(olivia);
   await invite(dlg, 'eve', 'editor');
   await invite(dlg, 'vic', 'viewer');
-  await dlg.locator('.share-live').waitFor();
+  await dlg.locator('.sharedlg-live').waitFor();
   await closeShare(olivia);
   const id = await boardIdOf(olivia);
   // The open tab is live now, without a reload.
@@ -390,9 +390,9 @@ test('sharing: invite by username, live editing both ways, a viewer cannot chang
 
   // Olivia removes eve: eve's page says so and the board leaves her list.
   dlg = await openShare(olivia);
-  await dlg.locator('.share-member-row', { hasText: 'eve' }).locator('.share-remove').click();
+  await dlg.locator('.sharedlg-member-row', { hasText: 'eve' }).locator('.sharedlg-remove').click();
   await confirmShare(olivia, 'Remove');
-  await dlg.locator('.share-status', { hasText: 'eve no longer has access.' }).waitFor();
+  await dlg.locator('.sharedlg-status', { hasText: 'eve no longer has access.' }).waitFor();
   await closeShare(olivia);
   const gone = eve.locator('.qwb-gone-dialog');
   await gone.waitFor({ timeout: 15000 });
@@ -402,12 +402,12 @@ test('sharing: invite by username, live editing both ways, a viewer cannot chang
 
   // Vic leaves by himself.
   dlg = await openShare(vic);
-  await dlg.locator('.share-leave').click();
+  await dlg.locator('.sharedlg-leave').click();
   await goesTo(vic, () => confirmShare(vic, 'Leave board'), 'home');
   await homeAgain(vic);
   assert.equal(await vic.locator('.qwb-home-group[data-group="shared"]').count(), 0);
   dlg = await openShare(olivia);
-  assert.equal(await dlg.locator('.share-member-row').count(), 0, 'nobody left but the owner');
+  assert.equal(await dlg.locator('.sharedlg-member-row').count(), 0, 'nobody left but the owner');
   await closeShare(olivia);
   assert.deepEqual((await texts(olivia)).sort(), ['from eve', 'shared plan']);
 });
@@ -561,10 +561,10 @@ test('share links: an edit link and a view link without an account, a signed-in 
 
   // The owner deletes the edit link (keeping sam): the edit guest is shown the door; sam and the view guest stay.
   const d2 = await openShare(olivia);
-  await d2.locator(`.share-link-row[data-link-id="${edit.id}"] .share-delete-link`).click();
-  await olivia.locator('.share-ask input[value="keep"]').check();
+  await d2.locator(`.sharedlg-link-row[data-link-id="${edit.id}"] .sharedlg-delete-link`).click();
+  await olivia.locator('.sharedlg-ask input[value="keep"]').check();
   await confirmShare(olivia, 'Delete link');
-  await d2.locator('.share-status', { hasText: 'Link deleted.' }).waitFor();
+  await d2.locator('.sharedlg-status', { hasText: 'Link deleted.' }).waitFor();
   await closeShare(olivia);
   await g.locator('.qwb-gone-dialog').waitFor({ timeout: 15000 });
   // The dead link says so.
@@ -574,6 +574,24 @@ test('share links: an edit link and a view link without an account, a signed-in 
   assert.deepEqual(await groupNames(sam, 'shared'), ['Linked'], 'sam kept his access');
   await drawRect(olivia, 520, 600);
   await waitCount(v, 3, 10000);
+});
+
+// An ad blocker with a "social" filter list hides everything with a class name that share buttons use, on every site.
+test('share dialog with an ad blocker: the people and the links are all there', async (env) => {
+  const olivia = await signedIn(env, 'olivia');
+  await signedIn(env, 'eve');
+  await typeText(olivia, 500, 300, 'not an ad');
+  await saved(olivia);
+  // Rules of AdGuard's Social filter and Fanboy's Social list (December 2026) that matched this app once.
+  const rules = ['btn', 'list', 'row', 'body', 'head', 'heading', 'title', 'section', 'menu'].map((n) => `.share-${n}`);
+  await olivia.addStyleTag({ content: `${rules.join(', ')} { display: none !important; }` });
+  const dlg = await openShare(olivia);
+  await dlg.getByRole('list', { name: 'People with access' }).getByText('Owner').waitFor();
+  await invite(dlg, 'eve', 'viewer');
+  const { row } = await createLink(olivia, dlg, 'viewer');
+  assert.ok(await row.getByRole('button', { name: /^Copy link/ }).isVisible(), 'the link can be copied');
+  assert.ok(await row.getByRole('button', { name: /^Delete link/ }).isVisible(), 'the link can be deleted');
+  await closeShare(olivia);
 });
 
 // ================================================================== organizations
@@ -611,8 +629,8 @@ test('organizations: create, invite, accept on the home page, move a board in, a
   // Owen moves his board into the organization.
   await backToBoard(owen);
   const dlg = await openShare(owen);
-  await dlg.locator('.share-move', { hasText: 'Physics lab' }).click();
-  await dlg.locator('.share-status', { hasText: 'Moved to Physics lab.' }).waitFor();
+  await dlg.locator('.sharedlg-move', { hasText: 'Physics lab' }).click();
+  await dlg.locator('.sharedlg-status', { hasText: 'Moved to Physics lab.' }).waitFor();
   await closeShare(owen);
 
   // Mia sees it in the organization's group and opens it (members can edit by default).
@@ -726,8 +744,8 @@ test('organizations: Share offers a plain member no move into an organization th
     const dlg = await openShare(max);
     // Wait for the organizations and their rules to be read.
     await max.waitForTimeout(800);
-    const shown = await dlg.locator('.share-move').isVisible();
-    const label = shown ? await dlg.locator('.share-move').innerText() : '';
+    const shown = await dlg.locator('.sharedlg-move').isVisible();
+    const label = shown ? await dlg.locator('.sharedlg-move').innerText() : '';
     await closeShare(max);
     assert.equal(shown, open, `the move offered: ${label}`);
     if (open) assert.equal(label, 'Move to Acme');

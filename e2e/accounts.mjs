@@ -691,7 +691,7 @@ for (const [width, height] of [
     await reloads(page, () => submitAuth(page));
     await saved(page);
     const pill = await inViewport(page, page.locator('.qwb-sync-btn'), 'save status');
-    for (const sel of ['.menu-btn', '.share-btn', '.qwb-share-btn', '.toolbar', '.zoom-cluster', '.style-toggle']) {
+    for (const sel of ['.menu-btn', '.export-btn', '.qwb-share-btn', '.toolbar', '.zoom-cluster', '.style-toggle']) {
       const other = page.locator(sel).first();
       if (await other.isVisible()) assert.ok(apart(pill, await other.boundingBox()), `save status clear of ${sel}`);
     }

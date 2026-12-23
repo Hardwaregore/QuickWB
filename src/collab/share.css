@@ -3,23 +3,25 @@
  * dialogs (styles.css .dialog), wider, with a fixed head and foot and a body
  * that scrolls. Its fields, selects, buttons, badges and people come from the
  * account kit (account/page/kit.css); this file only lays them out. Class
- * names start with `share-`.
+ * names start with `sharedlg-`, not `share-`: ad blockers with a "social" list
+ * hide .share-list, .share-row and the like on every site
+ * (tests/blockedclasses.test.ts).
  */
 
-.share-dialog {
+.sharedlg-dialog {
   display: flex;
   flex-direction: column;
   max-width: 560px;
   padding: 0;
   overflow: hidden;
 }
-.share-head {
+.sharedlg-head {
   flex: none;
   margin: 0;
   padding: 14px 12px 12px 20px;
   border-bottom: 1px solid var(--border);
 }
-.share-title {
+.sharedlg-title {
   display: -webkit-box;
   min-width: 0;
   overflow: hidden;
@@ -28,7 +30,7 @@
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-.share-live {
+.sharedlg-live {
   flex: none;
   margin: 12px 20px 0;
   padding: 9px 12px;
@@ -38,18 +40,18 @@
   font-size: 13px;
   line-height: 1.45;
 }
-.share-body {
+.sharedlg-body {
   flex: 1 1 auto;
   min-height: 132px;
   padding: 0 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.share-loading,
-.share-body > .acct-failed {
+.sharedlg-loading,
+.sharedlg-body > .acct-failed {
   padding: 20px 0;
 }
-.share-foot {
+.sharedlg-foot {
   display: flex;
   flex: none;
   align-items: center;
@@ -58,17 +60,17 @@
   padding: 12px 20px;
   border-top: 1px solid var(--border);
 }
-.share-foot > .share-status {
+.sharedlg-foot > .sharedlg-status {
   flex: 1 1 auto;
   min-width: 0;
   margin-right: auto;
 }
 /* Export of the open board: first in the foot, away from Done. */
-.share-foot > .share-export {
+.sharedlg-foot > .sharedlg-export {
   flex: none;
 }
 
-.share-sr {
+.sharedlg-sr {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -79,13 +81,13 @@
 
 /* ---------- sections ---------- */
 
-.share-section {
+.sharedlg-section {
   padding: 16px 0;
 }
-.share-section + .share-section {
+.sharedlg-section + .sharedlg-section {
   border-top: 1px solid var(--border);
 }
-.share-heading {
+.sharedlg-heading {
   margin: 0 0 10px;
   font-size: 13px;
   line-height: 18px;
@@ -93,35 +95,35 @@
   /* Focused from script when a row goes away: a place to continue from, not a control. */
   outline: none;
 }
-.share-subheading {
+.sharedlg-subheading {
   margin: 18px 0 4px;
   font-size: 13px;
   line-height: 18px;
   font-weight: 600;
 }
-.share-note {
+.sharedlg-note {
   max-width: 62ch;
   margin: 0;
   color: var(--ink-2);
   font-size: 13px;
   line-height: 1.5;
 }
-.share-unavailable {
+.sharedlg-unavailable {
   max-width: none;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink);
 }
-.share-empty {
+.sharedlg-empty {
   padding: 6px 0 2px;
 }
-.share-foot-note {
+.sharedlg-foot-note {
   max-width: none;
   padding: 14px 0 18px;
   border-top: 1px solid var(--border);
 }
-.share-problem {
+.sharedlg-problem {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -135,12 +137,12 @@
 
 /* ---------- rows ---------- */
 
-.share-list {
+.sharedlg-list {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.share-row {
+.sharedlg-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -148,61 +150,61 @@
   min-height: 52px;
   padding: 8px 0;
 }
-.share-row + .share-row {
+.sharedlg-row + .sharedlg-row {
   border-top: 1px solid var(--border);
 }
-.share-row-main {
+.sharedlg-row-main {
   display: flex;
   flex: 1 1 140px;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.share-link-row > .share-row-main {
+.sharedlg-link-row > .sharedlg-row-main {
   flex-basis: 240px;
 }
-.share-who {
+.sharedlg-who {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.share-row-end {
+.sharedlg-row-end {
   display: flex;
   flex: none;
   align-items: center;
   gap: 4px;
   margin-left: auto;
 }
-.share-row-end > .share-remove {
+.sharedlg-row-end > .sharedlg-remove {
   margin-right: -6px;
 }
-.share-row-role {
+.sharedlg-row-role {
   padding: 0 10px;
   color: var(--ink-2);
   font-size: 13px;
 }
-.share-row-text {
+.sharedlg-row-text {
   display: grid;
   gap: 1px;
   min-width: 0;
 }
-.share-link-title {
+.sharedlg-link-title {
   font-weight: 500;
 }
-.share-row-sub {
+.sharedlg-row-sub {
   color: var(--ink-2);
   font-size: 13px;
   line-height: 1.35;
 }
-.share-row-text > .acct-badge {
+.sharedlg-row-text > .acct-badge {
   justify-self: start;
   margin-top: 3px;
 }
-.share-link-row.paused .share-link-title {
+.sharedlg-link-row.paused .sharedlg-link-title {
   color: var(--ink-2);
 }
-.share-mark {
+.sharedlg-mark {
   display: grid;
   flex: none;
   place-items: center;
@@ -212,275 +214,275 @@
   background: var(--surface-2);
   color: var(--ink-2);
 }
-.share-mark-slot {
+.sharedlg-mark-slot {
   display: contents;
 }
 
 /* Compact controls in rows; full size under a finger. */
-.share-role-select {
+.sharedlg-role-select {
   width: 116px;
 }
-.share-access-select {
+.sharedlg-access-select {
   width: 168px;
   max-width: 100%;
 }
-.share-row .acct-input,
-.share-create .acct-input,
-.share-invite-controls .acct-input {
+.sharedlg-row .acct-input,
+.sharedlg-create .acct-input,
+.sharedlg-invite-controls .acct-input {
   height: 32px;
   font-size: 13px;
 }
-.share-row .acct-btn.small {
+.sharedlg-row .acct-btn.small {
   height: 32px;
 }
 @media (pointer: coarse) {
-  .share-row .acct-input,
-  .share-create .acct-input,
-  .share-invite-controls .acct-input,
-  .share-row .acct-btn.small {
+  .sharedlg-row .acct-input,
+  .sharedlg-create .acct-input,
+  .sharedlg-invite-controls .acct-input,
+  .sharedlg-row .acct-btn.small {
     height: 44px;
     font-size: 16px;
   }
-  .share-row .acct-btn.small {
+  .sharedlg-row .acct-btn.small {
     font-size: 14px;
   }
-  .share-row .acct-btn.small::after {
+  .sharedlg-row .acct-btn.small::after {
     content: none;
   }
-  .share-access-select {
+  .sharedlg-access-select {
     width: 204px;
   }
 }
 
-.share-manual {
+.sharedlg-manual {
   display: grid;
   flex: 1 1 100%;
   gap: 6px;
   padding-top: 2px;
 }
-.share-manual-input {
+.sharedlg-manual-input {
   font-family: var(--font-mono);
   font-size: 12px;
 }
-.share-copy.done {
+.sharedlg-copy.done {
   border-color: color-mix(in srgb, var(--ink) 30%, var(--border));
 }
 
 /* ---------- invite ---------- */
 
-.share-invite {
+.sharedlg-invite {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 6px 8px;
   margin: 0 0 2px;
 }
-.share-invite-field {
+.sharedlg-invite-field {
   min-width: 0;
 }
-.share-invite-field .acct-input {
+.sharedlg-invite-field .acct-input {
   height: 32px;
   font-size: 14px;
 }
 @media (pointer: coarse) {
-  .share-invite-field .acct-input {
+  .sharedlg-invite-field .acct-input {
     height: 44px;
     font-size: 16px;
   }
 }
 /* Level with the input, below its label (18 px line + 6 px gap). */
-.share-invite-controls {
+.sharedlg-invite-controls {
   display: flex;
   gap: 8px;
   margin-top: 24px;
 }
-.share-invite-controls .acct-btn {
+.sharedlg-invite-controls .acct-btn {
   height: 32px;
 }
 @media (pointer: coarse) {
-  .share-invite-controls .acct-btn {
+  .sharedlg-invite-controls .acct-btn {
     height: 44px;
   }
 }
-.share-lookup {
+.sharedlg-lookup {
   grid-column: 1 / -1;
   min-height: 24px;
   font-size: 13px;
 }
-.share-lookup-person {
+.sharedlg-lookup-person {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   max-width: 100%;
 }
-.share-lookup-name {
+.sharedlg-lookup-name {
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.share-lookup-sub,
-.share-lookup-text {
+.sharedlg-lookup-sub,
+.sharedlg-lookup-text {
   color: var(--ink-2);
 }
-.share-lookup-text {
+.sharedlg-lookup-text {
   display: inline-block;
   padding-top: 3px;
 }
-.share-lookup-text.problem {
+.sharedlg-lookup-text.problem {
   color: var(--danger);
 }
 
-.share-create {
+.sharedlg-create {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 10px;
 }
-.share-create .acct-btn,
-.share-invite-controls .acct-btn {
+.sharedlg-create .acct-btn,
+.sharedlg-invite-controls .acct-btn {
   height: 32px;
   font-size: 13px;
 }
 @media (pointer: coarse) {
-  .share-create .acct-btn,
-  .share-invite-controls .acct-btn {
+  .sharedlg-create .acct-btn,
+  .sharedlg-invite-controls .acct-btn {
     height: 44px;
     font-size: 14px;
   }
 }
-.share-links-note {
+.sharedlg-links-note {
   margin-bottom: 4px;
 }
 
 /* ---------- organization ---------- */
 
-.share-where {
+.sharedlg-where {
   margin: 0 0 10px;
   line-height: 1.5;
 }
-.share-move-block {
+.sharedlg-move-block {
   display: grid;
   gap: 10px;
 }
-.share-move-picker .acct-select {
+.sharedlg-move-picker .acct-select {
   max-width: 320px;
 }
-.share-move-actions {
+.sharedlg-move-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
-.share-move-actions:has(> .share-move[hidden]) {
+.sharedlg-move-actions:has(> .sharedlg-move[hidden]) {
   display: none;
 }
-.share-move-loading {
+.sharedlg-move-loading {
   max-width: 240px;
 }
-.share-exceptions {
+.sharedlg-exceptions {
   display: grid;
   gap: 8px;
 }
-.share-exceptions > .share-subheading {
+.sharedlg-exceptions > .sharedlg-subheading {
   margin-bottom: 0;
 }
-.share-filter {
+.sharedlg-filter {
   margin-top: 4px;
 }
-.share-filter .acct-input {
+.sharedlg-filter .acct-input {
   height: 32px;
 }
-.share-exception-row.changed .share-access-select .acct-input {
+.sharedlg-exception-row.changed .sharedlg-access-select .acct-input {
   border-color: color-mix(in srgb, var(--ink) 50%, var(--surface));
   font-weight: 500;
 }
 
 /* ---------- someone who cannot manage the board ---------- */
 
-.share-facts {
+.sharedlg-facts {
   margin: 0;
   padding: 8px 0 0;
 }
-.share-fact {
+.sharedlg-fact {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   align-items: center;
   gap: 12px;
   padding: 12px 0;
 }
-.share-fact + .share-fact {
+.sharedlg-fact + .sharedlg-fact {
   border-top: 1px solid var(--border);
 }
-.share-fact dt {
+.sharedlg-fact dt {
   color: var(--ink-2);
 }
-.share-fact dd {
+.sharedlg-fact dd {
   display: grid;
   gap: 2px;
   min-width: 0;
   margin: 0;
 }
-.share-you-can {
+.sharedlg-you-can {
   font-weight: 500;
 }
-.share-via {
+.sharedlg-via {
   color: var(--ink-2);
   font-size: 13px;
   line-height: 1.45;
 }
-.share-leave-block {
+.sharedlg-leave-block {
   display: grid;
   gap: 10px;
   padding: 14px 0 18px;
   border-top: 1px solid var(--border);
 }
-.share-body > .share-note:last-child {
+.sharedlg-body > .sharedlg-note:last-child {
   padding: 14px 0 18px;
   border-top: 1px solid var(--border);
 }
-.share-leave-actions {
+.sharedlg-leave-actions {
   display: flex;
 }
-.share-leave-actions > .acct-btn {
+.sharedlg-leave-actions > .acct-btn {
   margin-left: -10px;
 }
 
 /* ---------- questions over the dialog ---------- */
 
-.share-backdrop .share-ask-backdrop {
+.sharedlg-backdrop .sharedlg-ask-backdrop {
   background: rgba(0, 0, 0, 0.16);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-.share-ask {
+.sharedlg-ask {
   max-width: 400px;
 }
-.share-ask-form .dialog-actions {
+.sharedlg-ask-form .dialog-actions {
   margin-top: 18px;
 }
-.share-choice {
+.sharedlg-choice {
   display: grid;
   gap: 2px;
   margin: 14px 0 0;
   padding: 0;
   border: 0;
 }
-.share-choice-legend {
+.sharedlg-choice-legend {
   margin: 0 0 4px;
   padding: 0;
   font-size: 13px;
   font-weight: 600;
 }
-.share-choice-option {
+.sharedlg-choice-option {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 36px;
   cursor: pointer;
 }
-.share-radio {
+.sharedlg-radio {
   flex: none;
   width: 16px;
   height: 16px;
@@ -488,10 +490,10 @@
   accent-color: var(--accent);
 }
 @media (pointer: coarse) {
-  .share-choice-option {
+  .sharedlg-choice-option {
     min-height: 44px;
   }
-  .share-radio {
+  .sharedlg-radio {
     width: 20px;
     height: 20px;
   }
@@ -500,57 +502,57 @@
 /* ---------- small screens ---------- */
 
 @media (max-width: 479.98px) {
-  .share-head {
+  .sharedlg-head {
     padding-left: 16px;
   }
-  .share-live {
+  .sharedlg-live {
     margin-inline: 16px;
   }
-  .share-body,
-  .share-foot {
+  .sharedlg-body,
+  .sharedlg-foot {
     padding-inline: 16px;
   }
   /* Beside Export and Done there is no room for the status on a phone: it gets its own line above them. */
-  .share-foot:has(> .share-export) {
+  .sharedlg-foot:has(> .sharedlg-export) {
     flex-wrap: wrap;
     gap: 0 12px;
   }
-  .share-foot:has(> .share-export) > .share-status {
+  .sharedlg-foot:has(> .sharedlg-export) > .sharedlg-status {
     order: -1;
     flex-basis: 100%;
   }
-  .share-foot:has(> .share-export) > .share-status:has(.acct-status-text:not(:empty)) {
+  .sharedlg-foot:has(> .sharedlg-export) > .sharedlg-status:has(.acct-status-text:not(:empty)) {
     margin-bottom: 10px;
   }
-  .share-foot > .share-export {
+  .sharedlg-foot > .sharedlg-export {
     margin-right: auto;
   }
-  .share-invite {
+  .sharedlg-invite {
     grid-template-columns: minmax(0, 1fr);
   }
-  .share-invite-controls {
+  .sharedlg-invite-controls {
     margin-top: 0;
   }
-  .share-invite-controls > .share-role-select {
+  .sharedlg-invite-controls > .sharedlg-role-select {
     flex: 1 1 auto;
   }
-  .share-invite-controls > .acct-btn {
+  .sharedlg-invite-controls > .acct-btn {
     flex: 0 0 auto;
   }
-  .share-lookup {
+  .sharedlg-lookup {
     grid-row: 2;
   }
   /* Stacked, an empty line would open a gap between the name and the role. */
-  .share-lookup:empty {
+  .sharedlg-lookup:empty {
     min-height: 0;
     margin-top: -6px;
   }
 }
 
 @media (forced-colors: active) {
-  .share-mark,
-  .share-unavailable,
-  .share-live {
+  .sharedlg-mark,
+  .sharedlg-unavailable,
+  .sharedlg-live {
     border: 1px solid CanvasText;
   }
 }

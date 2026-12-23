@@ -13,7 +13,7 @@ type Child = Node | string | null | undefined | false;
 
 let seq = 0;
 export function shareId(prefix: string): string {
-  return `share-${prefix}-${++seq}`;
+  return `sharedlg-${prefix}-${++seq}`;
 }
 
 export interface AskOptions {
@@ -39,18 +39,18 @@ export function ask(host: HTMLElement, o: AskOptions): Promise<boolean> {
     };
     const cancel = button({ label: 'Cancel', onClick: () => finish(false) });
     const ok = button({ label: o.confirmLabel, kind: o.danger ? 'danger' : 'primary', type: 'submit' });
-    const form = h('form', { class: 'share-ask-form', novalidate: true }, ...(o.content ?? []), h('div', { class: 'dialog-actions' }, cancel, ok));
+    const form = h('form', { class: 'sharedlg-ask-form', novalidate: true }, ...(o.content ?? []), h('div', { class: 'dialog-actions' }, cancel, ok));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       finish(true);
     });
     modal = openModal(host, {
       title: o.title,
-      className: 'confirm-dialog share-ask',
+      className: 'confirm-dialog sharedlg-ask',
       onCancel: () => finish(false),
       build: (titleId) => [h('h2', { class: 'dialog-title', id: titleId, text: o.title }), h('p', { class: 'dialog-message', text: o.message }), form],
     });
-    modal.backdrop.classList.add('share-ask-backdrop');
+    modal.backdrop.classList.add('sharedlg-ask-backdrop');
     ok.focus({ preventScroll: true });
   });
 }
@@ -58,9 +58,9 @@ export function ask(host: HTMLElement, o: AskOptions): Promise<boolean> {
 /** A part of the dialog with its heading (focusable from script, so focus has somewhere to go when a row disappears). */
 export function section(name: string, title: string, ...children: Child[]): { el: HTMLElement; heading: HTMLElement; body: HTMLElement } {
   const id = shareId(name);
-  const heading = h('h3', { class: 'share-heading', id, tabindex: '-1', text: title });
-  const body = h('div', { class: 'share-section-body' }, ...children);
-  const el = h('section', { class: `share-section share-${name}`, 'aria-labelledby': id, dataset: { section: name } }, heading, body);
+  const heading = h('h3', { class: 'sharedlg-heading', id, tabindex: '-1', text: title });
+  const body = h('div', { class: 'sharedlg-section-body' }, ...children);
+  const el = h('section', { class: `sharedlg-section sharedlg-${name}`, 'aria-labelledby': id, dataset: { section: name } }, heading, body);
   return { el, heading, body };
 }
 
@@ -123,10 +123,10 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 /** The square picture at the start of a link row: a pencil for an edit link, an eye for a view link. */
 export function linkMark(kind: 'editor' | 'viewer'): HTMLElement {
   const name: IconName = kind === 'editor' ? 'pencil' : 'eye';
-  return h('span', { class: 'share-mark', 'aria-hidden': 'true' }, icon(name, 18));
+  return h('span', { class: 'sharedlg-mark', 'aria-hidden': 'true' }, icon(name, 18));
 }
 
 /** A paragraph of quiet text. */
 export function quiet(text: string, className = ''): HTMLParagraphElement {
-  return h('p', { class: `share-note${className ? ` ${className}` : ''}`, text });
+  return h('p', { class: `sharedlg-note${className ? ` ${className}` : ''}`, text });
 }
